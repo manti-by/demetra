@@ -122,14 +122,13 @@ export function EnvSettingsModal<E extends EnvEntry>({
   }, [fetchEnvironment]);
 
   useEffect(() => {
-    if (isOpen) {
-      fetchEnvironmentRef.current();
-      setDraftKey("");
-      setDraftValue("");
-      setDraftEncrypted(false);
-      setEditingKey(null);
-    }
-  }, [isOpen, fetchEnvironment]);
+    if (!isOpen) return;
+    fetchEnvironmentRef.current();
+    setDraftKey("");
+    setDraftValue("");
+    setDraftEncrypted(false);
+    setEditingKey(null);
+  }, [isOpen]);
 
   const beginEdit = useCallback((entry: E) => {
     setEditingKey(entry.key);
@@ -350,82 +349,96 @@ export function EnvSettingsModal<E extends EnvEntry>({
                   <p className="empty-message">{emptyMessage}</p>
                 ) : (
                   sortedEntries.map((entry) => (
-                    <div key={entry.key} className="env-row">
-                      <span className="env-key">{entry.key}</span>
-                      <span className="env-value">{formatValue(entry)}</span>
-                      <span className={`env-type env-type-${entry.type}`}>
-                        {entry.type}
-                      </span>
-                      <button
-                        className="btn-icon edit-env"
-                        onClick={() => beginEdit(entry)}
-                        aria-label={`Edit ${entry.key}`}
-                        disabled={saving}
-                      >
-                        <PencilIcon />
-                      </button>
-                      <button
-                        className="btn-icon delete-env"
-                        onClick={() => handleDeleteEntry(entry.key)}
-                        aria-label={`Delete ${entry.key}`}
-                        disabled={saving}
-                      >
-                        <TrashIcon />
-                      </button>
+                    <div
+                      key={entry.key}
+                      className={`env-row${editingKey === entry.key ? " editing" : ""}`}
+                    >
+                      <div className="env-row-main">
+                        <span className="env-key">{entry.key}</span>
+                        <span className={`env-type env-type-${entry.type}`}>
+                          {entry.type}
+                        </span>
+                        <div className="env-row-actions">
+                          <button
+                            className="btn-icon edit-env"
+                            onClick={() => beginEdit(entry)}
+                            aria-label={`Edit ${entry.key}`}
+                            disabled={saving}
+                          >
+                            <PencilIcon />
+                          </button>
+                          <button
+                            className="btn-icon delete-env"
+                            onClick={() => handleDeleteEntry(entry.key)}
+                            aria-label={`Delete ${entry.key}`}
+                            disabled={saving}
+                          >
+                            <TrashIcon />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="env-value">{formatValue(entry)}</div>
                     </div>
                   ))
                 )}
               </div>
 
-              <div className="env-form">
-                <input
-                  type="text"
-                  placeholder="Key"
-                  value={draftKey}
-                  onChange={(e) => setDraftKey(e.target.value)}
-                  className="form-input env-key-input"
-                />
-                <input
-                  type={draftEncrypted ? "password" : "text"}
-                  placeholder={valuePlaceholder}
-                  value={draftValue}
-                  onChange={(e) => setDraftValue(e.target.value)}
-                  className="form-input env-value-input"
-                />
-                <label className="env-encrypted-label">
+              <div className={`env-form-wrapper${isEditing ? " editing" : ""}`}>
+                {isEditing && (
+                  <div className="env-form-editing-label">
+                    Editing {editingKey}
+                  </div>
+                )}
+                <div className="env-form">
                   <input
-                    type="checkbox"
-                    checked={draftEncrypted}
-                    onChange={(e) => setDraftEncrypted(e.target.checked)}
+                    type="text"
+                    placeholder="Key"
+                    value={draftKey}
+                    onChange={(e) => setDraftKey(e.target.value)}
+                    className="form-input env-key-input"
                   />
-                  Encrypted
-                </label>
-                {isEditing ? (
-                  <>
+                  <input
+                    type={draftEncrypted ? "password" : "text"}
+                    placeholder={valuePlaceholder}
+                    value={draftValue}
+                    onChange={(e) => setDraftValue(e.target.value)}
+                    className="form-input env-value-input"
+                  />
+                  <label className="env-encrypted-label">
+                    <input
+                      type="checkbox"
+                      checked={draftEncrypted}
+                      onChange={(e) => setDraftEncrypted(e.target.checked)}
+                    />
+                    Encrypted
+                  </label>
+                  {isEditing ? (
+                    <>
+                      <button
+                        className="btn-primary"
+                        onClick={handleSaveEdit}
+                        disabled={saving || !draftKey.trim()}
+                      >
+                        {saving ? <Loader size={18} /> : "Save"}
+                      </button>
+                      <button
+                        className="btn-secondary"
+                        onClick={cancelEdit}
+                        disabled={saving}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
                     <button
                       className="btn-primary"
-                      onClick={handleSaveEdit}
+                      onClick={handleAddEntry}
                       disabled={saving || !draftKey.trim()}
                     >
-                      {saving ? <Loader size={18} /> : "Save"}
+                      {saving ? <Loader size={18} /> : "Add"}
                     </button>
-                    <button
-                      className="btn-secondary"
-                      onClick={cancelEdit}
-                      disabled={saving}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="btn-primary"
-                    onClick={handleAddEntry}
-                    disabled={saving || !draftKey.trim()}
-                  >
-                    {saving ? <Loader size={18} /> : "Add"}
-                  </button>
-                )}
+                  )}
+                </div>
               </div>
 
               <div className="env-upload-row">

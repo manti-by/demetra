@@ -1,18 +1,29 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
-import { ThemeProvider, useTheme } from "./contexts/ThemeContext";
+import { ThemeProvider } from "./contexts/ThemeContext";
 import { GitHubLoginButton } from "./components/GitHubLoginButton";
 import { Header } from "./components/Header";
 import { Loader } from "./components/Loader";
 import { PasswordAuthForm } from "./components/PasswordAuthForm";
-import { SessionArtifacts } from "./components/SessionArtifacts";
+import {
+  SessionArtifacts,
+  type SessionArtifactsHandle,
+} from "./components/SessionArtifacts";
 import { UserSettings } from "./components/UserSettings";
 import { SharedEnvSettings } from "./components/SharedEnvSettings";
 import { SessionSidebar } from "./components/SessionSidebar";
-import { CommandPalette, type CommandPaletteHandle } from "./components/CommandPalette";
 import type { SessionStatusData } from "./components/LogConsole";
 import { deleteSession, type Session } from "./services/api";
+import { sameFeedbackLoops } from "./utils/sessions";
 import "./App.css";
 
 const GitHubCallback = lazy(() =>
@@ -55,33 +66,41 @@ function LoginView() {
 
 function AppContent() {
   const { user, loading, logout } = useAuth();
-  const { toggleTheme, theme } = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sharedEnvOpen, setSharedEnvOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<"sessions" | "console">("sessions");
   const [showLogs, setShowLogs] = useState(false);
   const [sessionRefreshTrigger, setSessionRefreshTrigger] = useState(0);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const paletteRef = useRef<CommandPaletteHandle>(null);
-  const handleOpenPalette = useCallback(() => paletteRef.current?.open(), []);
+  const artifactsRef = useRef<SessionArtifactsHandle>(null);
 
   const updateSessionStatus = useCallback(
     (taskId: string, data: SessionStatusData) => {
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.task_id === taskId
-            ? {
-                ...s,
-                step: data.step,
-                ...(data.name !== undefined ? { name: data.name } : {}),
-                ...(data.is_research !== undefined ? { is_research: data.is_research } : {}),
-                ...(data.feedback_loops !== undefined ? { feedback_loops: data.feedback_loops } : {}),
-              }
-            : s,
-        ),
-      );
+      setSessions((prev) => {
+        const index = prev.findIndex((session) => session.task_id === taskId);
+        if (index === -1) return prev;
+        const current = prev[index];
+        const updated: Session = {
+          ...current,
+          step: data.step,
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.is_research !== undefined ? { is_research: data.is_research } : {}),
+          ...(data.feedback_loops !== undefined ? { feedback_loops: data.feedback_loops } : {}),
+        };
+        if (
+          current.step === updated.step &&
+          current.name === updated.name &&
+          current.is_research === updated.is_research &&
+          sameFeedbackLoops(current.feedback_loops, updated.feedback_loops)
+        ) {
+          return prev;
+        }
+        const next = prev.slice();
+        next[index] = updated;
+        return next;
+      });
     },
     [],
   );
@@ -112,52 +131,39 @@ function AppContent() {
     setSharedEnvOpen(false);
   }, []);
 
-  const handleOpenSidebar = useCallback(() => {
-    setSidebarOpen(true);
+  const handleShowSessions = useCallback(() => {
+    setMobileView("sessions");
   }, []);
 
-  const handleCloseSidebar = useCallback(() => {
-    setSidebarOpen(false);
-  }, []);
+  const handleOpenSessionLog = useCallback(() => {
+    if (selectedTaskId) setMobileView("console");
+  }, [selectedTaskId]);
 
   const handleToggleLogs = useCallback(() => {
     setShowLogs((value) => !value);
+  }, []);
+
+  const handleFlowStepClick = useCallback((steps: string[]) => {
+    const step = [...steps].reverse().find((candidate) => candidate !== "awaiting_input");
+    if (step) artifactsRef.current?.openHistoryForStep(step);
   }, []);
 
   useEffect(() => {
     setShowLogs(false);
   }, [selectedTaskId]);
 
-  useEffect(() => {
-    if (!sidebarOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSidebarOpen(false);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [sidebarOpen]);
-
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia("(min-width: 769px)");
-    const handleChange = () => {
-      if (mql.matches) setSidebarOpen(false);
-    };
-    handleChange();
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener("change", handleChange);
-      return () => mql.removeEventListener("change", handleChange);
-    }
-    // Fallback for Safari / older jsdom
-    mql.addListener(handleChange);
-    return () => mql.removeListener(handleChange);
-  }, []);
-
   const handleSelectSession = useCallback((taskId: string) => {
     setSelectedTaskId(taskId);
     setDeleteError(null);
-    setSidebarOpen(false);
   }, []);
+
+  const handleOpenSession = useCallback(
+    (taskId: string) => {
+      handleSelectSession(taskId);
+      setMobileView("console");
+    },
+    [handleSelectSession],
+  );
 
   const handleDeleteSession = useCallback(async (taskId: string) => {
     setDeleteError(null);
@@ -172,17 +178,6 @@ function AppContent() {
     }
   }, []);
 
-  const commands = useMemo(
-    () => [
-      { id: "toggle-theme", label: `Switch to ${theme === "dark" ? "light" : "dark"} mode`, shortcut: "T", action: toggleTheme },
-      { id: "open-settings", label: "Open settings", shortcut: "S", action: handleOpenSettings },
-      { id: "logout", label: "Logout", action: handleLogout },
-    ],
-    [theme, toggleTheme, handleOpenSettings, handleLogout],
-  );
-
-  const consoleInert = sidebarOpen ? { inert: "" } : {};
-
   if (loading) {
     return <LoadingSpinner />;
   }
@@ -193,38 +188,37 @@ function AppContent() {
         user={user}
         onLogout={handleLogout}
         onOpenSettings={handleOpenSettings}
-        onOpenPalette={handleOpenPalette}
         onOpenSharedEnv={handleOpenSharedEnv}
-        inert={sidebarOpen}
+        onOpenSessionLog={selectedTaskId ? handleOpenSessionLog : undefined}
+        onShowSessions={handleShowSessions}
       />
       {user ? (
         <main className="main-content">
-          {sidebarOpen && <div className="sidebar-overlay" onClick={handleCloseSidebar} />}
-          <div className="main-content-body">
-            <div className={`sidebar-slot${sidebarOpen ? " open" : ""}`}>
+          <div
+            className={`main-content-body ${mobileView === "console" ? "show-console" : "show-sessions"}`}
+          >
+            <div className="sidebar-slot">
               <SessionSidebar
-                onSelectSession={handleSelectSession}
+                onSelectSession={handleOpenSession}
+                onAutoSelectSession={handleSelectSession}
                 selectedTaskId={selectedTaskId}
                 refreshTrigger={sessionRefreshTrigger}
                 sessions={sessions}
                 setSessions={setSessions}
               />
             </div>
-            <div className="console-container" {...consoleInert}>
+            <div className="console-container">
               {deleteError && <div className="chat-error">{deleteError}</div>}
-              {sessions.length > 0 && (
-                <div className="console-tabs">
-                  {sessions.map((session) => (
-                    <button
-                      key={session.task_id}
-                      className={`console-tab${session.task_id === selectedTaskId ? " active" : ""}`}
-                      onClick={() => handleSelectSession(session.task_id)}
-                    >
-                      {session.name || session.task_id.slice(0, 8)}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="console-toolbar">
+                <button
+                  className="console-toolbar-btn"
+                  onClick={handleShowSessions}
+                  aria-label="Back to sessions"
+                >
+                  Sessions
+                  <span className="console-toolbar-count">{sessions.length}</span>
+                </button>
+              </div>
               <Suspense fallback={<Loader size={48} />}>
                 {selectedTaskId && selectedSession?.kind === "chat" ? (
                   <ChatPanel
@@ -233,6 +227,7 @@ function AppContent() {
                     onShowLogsToggle={handleToggleLogs}
                     onDeleteSession={handleDeleteSession}
                     onSessionStatus={updateSessionStatus}
+                    onFlowStepClick={handleFlowStepClick}
                   />
                 ) : (
                   <LogConsole
@@ -243,16 +238,15 @@ function AppContent() {
                     feedbackLoops={selectedSession?.feedback_loops ?? null}
                     onDeleteSession={handleDeleteSession}
                     onSessionStatus={updateSessionStatus}
+                    onFlowStepClick={handleFlowStepClick}
                   />
                 )}
               </Suspense>
-              <SessionArtifacts taskId={selectedTaskId} sessions={sessions} />
-              <div className="console-toolbar">
-                <button className="console-toolbar-btn" onClick={handleOpenSidebar}>
-                  Sessions
-                  <span className="console-toolbar-count">{sessions.length}</span>
-                </button>
-              </div>
+              <SessionArtifacts
+                ref={artifactsRef}
+                taskId={selectedTaskId}
+                sessions={sessions}
+              />
             </div>
           </div>
         </main>
@@ -261,7 +255,6 @@ function AppContent() {
       )}
       <UserSettings isOpen={settingsOpen} onClose={handleCloseSettings} />
       <SharedEnvSettings isOpen={sharedEnvOpen} onClose={handleCloseSharedEnv} />
-      {user && <CommandPalette ref={paletteRef} commands={commands} />}
     </div>
   );
 }

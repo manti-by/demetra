@@ -121,6 +121,7 @@ export function mergeHistoryEntries(entries: SessionHistoryEntry[]): HistoryDisp
 
 interface SessionHistoryCardProps {
   item: HistoryDisplayItem;
+  initiallyOpen?: boolean;
 }
 
 /**
@@ -130,9 +131,9 @@ interface SessionHistoryCardProps {
  * right. The cost is only worth a spot while the block is collapsed: an open
  * block repeats it in the token breakdown, so the header drops it then.
  */
-function SessionHistoryCard({ item }: SessionHistoryCardProps) {
+function SessionHistoryCard({ item, initiallyOpen = false }: SessionHistoryCardProps) {
   const { entry, start, status } = item;
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(initiallyOpen);
   const hasTokens = entry.kind === "invocation" || entry.kind === "llm_call";
   const toolUsage = entry.tool_usage ?? [];
   const isError = status === "failed" || entry.step === "failed";
@@ -324,6 +325,7 @@ interface SessionHistoryProps {
   onClose: () => void;
   isLoading: boolean;
   error: string | null;
+  focusStep?: string | null;
 }
 
 function TotalTokensBlock({ total }: { total: SessionTokenTotals }) {
@@ -397,10 +399,19 @@ function SessionHistoryInner({
   onClose,
   isLoading,
   error,
+  focusStep,
 }: SessionHistoryProps) {
   if (!isOpen) return null;
 
   const items = mergeHistoryEntries(entries);
+  const focusIndex =
+    focusStep === null || focusStep === undefined
+      ? -1
+      : items.reduce(
+          (latest, item, index) =>
+            item.entry.step === focusStep ? index : latest,
+          -1,
+        );
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -425,8 +436,12 @@ function SessionHistoryInner({
           {!isLoading && !error && entries.length > 0 && (
             <>
               <ol className="session-history-timeline">
-                {items.map((item) => (
-                  <SessionHistoryCard key={item.entry.id} item={item} />
+                {items.map((item, index) => (
+                  <SessionHistoryCard
+                    key={item.entry.id}
+                    item={item}
+                    initiallyOpen={index === focusIndex}
+                  />
                 ))}
               </ol>
               <TotalTokensBlock total={total} />

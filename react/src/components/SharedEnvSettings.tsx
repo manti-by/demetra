@@ -1,3 +1,4 @@
+import { memo, useCallback } from "react";
 import {
   UserEnvironmentEntry,
   getUserEnvironment,
@@ -11,7 +12,18 @@ interface SharedEnvSettingsProps {
   onClose: () => void;
 }
 
-export function SharedEnvSettings({ isOpen, onClose }: SharedEnvSettingsProps) {
+export const SharedEnvSettings = memo(function SharedEnvSettings({
+  isOpen,
+  onClose,
+}: SharedEnvSettingsProps) {
+  const loadEntries = useCallback(() => getUserEnvironment(), []);
+  const upsertEntry = useCallback(
+    (key: string, value: string, type: "text" | "encrypted", previousKey?: string) =>
+      upsertUserEnvironment(key, value, type, previousKey),
+    [],
+  );
+  const deleteEntry = useCallback((key: string) => deleteUserEnvironment(key), []);
+
   return (
     <EnvSettingsModal<UserEnvironmentEntry>
       isOpen={isOpen}
@@ -19,11 +31,9 @@ export function SharedEnvSettings({ isOpen, onClose }: SharedEnvSettingsProps) {
       title="Shared Environment"
       emptyMessage="No shared environment variables yet. Add your first one!"
       loadErrorMessage="Failed to load shared environment"
-      loadEntries={() => getUserEnvironment()}
-      upsertEntry={(key, value, type, previousKey) =>
-        upsertUserEnvironment(key, value, type, previousKey)
-      }
-      deleteEntry={(key) => deleteUserEnvironment(key)}
+      loadEntries={loadEntries}
+      upsertEntry={upsertEntry}
+      deleteEntry={deleteEntry}
     />
   );
-}
+});

@@ -50,6 +50,26 @@ describe('SessionList', () => {
     expect(screen.getByAltText('Loading...')).toBeInTheDocument();
   });
 
+  it('keeps the existing sessions array when a poll returns unchanged data', async () => {
+    const sessions = [makeSession({ name: 'Unchanged Session' })];
+    vi.mocked(getSessions).mockResolvedValue(sessions.map((session) => ({ ...session })));
+    const setSessions = vi.fn();
+
+    render(
+      <SessionList
+        onSelectSession={vi.fn()}
+        selectedTaskId={null}
+        sessions={sessions}
+        setSessions={setSessions}
+      />,
+    );
+
+    await waitFor(() => expect(setSessions).toHaveBeenCalled());
+    const updater = setSessions.mock.calls[0][0];
+
+    expect(typeof updater === 'function' && updater(sessions)).toBe(sessions);
+  });
+
   it('displays sessions with step styling', () => {
     const sessions = [
       {
@@ -151,6 +171,30 @@ describe('SessionList', () => {
     expect(screen.getByText('L')).toBeInTheDocument();
     expect(screen.queryByText('C')).not.toBeInTheDocument();
     expect(screen.getByText('completed')).toBeInTheDocument();
+  });
+
+  it('uses onAutoSelectSession for the initial selection and onSelectSession for clicks', async () => {
+    const sessions = [makeSession({ task_id: 'task-1', name: 'Initial Session' })];
+    vi.mocked(getSessions).mockResolvedValue(sessions);
+    const onSelectSession = vi.fn();
+    const onAutoSelectSession = vi.fn();
+
+    render(
+      <SessionList
+        onSelectSession={onSelectSession}
+        onAutoSelectSession={onAutoSelectSession}
+        selectedTaskId={null}
+        sessions={sessions}
+        setSessions={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(onAutoSelectSession).toHaveBeenCalledWith('task-1'));
+    expect(onSelectSession).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('Initial Session'));
+
+    expect(onSelectSession).toHaveBeenCalledWith('task-1');
   });
 
   it('updates session step when sessions prop changes', () => {

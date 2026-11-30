@@ -46,6 +46,7 @@ interface LogConsoleProps {
   feedbackLoops?: FeedbackLoops | null;
   onDeleteSession?: (taskId: string) => void;
   onSessionStatus?: (taskId: string, data: SessionStatusData) => void;
+  onFlowStepClick?: (steps: string[]) => void;
   showFlow?: boolean;
 }
 
@@ -57,6 +58,7 @@ export function LogConsole({
   feedbackLoops,
   onDeleteSession,
   onSessionStatus,
+  onFlowStepClick,
   showFlow = true,
 }: LogConsoleProps) {
   const [logs, setLogs] = useState<LogMessage[]>([]);
@@ -185,7 +187,13 @@ export function LogConsole({
         </div>
       </div>
       {taskId && showFlow && (
-        <SessionStateFlow key={taskId} step={step} isResearch={isResearch} feedbackLoops={feedbackLoops} />
+        <SessionStateFlow
+          key={taskId}
+          step={step}
+          isResearch={isResearch}
+          feedbackLoops={feedbackLoops}
+          onStepClick={onFlowStepClick}
+        />
       )}
       <div className="log-content">
         {!taskId ? (

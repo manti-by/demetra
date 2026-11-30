@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import { getLiveSessionIds, getSessions, type Session } from "../services/api";
+import { sameSessions } from "../utils/sessions";
 import { Loader } from "./Loader";
 
 const POLL_INTERVAL = 60000;
@@ -16,6 +17,7 @@ type SessionSection = "active" | "completed" | "backlog";
 
 interface SessionListProps {
   onSelectSession: (taskId: string) => void;
+  onAutoSelectSession?: (taskId: string) => void;
   selectedTaskId: string | null;
   refreshTrigger?: number;
   sessions: Session[];
@@ -60,12 +62,12 @@ const SessionItem = memo(
     session,
     isSelected,
     isLive,
-    onClick,
+    onSelect,
   }: {
     session: Session;
     isSelected: boolean;
     isLive: boolean;
-    onClick: (e: React.MouseEvent) => void;
+    onSelect: (taskId: string) => void;
   }) => {
     const step = session.step || "initial";
     const isChat = session.kind === "chat";
@@ -73,7 +75,10 @@ const SessionItem = memo(
     return (
       <div
         className={`session-item${isSelected ? " selected" : ""}${isLive ? " live" : ""}`}
-        onClick={onClick}
+        onClick={(e) => {
+          e.preventDefault();
+          onSelect(session.task_id);
+        }}
       >
         <div className="session-item-header">
           <div className="session-item-badges">
@@ -112,6 +117,7 @@ const SessionItem = memo(
 
 export function SessionList({
   onSelectSession,
+  onAutoSelectSession,
   selectedTaskId,
   refreshTrigger,
   sessions,
@@ -127,7 +133,7 @@ export function SessionList({
   const fetchSessions = useCallback(async () => {
     try {
       const data = await getSessions();
-      setSessions(data);
+      setSessions((prev) => (sameSessions(prev, data) ? prev : data));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch sessions");
@@ -166,6 +172,11 @@ export function SessionList({
     return () => clearInterval(interval);
   }, [fetchLiveSessions]);
 
+  const handleAutoSelectSession = useCallback(
+    onAutoSelectSession ?? onSelectSession,
+    [onAutoSelectSession, onSelectSession],
+  );
+
   useEffect(() => {
     if (sessions.length > 0 && !selectedTaskId) {
       const now = Date.now();
@@ -174,17 +185,9 @@ export function SessionList({
         (session) => sectionOf(session, now, liveTaskIds) === "active",
       );
       const firstLinear = firstActive ?? linearSessions[0];
-      if (firstLinear) onSelectSession(firstLinear.task_id);
+      if (firstLinear) handleAutoSelectSession(firstLinear.task_id);
     }
-  }, [sessions, selectedTaskId, onSelectSession, liveTaskIds]);
-
-  const handleSelectSession = useCallback(
-    (e: React.MouseEvent, session: Session) => {
-      e.preventDefault();
-      onSelectSession(session.task_id);
-    },
-    [onSelectSession],
-  );
+  }, [sessions, selectedTaskId, handleAutoSelectSession, liveTaskIds]);
 
   const tags = useMemo(() => {
     const found = new Set<string>();
@@ -229,16 +232,6 @@ export function SessionList({
     };
   }, [filteredSessions, liveTaskIds]);
 
-  const renderSession = (session: Session) => (
-    <SessionItem
-      key={session.task_id}
-      session={session}
-      isSelected={selectedTaskId === session.task_id}
-      isLive={liveTaskIds.has(session.task_id)}
-      onClick={(e) => handleSelectSession(e, session)}
-    />
-  );
-
   const renderSection = (
     title: string,
     sectionSessions: Session[],
@@ -252,7 +245,15 @@ export function SessionList({
       {sectionSessions.length === 0 && emptyMessage ? (
         <div className="session-section-empty">{emptyMessage}</div>
       ) : (
-        sectionSessions.map(renderSession)
+        sectionSessions.map((session) => (
+          <SessionItem
+            key={session.task_id}
+            session={session}
+            isSelected={selectedTaskId === session.task_id}
+            isLive={liveTaskIds.has(session.task_id)}
+            onSelect={onSelectSession}
+          />
+        ))
       )}
     </>
   );

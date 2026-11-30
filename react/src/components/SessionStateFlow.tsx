@@ -17,6 +17,14 @@ const LOOP_HEAD_HALF = 5.5;
 const LOOP_RADIUS = 7;
 const LOOP_ENTRY_OFFSET = 12;
 
+const V_LOOP_LANE_WIDTH = 18;
+const V_LOOP_AREA_WIDTH = 56;
+const V_LOOP_DROP = 2;
+const V_LOOP_HEAD = 10;
+const V_LOOP_HEAD_HALF = 5.5;
+const V_LOOP_RADIUS = 7;
+const V_LOOP_ENTRY_OFFSET = 12;
+
 export interface FlowNode {
   key: string;
   label: string;
@@ -145,6 +153,26 @@ export function loopPath(
   return { bracket, head };
 }
 
+export function verticalLoopPath(
+  fromY: number,
+  toY: number,
+  lane: number,
+): { bracket: string; head: string } {
+  const depth = lane * V_LOOP_LANE_WIDTH;
+  const direction = toY >= fromY ? 1 : -1;
+  const radius = Math.min(V_LOOP_RADIUS, Math.abs(toY - fromY) / 2);
+  const bracket = [
+    `M ${V_LOOP_DROP} ${fromY}`,
+    `H ${depth - radius}`,
+    `Q ${depth} ${fromY} ${depth} ${fromY + direction * radius}`,
+    `V ${toY - direction * radius}`,
+    `Q ${depth} ${toY} ${depth - radius} ${toY}`,
+    `H ${V_LOOP_HEAD}`,
+  ].join(" ");
+  const head = `M ${V_LOOP_HEAD} ${toY - V_LOOP_HEAD_HALF} L 3 ${toY} L ${V_LOOP_HEAD} ${toY + V_LOOP_HEAD_HALF}`;
+  return { bracket, head };
+}
+
 interface LoopBracketProps {
   feedback: FlowFeedback;
   fromX: number;
@@ -179,20 +207,66 @@ function LoopBracket({ feedback, fromX, toX, width, state }: LoopBracketProps) {
   );
 }
 
+function VerticalLoopBracket({
+  feedback,
+  fromY,
+  toY,
+  height,
+  state,
+}: {
+  feedback: FlowFeedback;
+  fromY: number;
+  toY: number;
+  height: number;
+  state: LoopState;
+}) {
+  const depth = feedback.lane * V_LOOP_LANE_WIDTH;
+  const entryY = toY - (feedback.lane - 1) * V_LOOP_ENTRY_OFFSET + 10;
+  const { bracket, head } = verticalLoopPath(fromY, entryY, feedback.lane);
+  const labelX = depth + 5;
+  const labelY = (fromY + entryY) / 2;
+  return (
+    <svg
+      className={`session-flow-loop vertical ${state}`}
+      data-state={state}
+      aria-hidden="true"
+      width={V_LOOP_AREA_WIDTH}
+      height={Math.max(height, 1)}
+      viewBox={`0 0 ${V_LOOP_AREA_WIDTH} ${Math.max(height, 1)}`}
+    >
+      <path d={bracket} />
+      <path d={head} />
+      {state !== "pending" && (
+        <text
+          x={labelX}
+          y={labelY}
+          transform={`rotate(90 ${labelX} ${labelY})`}
+        >
+          {feedback.label.replace("Feedback from ", "")}
+        </text>
+      )}
+    </svg>
+  );
+}
+
 interface SessionStateFlowProps {
   step?: string | null;
   isResearch?: boolean;
   feedbackLoops?: FeedbackLoops | null;
+  onStepClick?: (steps: string[]) => void;
 }
 
 export function SessionStateFlow({
   step,
   isResearch = false,
   feedbackLoops,
+  onStepClick,
 }: SessionStateFlowProps) {
   const flow = isResearch ? RESEARCH_FLOW : BUILD_FLOW;
   const states = resolveNodeStates(flow, step);
   const trackRef = useRef<HTMLDivElement>(null);
+  const onStepClickRef = useRef(onStepClick);
+  onStepClickRef.current = onStepClick;
   const previousStepRef = useRef<string | null>(null);
   const [takenLoops, setTakenLoops] = useState<
     Record<Exclude<LoopSource, null>, boolean>
@@ -200,8 +274,11 @@ export function SessionStateFlow({
     review: false,
     test: false,
   });
-  const [anchors, setAnchors] = useState<Record<string, number>>({});
+  const [anchors, setAnchors] = useState<
+    Record<string, { x: number; y: number }>
+  >({});
   const [trackWidth, setTrackWidth] = useState(0);
+  const [trackHeight, setTrackHeight] = useState(0);
 
   useEffect(() => {
     const trigger = loopTrigger(previousStepRef.current, step ?? null);
@@ -216,15 +293,19 @@ export function SessionStateFlow({
     const track = trackRef.current;
     if (!track) return;
     const measure = () => {
-      const box = track.getBoundingClientRect();
-      const centers: Record<string, number> = {};
+      const line = track.querySelector<HTMLElement>(".session-flow-track");
+      const box = (line ?? track).getBoundingClientRect();
+      const centers: Record<string, { x: number; y: number }> = {};
       track.querySelectorAll<HTMLElement>("[data-node]").forEach((node) => {
         const rect = node.getBoundingClientRect();
-        centers[node.dataset.node ?? ""] =
-          rect.left - box.left + rect.width / 2;
+        centers[node.dataset.node ?? ""] = {
+          x: rect.left - box.left + rect.width / 2,
+          y: rect.top - box.top + rect.height / 2,
+        };
       });
       setAnchors(centers);
       setTrackWidth(box.width);
+      setTrackHeight(box.height);
     };
     measure();
     const observer =
@@ -263,38 +344,64 @@ export function SessionStateFlow({
               {index > 0 && (
                 <span className="session-flow-separator" aria-hidden="true" />
               )}
-              <span
-                className={`session-flow-node tone-${node.tone} ${states[index]}`}
+              <button
+                type="button"
+                className={`session-flow-node tone-${node.tone} ${states[index]}${onStepClick ? " clickable" : ""}`}
                 data-state={states[index]}
                 data-node={node.key}
+                onClick={() => onStepClickRef.current?.(node.steps)}
+                aria-label={`History for ${node.label}`}
               >
                 {node.label}
-              </span>
+              </button>
             </Fragment>
           ))}
         </div>
         {!isResearch && (
-          <div className="session-flow-loops">
-            {BUILD_FEEDBACK.map((feedback) => {
-              const fromX = anchors[feedback.from];
-              const toX = anchors[feedback.to];
-              if (fromX === undefined || toX === undefined) return null;
-              return (
-                <LoopBracket
-                  key={feedback.key}
-                  feedback={feedback}
-                  fromX={fromX}
-                  toX={toX}
-                  width={trackWidth}
-                  state={resolveLoopState(
-                    takenLoops[feedback.key] ||
-                      (feedbackLoops?.[feedback.key] ?? 0) > 0,
-                    finished,
-                  )}
-                />
-              );
-            })}
-          </div>
+          <>
+            <div className="session-flow-loops">
+              {BUILD_FEEDBACK.map((feedback) => {
+                const from = anchors[feedback.from];
+                const to = anchors[feedback.to];
+                if (from === undefined || to === undefined) return null;
+                return (
+                  <LoopBracket
+                    key={feedback.key}
+                    feedback={feedback}
+                    fromX={from.x}
+                    toX={to.x}
+                    width={trackWidth}
+                    state={resolveLoopState(
+                      takenLoops[feedback.key] ||
+                        (feedbackLoops?.[feedback.key] ?? 0) > 0,
+                      finished,
+                    )}
+                  />
+                );
+              })}
+            </div>
+            <div className="session-flow-loops-vertical" aria-hidden="true">
+              {BUILD_FEEDBACK.map((feedback) => {
+                const from = anchors[feedback.from];
+                const to = anchors[feedback.to];
+                if (from === undefined || to === undefined) return null;
+                return (
+                  <VerticalLoopBracket
+                    key={feedback.key}
+                    feedback={feedback}
+                    fromY={from.y}
+                    toY={to.y}
+                    height={trackHeight}
+                    state={resolveLoopState(
+                      takenLoops[feedback.key] ||
+                        (feedbackLoops?.[feedback.key] ?? 0) > 0,
+                      finished,
+                    )}
+                  />
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     </div>

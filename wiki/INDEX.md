@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-256 — Mobile template update: sessions as the main screen and settings as a list](pages/2026-11-30-mnt-256-mobile-template-update.md) — MNT-256 made the session list the mobile main screen, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped session polls from wiping an in-progress env form; 215 React tests, tsc and build pass. (2026-11-30)
 - [MNT-327: GitHub comments reply](pages/2026-11-27-mnt-327-github-comments-reply.md) — Implemented a GitHub comment reaction service using the GitHub CLI to post "eyes" reactions on merge/rebase/fix review comments, integrated with the listener daemon's notification processing flow, and added comprehensive tests for various scenarios. (2026-11-27)
 - [MNT-326: Drop worktree and a session delete](pages/2026-11-27-mnt-326-drop-worktree-and-session-delete.md) — The `delete_session` service in the persistence subsystem was updated to remove associated worktrees using `git_worktree_remove` with `force=True`, and tests were added to verify this behavior, all of which passed successfully. (2026-11-27)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md) — The chat UI was updated to support independent question-answer pairs, enabling users to answer each plan agent question separately, with database storage linking answers to questions and a new API endpoint for submitting answers without triggering workflow reruns. (2026-11-27)

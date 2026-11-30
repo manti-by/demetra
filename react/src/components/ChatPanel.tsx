@@ -16,7 +16,6 @@ import {
 const POLL_INTERVAL = 5000;
 
 const MESSAGE_LABELS: Record<string, string> = {
-  question: "Question",
   answer: "Answer",
   plan: "Build plan",
   failure: "Failure",
@@ -101,6 +100,7 @@ interface ChatPanelProps {
   onShowLogsToggle?: () => void;
   onDeleteSession?: (taskId: string) => void;
   onSessionStatus?: (taskId: string, data: SessionStatusData) => void;
+  onFlowStepClick?: (steps: string[]) => void;
 }
 
 export function ChatPanel({
@@ -109,6 +109,7 @@ export function ChatPanel({
   onShowLogsToggle,
   onDeleteSession,
   onSessionStatus,
+  onFlowStepClick,
 }: ChatPanelProps) {
   const [detail, setDetail] = useState<ChatDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -376,6 +377,7 @@ export function ChatPanel({
             feedbackLoops={feedbackLoops}
             onDeleteSession={onDeleteSession ? handleDeleteSession : undefined}
             onSessionStatus={onSessionStatus}
+            onFlowStepClick={onFlowStepClick}
             showFlow={false}
           />
         </div>
