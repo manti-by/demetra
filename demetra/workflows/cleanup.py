@@ -10,6 +10,7 @@ from demetra.services.persistence.database import (
     update_session_pr_link,
     update_session_step,
 )
+from demetra.services.runtime.plan_file import plan_file_path, remove_plan_file
 from demetra.services.runtime.tui import print_message
 from demetra.services.vcs.git import git_add_all, git_cleanup, git_commit, git_push
 from demetra.services.vcs.github import create_pull_request, extract_pr_link
@@ -221,6 +222,9 @@ async def cleanup_workflow(
     cleanup_succeeded = False
     try:
         worktree_cleaned = await git_cleanup(context=context, is_success=is_success, remove_worktree=remove_worktree)
+        if remove_worktree:
+            remove_plan_file(path=plan_file_path(project=context.project, task=context.task, kind="plan"))
+            remove_plan_file(path=plan_file_path(project=context.project, task=context.task, kind="research"))
         if not context.is_research and remove_worktree:
             await invalidate_agent_sessions(task_id=context.task.id)
         if should_update_linear_status and not context.is_chat:

@@ -1,14 +1,13 @@
 import time
 from typing import Any
 
-from demetra.library.exceptions import EnvironmentConfigError, LinearConfigError, LinearError
+from demetra.library.exceptions import EnvironmentConfigError, LinearConfigError, LinearError, PlanError
 from demetra.library.models import Context, LinearTask, Task
 from demetra.services.agents.opencode import (
     RESEARCH_HEADER_STRING,
     agent_failure_error,
     capture_agent_session,
     classify_agent_error,
-    extract_research_report,
     format_agent_error,
     opencode_research_agent,
 )
@@ -17,6 +16,7 @@ from demetra.services.persistence.database import (
     update_session_research_report,
     update_session_step,
 )
+from demetra.services.runtime.plan_file import plan_file_path, read_plan_file, remove_plan_file
 from demetra.services.runtime.tui import print_message
 from demetra.settings import LINEAR, MAX_ATTEMPTS
 from demetra.workflows.notifications import notify_message
@@ -94,9 +94,11 @@ async def _run_research_agent(context: Context) -> str | None:
             be produced after ``MAX_ATTEMPTS["research"]`` attempts.
     """
     attempts = MAX_ATTEMPTS["research"]
+    research_file = plan_file_path(project=context.project, task=context.task, kind="research")
     while attempts > 0:
         print_message("Running RESEARCH agent", style="heading")
         await update_session_step(task_id=context.task.id, step="research")
+        remove_plan_file(path=research_file)
 
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_research_agent(
@@ -105,6 +107,7 @@ async def _run_research_agent(context: Context) -> str | None:
             task_title=context.task.full_title,
             project_id=context.project.id,
             environment=context.environment,
+            plan_file=research_file,
         )
 
         # Research has no plan step, so this is the only place its session is
@@ -139,19 +142,10 @@ async def _run_research_agent(context: Context) -> str | None:
         research_output = stdout.strip()
         print_message(f"Research agent output:\n{research_output}", style="info")
 
-        if not research_output:
-            print_message("Research agent produced no output, retrying.", style="warning")
-            attempts -= 1
-            continue
-
-        if RESEARCH_HEADER_STRING not in research_output:
-            print_message("Research output missing report header, retrying.", style="warning")
-            attempts -= 1
-            continue
-
-        report = await extract_research_report(research_output=research_output)
-        if not report:
-            print_message("Extracted research report is empty, retrying.", style="warning")
+        try:
+            report = await read_plan_file(path=research_file, header=RESEARCH_HEADER_STRING)
+        except PlanError as e:
+            print_message(f"Research report file unavailable: {e}, retrying.", style="warning")
             attempts -= 1
             continue
 

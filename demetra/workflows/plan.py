@@ -16,9 +16,10 @@ from demetra.services.agents.opencode import (
     capture_agent_session,
     opencode_plan_agent,
 )
-from demetra.services.llm.openrouter import extract_plan, extract_questions
+from demetra.services.llm.openrouter import extract_questions
 from demetra.services.persistence.database import clear_session_build_plan, save_session, update_session_step
 from demetra.services.runtime.flow import user_input
+from demetra.services.runtime.plan_file import plan_file_path, read_plan_file, remove_plan_file
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import NO_ISSUE_TOKENS
 from demetra.settings import MAX_ATTEMPTS
@@ -97,7 +98,7 @@ async def move_to_awaiting_input(context: Context, reason: str | None = None) ->
 async def run_plan_step(context: Context) -> str | None:
     """Run the plan agent and finalize a build plan for the task.
 
-    Iterates the plan agent, extracts and saves the build plan, records
+    Iterates the plan agent, reads and saves the build plan file, records
     session token history, and resolves open questions either automatically
     (plan loop / resolve agent), via Linear comments, or through user input.
 
@@ -117,10 +118,12 @@ async def run_plan_step(context: Context) -> str | None:
         InfiniteLoopError: When the plan loop attempt budget is exhausted.
     """
     current_task: str = context.task.text
+    plan_file = plan_file_path(project=context.project, task=context.task, kind="plan")
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="plan")
+        remove_plan_file(path=plan_file)
 
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_plan_agent(
@@ -129,6 +132,7 @@ async def run_plan_step(context: Context) -> str | None:
             task_title=context.task.full_title,
             project_id=context.project.id,
             environment=context.environment,
+            plan_file=plan_file,
         )
         if exit_code != 0:
             raise agent_failure_error(
@@ -160,15 +164,7 @@ async def run_plan_step(context: Context) -> str | None:
         try:
             if not plan_output:
                 raise PlanError("Plan agent produced no output")
-            if PLAN_HEADER_STRING not in plan_output:
-                raise PlanError("Plan agent output is missing the implementation plan section")
-            build_plan = await extract_plan(
-                plan_output=plan_output,
-                task_description=context.task.description,
-                comments=context.task.message_bodies,
-                task_id=context.task.id,
-                environment=context.environment,
-            )
+            build_plan = await read_plan_file(path=plan_file, header=PLAN_HEADER_STRING)
         except PlanError as e:
             print_message(f"Plan step failed: {e}", style="error")
             await notify_message(context=context, body=f"## Error\nPlan step failed: {e}", kind="failure")
@@ -193,7 +189,7 @@ async def run_plan_step(context: Context) -> str | None:
         print_message(f"Plan output:\n{build_plan}")
 
         questions = await extract_questions(
-            plan_output=plan_output,
+            plan_output=f"{build_plan}\n{plan_output}",
             task_id=context.task.id,
             environment=context.environment,
         )

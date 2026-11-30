@@ -20,6 +20,7 @@ from demetra.library.models import (
 from demetra.services.llm.prompt import get_prompt
 from demetra.services.persistence.database import record_agent_invocation
 from demetra.services.pricing import get_price, price_to_dict, resolve_provider
+from demetra.services.runtime.plan_file import plan_file_instruction
 from demetra.services.runtime.subprocess import run_command, run_command_to_file
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import non_negative_int
@@ -503,11 +504,13 @@ async def opencode_plan_agent(
     task_title: str | None = None,
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
+    plan_file: Path | None = None,
 ) -> tuple[int, str, str]:
     """Run the opencode plan agent with plan-output formatting rules.
 
-    Appends instructions to avoid markdown tables and to signal readiness or
-    open questions with the terminal markers.
+    Appends instructions to avoid markdown tables, to signal readiness or
+    open questions with the terminal markers, and, when a target path is
+    supplied, to save the implementation plan to that file.
 
     Args:
         target_path: Directory to run the agent in.
@@ -515,16 +518,19 @@ async def opencode_plan_agent(
         task_title: Optional session title.
         project_id: Optional project id used for OS env opt-in tokens.
         environment: Optional resolved env layer overriding the model.
+        plan_file: Optional path the agent must write the plan to.
 
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
     task += (
-        f"\nIMPORTANT:"
-        f"\n- Do NOT use markdown tables in the implementation plan. Use lists or paragraphs instead."
+        "\nIMPORTANT:"
+        "\n- Do NOT use markdown tables in the implementation plan. Use lists or paragraphs instead."
         f"\n- If you have some question about implementation, just print in the end `{PLAN_HAS_QUESTIONS}`"
         f"\n- If there are no questions, just print in the end `{PLAN_IS_READY_STRING}`"
     )
+    if plan_file is not None:
+        task += plan_file_instruction(path=plan_file, kind="plan")
 
     return await run_opencode_agent(
         target_path=target_path,
@@ -778,11 +784,13 @@ async def opencode_research_agent(
     task_title: str | None = None,
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
+    plan_file: Path | None = None,
 ) -> tuple[int, str, str]:
     """Run the opencode research agent to validate a ticket against wiki and web.
 
     Loads the research user prompt and appends the task before delegating to
-    the ``research-agent``.
+    the ``research-agent``. When a target path is supplied, the agent is also
+    told to save its report there.
 
     Args:
         target_path: Directory to run the agent in.
@@ -790,10 +798,13 @@ async def opencode_research_agent(
         task_title: Optional session title.
         project_id: Optional project id used for OS env opt-in tokens.
         environment: Optional resolved env layer overriding the model.
+        plan_file: Optional path the agent must write the report to.
 
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
+    if plan_file is not None:
+        task += plan_file_instruction(path=plan_file, kind="research")
     prompt = await get_prompt(name="research_agent", task=task)
     return await run_opencode_agent(
         target_path=target_path,
@@ -1407,43 +1418,3 @@ async def verify_opencode_cli(target_path: Path, environment: SessionEnvironment
     _MAJOR_VERSION_CACHE[path] = major
     _CLI_VERIFIED = True
     return version
-
-
-async def extract_plan(plan_output: str) -> str:
-    """Slice the implementation plan section out of a plan agent output.
-
-    Trims leading text before the plan header and strips any trailing
-    readiness or question marker.
-
-    Args:
-        plan_output: The raw plan agent output.
-
-    Returns:
-        str: The extracted plan text.
-    """
-    if (start_index := plan_output.find(PLAN_HEADER_STRING)) != -1:
-        plan_output = plan_output[start_index:]
-
-    for end_string in (PLAN_IS_READY_STRING, PLAN_HAS_QUESTIONS):
-        if (end_index := plan_output.find(end_string)) != -1:
-            plan_output = plan_output[:end_index]
-            break
-
-    return plan_output.strip()
-
-
-async def extract_research_report(research_output: str) -> str:
-    """Slice the research report section out of a research agent output.
-
-    Trims leading text before the research header.
-
-    Args:
-        research_output: The raw research agent output.
-
-    Returns:
-        str: The extracted report text.
-    """
-    if (start_index := research_output.find(RESEARCH_HEADER_STRING)) != -1:
-        research_output = research_output[start_index:]
-
-    return research_output.strip()
