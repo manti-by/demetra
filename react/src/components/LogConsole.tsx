@@ -46,7 +46,7 @@ interface LogConsoleProps {
   feedbackLoops?: FeedbackLoops | null;
   onDeleteSession?: (taskId: string) => void;
   onSessionStatus?: (taskId: string, data: SessionStatusData) => void;
-  onFlowStepClick?: (steps: string[]) => void;
+  onFlowStepClick?: (step: string | null) => void;
   showFlow?: boolean;
 }
 

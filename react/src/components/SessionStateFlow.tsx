@@ -125,6 +125,21 @@ export function loopTrigger(
   return null;
 }
 
+export function historyStepForNode(
+  node: FlowNode,
+  state: FlowNodeState,
+  currentStep: string | null | undefined,
+): string | null {
+  const candidates = node.steps.filter((step) => step !== "awaiting_input");
+  if (candidates.length === 0) return null;
+  if (state === "done") return candidates[candidates.length - 1];
+  if (state === "active") {
+    const index = candidates.indexOf(currentStep ?? "");
+    return index === -1 ? candidates[0] : candidates[index];
+  }
+  return candidates[0];
+}
+
 export function resolveLoopState(taken: boolean, finished: boolean): LoopState {
   // Without a loop back there is nothing to report, so the arrow stays dashed.
   if (!taken) return "pending";
@@ -253,7 +268,7 @@ interface SessionStateFlowProps {
   step?: string | null;
   isResearch?: boolean;
   feedbackLoops?: FeedbackLoops | null;
-  onStepClick?: (steps: string[]) => void;
+  onStepClick?: (step: string | null) => void;
 }
 
 export function SessionStateFlow({
@@ -349,7 +364,11 @@ export function SessionStateFlow({
                 className={`session-flow-node tone-${node.tone} ${states[index]}${onStepClick ? " clickable" : ""}`}
                 data-state={states[index]}
                 data-node={node.key}
-                onClick={() => onStepClickRef.current?.(node.steps)}
+                onClick={() =>
+                  onStepClickRef.current?.(
+                    historyStepForNode(node, states[index], step),
+                  )
+                }
                 aria-label={`History for ${node.label}`}
               >
                 {node.label}

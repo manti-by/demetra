@@ -24,10 +24,9 @@ interface SessionListProps {
   setSessions: (sessions: Session[] | ((prev: Session[]) => Session[])) => void;
 }
 
-const formatDate = (dateStr: string): string => {
+const formatDate = (dateStr: string, now: number): string => {
   const date = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
+  const diff = now - date.getTime();
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
   const days = Math.floor(diff / 86400000);
@@ -63,22 +62,23 @@ const SessionItem = memo(
     isSelected,
     isLive,
     onSelect,
+    now,
   }: {
     session: Session;
     isSelected: boolean;
     isLive: boolean;
     onSelect: (taskId: string) => void;
+    now: number;
   }) => {
     const step = session.step || "initial";
     const isChat = session.kind === "chat";
 
     return (
-      <div
+      <button
+        type="button"
         className={`session-item${isSelected ? " selected" : ""}${isLive ? " live" : ""}`}
-        onClick={(e) => {
-          e.preventDefault();
-          onSelect(session.task_id);
-        }}
+        onClick={() => onSelect(session.task_id)}
+        aria-label={`Select session ${session.name || session.session_id?.slice(0, 8)}`}
       >
         <div className="session-item-header">
           <div className="session-item-badges">
@@ -95,7 +95,7 @@ const SessionItem = memo(
               {step}
             </span>
           </div>
-          <span className="session-time">{formatDate(session.created_at)}</span>
+          <span className="session-time">{formatDate(session.created_at, now)}</span>
         </div>
         <div className="session-title">
           {session.name || session.session_id?.slice(0, 8)}
@@ -110,7 +110,7 @@ const SessionItem = memo(
             </span>
           ))}
         </div>
-      </div>
+      </button>
     );
   },
 );
@@ -128,6 +128,7 @@ export function SessionList({
   const [query, setQuery] = useState("");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [liveTaskIds, setLiveTaskIds] = useState<Set<string>>(new Set());
+  const [now, setNow] = useState(() => Date.now());
   const livePollSequence = useRef(0);
 
   const fetchSessions = useCallback(async () => {
@@ -171,6 +172,11 @@ export function SessionList({
     const interval = setInterval(fetchLiveSessions, LIVE_POLL_INTERVAL);
     return () => clearInterval(interval);
   }, [fetchLiveSessions]);
+
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), POLL_INTERVAL);
+    return () => clearInterval(interval);
+  }, []);
 
   const handleAutoSelectSession = useCallback(
     onAutoSelectSession ?? onSelectSession,
@@ -252,6 +258,7 @@ export function SessionList({
             isSelected={selectedTaskId === session.task_id}
             isLive={liveTaskIds.has(session.task_id)}
             onSelect={onSelectSession}
+            now={now}
           />
         ))
       )}

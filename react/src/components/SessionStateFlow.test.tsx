@@ -8,6 +8,7 @@ import {
   RESEARCH_FLOW,
   loopPath,
   verticalLoopPath,
+  historyStepForNode,
   loopTrigger,
   resolveLoopState,
   resolveNodeStates,
@@ -164,15 +165,43 @@ describe('verticalLoopPath', () => {
   });
 });
 
+describe('historyStepForNode', () => {
+  const github = BUILD_FLOW.find((node) => node.key === 'github')!;
+
+  it('uses the reached step while a node is active', () => {
+    expect(historyStepForNode(github, 'active', 'wiki')).toBe('wiki');
+    expect(historyStepForNode(github, 'active', 'push')).toBe('push');
+  });
+
+  it('uses the last step once the node is done', () => {
+    expect(historyStepForNode(github, 'done', 'completed')).toBe('completed');
+  });
+
+  it('excludes awaiting_input from alias steps', () => {
+    const plan = BUILD_FLOW.find((node) => node.key === 'plan')!;
+    expect(historyStepForNode(plan, 'active', 'awaiting_input')).toBe('plan');
+  });
+});
+
 describe('SessionStateFlow click', () => {
-  it('passes the steps of the clicked node', () => {
+  it('passes the latest reached step of the clicked node', () => {
     const onStepClick = vi.fn();
     const { container } = render(
       <SessionStateFlow step="build" onStepClick={onStepClick} />,
     );
 
     fireEvent.click(container.querySelector('[data-node="plan"]')!);
-    expect(onStepClick).toHaveBeenCalledWith(['plan', 'awaiting_input']);
+    expect(onStepClick).toHaveBeenCalledWith('plan');
+  });
+
+  it('uses the session progress for multi-step nodes', () => {
+    const onStepClick = vi.fn();
+    const { container } = render(
+      <SessionStateFlow step="push" onStepClick={onStepClick} />,
+    );
+
+    fireEvent.click(container.querySelector('[data-node="github"]')!);
+    expect(onStepClick).toHaveBeenCalledWith('push');
   });
 
   it('renders nodes as buttons with history labels', () => {

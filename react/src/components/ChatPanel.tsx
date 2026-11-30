@@ -100,7 +100,7 @@ interface ChatPanelProps {
   onShowLogsToggle?: () => void;
   onDeleteSession?: (taskId: string) => void;
   onSessionStatus?: (taskId: string, data: SessionStatusData) => void;
-  onFlowStepClick?: (steps: string[]) => void;
+  onFlowStepClick?: (step: string | null) => void;
 }
 
 export function ChatPanel({

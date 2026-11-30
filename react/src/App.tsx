@@ -143,8 +143,7 @@ function AppContent() {
     setShowLogs((value) => !value);
   }, []);
 
-  const handleFlowStepClick = useCallback((steps: string[]) => {
-    const step = [...steps].reverse().find((candidate) => candidate !== "awaiting_input");
+  const handleFlowStepClick = useCallback((step: string | null) => {
     if (step) artifactsRef.current?.openHistoryForStep(step);
   }, []);
 

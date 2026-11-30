@@ -1,7 +1,7 @@
 ---
 title: MNT-256 — Mobile template update: sessions as the main screen and settings as a list
 generated: {by: demetra, at: '2026-11-30T00:00:00Z'}
-description: 'MNT-256 made the session list the mobile main screen with a detail log view and menu navigation, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped websocket/session polls from wiping an in-progress env form; 215 React tests, tsc and the production build pass.'
+description: 'MNT-256 made the session list the mobile main screen with a detail log view and menu navigation, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, stopped session polls from wiping an in-progress env form and addressed PR #177 review findings; 221 React tests, tsc and the production build pass.'
 type: implementation
 status: stable
 session_id: ses_dd46e09a2ffepfR44K2ZF5bOfI
@@ -229,6 +229,26 @@ Options #3 (focused/dirty guard reconciling drafts) and #4 (shared
 status broadcaster replacing per-connection polling) were filed as
 [MNT-329](https://linear.app/mnt/issue/MNT-329) and
 [MNT-330](https://linear.app/mnt/issue/MNT-330), both PRD / Medium / Bug.
+
+### PR #177 review findings (CodeRabbit)
+
+All three unresolved threads were fixed:
+
+- **GitHub node focus** — `historyStepForNode(node, state, currentStep)` now
+  picks the latest *reached* step of a multi-step node (`wiki`/`push` on the
+  GitHub node instead of the unreached `completed`), still excludes
+  `awaiting_input`, and is used by `SessionStateFlow` before passing the
+  resolved step through `onStepClick` → `LogConsole` / `ChatPanel` → `App`.
+- **Keyboard access** — `SessionItem` is a native `<button type="button">`
+  with an `aria-label` (`Select session <name>`), so Enter/Space work; its CSS
+  keeps the old card look and the global `:focus-visible` ring applies.
+- **Stale relative times** — `SessionList` keeps a `now` tick bumped on the
+  existing 60s poll; `formatDate` takes it as an argument, so memoised items
+  refresh "Just now" → "1m ago" without giving up session-array identity
+  protection.
+
+Gates: `npx tsc --noEmit`, `npx vitest run` (17 files, 221 tests) and
+`npx vite build` all pass.
 
 ---
 

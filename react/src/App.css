@@ -1201,12 +1201,17 @@
 
 /* ─── Session Item ────────────────────────────────────────── */
 .session-item {
+  width: 100%;
   padding: 0.5rem 0.625rem;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   transition: background 0.1s ease;
   margin-bottom: 2px;
-  border: 1px solid transparent;
 }
 
 .session-item:hover {
