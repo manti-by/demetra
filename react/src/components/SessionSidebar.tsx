@@ -4,6 +4,7 @@ import { SessionList } from "./SessionList";
 
 interface SessionSidebarProps {
   onSelectSession: (taskId: string) => void;
+  onAutoSelectSession?: (taskId: string) => void;
   selectedTaskId: string | null;
   refreshTrigger?: number;
   sessions: Session[];
@@ -12,6 +13,7 @@ interface SessionSidebarProps {
 
 export function SessionSidebar({
   onSelectSession,
+  onAutoSelectSession,
   selectedTaskId,
   refreshTrigger,
   sessions,
@@ -29,6 +31,7 @@ export function SessionSidebar({
       </div>
       <SessionList
         onSelectSession={onSelectSession}
+        onAutoSelectSession={onAutoSelectSession}
         selectedTaskId={selectedTaskId}
         refreshTrigger={refreshTrigger}
         sessions={sessions}

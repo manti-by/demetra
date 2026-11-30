@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/vitest';
-import { SessionArtifacts } from './SessionArtifacts';
+import { SessionArtifacts, type SessionArtifactsHandle } from './SessionArtifacts';
+import { createRef } from 'react';
 
 const mockSessionWithPrLink = {
   task_id: 'TASK-123',
@@ -208,6 +209,42 @@ describe('SessionArtifacts', () => {
     expect(screen.getByText('plan')).toBeInTheDocument();
     expect(screen.getByText('Total Tokens')).toBeInTheDocument();
     expect(screen.getByText('Tool Usage')).toBeInTheDocument();
+  });
+
+  it('opens history for a step through the imperative handle and focuses the latest match', async () => {
+    vi.mocked(getSessionHistory).mockResolvedValue({
+      total: {
+        length: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost: 0,
+      },
+      tool_usage: [],
+      history: [
+        { id: 'first', session_id: 'session-abc', task_id: 'TASK-123', agent_session_id: null, kind: 'step', step: 'build', created_at: '2026-01-01T00:00:00Z', length: null, input_tokens: null, output_tokens: null, reasoning_tokens: null, cache_read_tokens: null, cache_write_tokens: null, context_tokens: null, cost: null, model: null, agent: null, message: null },
+        { id: 'second', session_id: 'session-abc', task_id: 'TASK-123', agent_session_id: null, kind: 'step', step: 'build', created_at: '2026-01-02T00:00:00Z', length: null, input_tokens: null, output_tokens: null, reasoning_tokens: null, cache_read_tokens: null, cache_write_tokens: null, context_tokens: null, cost: null, model: null, agent: null, message: null },
+      ],
+    });
+    const ref = createRef<SessionArtifactsHandle>();
+
+    render(
+      <SessionArtifacts ref={ref} taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
+    );
+
+    let matched: boolean | undefined;
+    act(() => {
+      matched = ref.current?.openHistoryForStep('build') ?? false;
+    });
+
+    expect(matched).toBe(true);
+    const cards = await screen.findAllByText('build');
+    expect(cards).toHaveLength(2);
+    const renderedCards = document.querySelectorAll('.session-history-card');
+    expect(renderedCards[0].getAttribute('data-open')).toBe('false');
+    expect(renderedCards[1].getAttribute('data-open')).toBe('true');
   });
 
   it('does not render history link when session_id is empty', () => {

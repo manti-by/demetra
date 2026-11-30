@@ -238,6 +238,30 @@ describe('ChatPanel', () => {
     },
   );
 
+  it('omits the kind label on question messages', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        messages: [makeMessage({ kind: 'question', body: '## Question:\nWhich database?' })],
+      }),
+    );
+
+    const { container } = render(<ChatPanel taskId="CH-1" />);
+
+    await screen.findByText('CH-1: Add authentication');
+    expect(container.querySelector('.chat-message-kind')).toBeNull();
+  });
+
+  it('keeps the kind label on other messages', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({ messages: [makeMessage({ kind: 'plan' })] }),
+    );
+
+    const { container } = render(<ChatPanel taskId="CH-1" />);
+
+    await screen.findByText('CH-1: Add authentication');
+    expect(container.querySelector('.chat-message-kind')).toHaveTextContent('Build plan');
+  });
+
   it('keeps failure messages as plain text', async () => {
     vi.mocked(getChat).mockResolvedValue(
       makeDetail({

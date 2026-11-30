@@ -7,9 +7,9 @@ interface HeaderProps {
   user: User | null;
   onLogout: () => void | Promise<void>;
   onOpenSettings?: () => void;
-  onOpenPalette?: () => void;
   onOpenSharedEnv?: () => void;
-  inert?: boolean;
+  onOpenSessionLog?: () => void;
+  onShowSessions?: () => void;
 }
 
 const LOGOUT_ICON = (
@@ -83,13 +83,48 @@ const BurgerIcon = () => (
   </span>
 );
 
+const SESSIONS_ICON = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+  >
+    <line x1="8" y1="6" x2="21" y2="6" />
+    <line x1="8" y1="12" x2="21" y2="12" />
+    <line x1="8" y1="18" x2="21" y2="18" />
+    <line x1="3" y1="6" x2="3.01" y2="6" />
+    <line x1="3" y1="12" x2="3.01" y2="12" />
+    <line x1="3" y1="18" x2="3.01" y2="18" />
+  </svg>
+);
+
+const LOG_ICON = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <polyline points="4,17 9,12 4,7" />
+    <line x1="12" y1="17" x2="20" y2="17" />
+  </svg>
+);
+
 export function Header({
   user,
   onLogout,
   onOpenSettings,
-  onOpenPalette,
   onOpenSharedEnv,
-  inert,
+  onOpenSessionLog,
+  onShowSessions,
 }: HeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const { theme, toggleTheme } = useTheme();
@@ -112,6 +147,16 @@ export function Header({
     onOpenSharedEnv?.();
   }, [onOpenSharedEnv]);
 
+  const handleOpenSessionLog = useCallback(() => {
+    setMenuOpen(false);
+    onOpenSessionLog?.();
+  }, [onOpenSessionLog]);
+
+  const handleShowSessions = useCallback(() => {
+    setMenuOpen(false);
+    onShowSessions?.();
+  }, [onShowSessions]);
+
   const displayName = user?.github_username ?? user?.email ?? "User";
   const initial = useMemo(
     () => displayName.charAt(0).toUpperCase(),
@@ -119,7 +164,7 @@ export function Header({
   );
 
   return (
-    <header className="header" {...(inert ? { inert: "" } : {})}>
+    <header className="header">
       <div className="header-left">{user && <h1>Demetra</h1>}</div>
       <div className="header-right">
         {user && (
@@ -131,28 +176,6 @@ export function Header({
             >
               {theme === "dark" ? SUN_ICON : MOON_ICON}
             </button>
-            {onOpenPalette && (
-              <button
-                className="palette-trigger"
-                onClick={onOpenPalette}
-                aria-label="Open command palette"
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <kbd>Cmd+K</kbd>
-              </button>
-            )}
             <div className="user-info">
               <div className="user-avatar">{initial}</div>
               <span className="user-name">{displayName}</span>
@@ -166,6 +189,21 @@ export function Header({
             </button>
             {menuOpen && (
               <div className="burger-menu">
+                {onShowSessions && (
+                  <button className="mobile-nav" onClick={handleShowSessions}>
+                    {SESSIONS_ICON}
+                    Sessions
+                  </button>
+                )}
+                {onOpenSessionLog && (
+                  <button className="mobile-nav" onClick={handleOpenSessionLog}>
+                    {LOG_ICON}
+                    Session log
+                  </button>
+                )}
+                {(onShowSessions || onOpenSessionLog) && (
+                  <hr className="burger-menu-separator" />
+                )}
                 {onOpenSettings && (
                   <button onClick={handleOpenSettings}>
                     {SETTINGS_ICON}
