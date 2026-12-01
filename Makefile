@@ -31,7 +31,7 @@ deploy-steps:
 	docker build --platform linux/amd64 --tag mantiby/demetra:latest .
 	docker compose --env-file .env.docker pull postgres redis react-build || true
 	docker compose --env-file .env.docker up --abort-on-container-failure migrate react-build
-	docker compose --env-file .env.docker up --detach --force-recreate --no-deps api watcher listener rq-dashboard deployer
+	docker compose --env-file .env.docker up --detach --force-recreate --no-deps api watcher rq-dashboard deploy-worker
 	$(MAKE) worker-swap-steps
 	sudo service nginx reload
 
@@ -121,9 +121,6 @@ worker:
 watcher:
 	uv run -m demetra.watcher
 
-deployer:
-	uv run -m demetra.deployer
-
 react:
 	cd react && bun run dev --host
 
@@ -147,7 +144,7 @@ docker-test:
 	exit $$status
 
 docker-up:
-	docker compose --env-file .env.docker up -d api watcher listener rq-dashboard deployer
+	docker compose --env-file .env.docker up -d api watcher rq-dashboard deploy-worker
 	$(MAKE) worker-bootstrap
 
 docker-down:

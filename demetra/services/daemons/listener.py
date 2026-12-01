@@ -474,3 +474,60 @@ async def process_fix_review_findings_notification(pr_info: dict) -> bool:
         bool: True when the review fixes workflow was enqueued.
     """
     return await process_notification(pr_info=pr_info, action="fix_review_findings")
+
+
+async def poll_notifications() -> None:
+    """Poll GitHub notifications and enqueue the workflow a command asks for.
+
+    Fetches the notifications, fetches the triggering comment, matches the
+    CodeRabbit review batch and the merge/rebase/fix-review-findings commands,
+    and enqueues the matching workflow. A notification is marked read only when
+    its workflow was enqueued, so a failed submission stays available for the
+    next poll.
+    """
+    notifications = await get_notifications()
+
+    if not notifications:
+        logger.info("No notifications found")
+        return
+
+    for notification in notifications:
+        if not should_process_notification(notification=notification):
+            continue
+
+        subject = notification.get("subject", {})
+        logger.info(f"Processing notification: {subject}")
+
+        comment = await fetch_subject_comment(subject=subject)
+        body = comment["body"]
+        if not body:
+            continue
+        if not (pr_info := extract_pr_info(notification=notification)):
+            continue
+        pr_info["comment_id"] = comment["id"]
+
+        message = f"requested on {pr_info['full_name']}#{pr_info['pr_number']}: {pr_info['title']}"
+
+        if is_coderabbit_author(author=comment["author"]):
+            logger.info(f"CodeRabbit comments {message}")
+            processed = await process_coderabbit_comments_notification(pr_info=pr_info)
+
+        elif mentions_demetra_ai_and_merge(body=body):
+            logger.info(f"Merge {message}")
+            processed = await process_merge_notification(pr_info=pr_info)
+
+        elif mentions_demetra_ai_and_rebase(body=body):
+            logger.info(f"Rebase {message}")
+            processed = await process_rebase_notification(pr_info=pr_info)
+
+        elif mentions_demetra_ai_and_fix_review_findings(body=body):
+            logger.info(f"Fix review findings {message}")
+            processed = await process_fix_review_findings_notification(pr_info=pr_info)
+
+        else:
+            continue
+
+        if processed:
+            await mark_notification_read(notification=notification)
+        else:
+            logger.warning(f"Notification not marked as read, processing failed: {message}")

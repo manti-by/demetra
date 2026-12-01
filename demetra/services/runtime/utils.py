@@ -5,7 +5,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from logging import Formatter, LogRecord
 from pathlib import Path
 from typing import TYPE_CHECKING, overload
@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 EnvGetter = Callable[[str], str | None]
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+
+STREAM_READ_CHUNK = 64 * 1024
 
 
 def ansi_strip(text: str) -> str:
@@ -80,6 +82,39 @@ NO_ISSUE_TOKENS = {
 NO_ISSUE_TOKENS_CASE = {t.casefold() for t in NO_ISSUE_TOKENS}
 
 
+async def iter_stream_lines(stream: asyncio.StreamReader, chunk_size: int = STREAM_READ_CHUNK) -> AsyncIterator[bytes]:
+    """Yield the newline-terminated lines of a stream without a per-line limit.
+
+    ``StreamReader.readline()`` raises ``ValueError`` once a single line grows
+    past the reader's buffer limit, which drops the whole payload of a caller
+    that reads one oversized line (e.g. a large GitHub notifications array
+    emitted as one compact JSON line). Reading fixed-size chunks and splitting
+    on newlines removes that ceiling: a line of any length is buffered and
+    yielded whole. Each yielded line keeps its trailing newline, and a final
+    line without one is still yielded, matching ``readline``'s behaviour.
+
+    Args:
+        stream: The stream reader to consume.
+        chunk_size: The number of bytes requested per read; bounds memory, not
+            the length of a line.
+
+    Yields:
+        bytes: The next line, including its trailing newline when present.
+    """
+    fragments: list[bytes] = []
+    while chunk := await stream.read(chunk_size):
+        start = 0
+        while (index := chunk.find(b"\n", start)) != -1:
+            fragments.append(chunk[start : index + 1])
+            yield b"".join(fragments)
+            fragments.clear()
+            start = index + 1
+        if start < len(chunk):
+            fragments.append(chunk[start:])
+    if fragments:
+        yield b"".join(fragments)
+
+
 async def live_stream(
     stream: asyncio.StreamReader, result: list[str] | None = None, disable_stdio: bool = False
 ) -> None:
@@ -93,10 +128,7 @@ async def live_stream(
         result: Optional list to append decoded lines to.
         disable_stdio: Whether to suppress live output to stdout.
     """
-    while True:
-        if not (line := await stream.readline()):
-            break
-
+    async for line in iter_stream_lines(stream):
         decoded = ansi_strip(line.decode())
         if result is not None:
             result.append(decoded)
@@ -114,12 +146,8 @@ async def log_stream(stream: asyncio.StreamReader, logger_callable: Callable) ->
         stream: The stream reader to consume.
         logger_callable: The callable invoked with each decoded line.
     """
-    while True:
-        if not (line := await stream.readline()):
-            break
-
-        decoded = line.decode()
-        logger_callable(decoded)
+    async for line in iter_stream_lines(stream):
+        logger_callable(line.decode())
 
 
 async def is_package_installed(

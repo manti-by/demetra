@@ -23,6 +23,24 @@ class TestWatcher:
     def test_poll_interval_value(self):
         assert WATCHER_POLL_INTERVAL == 60
 
+    def test_registry_exposes_every_source_with_its_interval(self):
+        from demetra.services.daemons.registry import build_sources
+        from demetra.settings import DEPLOY, LISTENER_POLL_INTERVAL
+
+        intervals = {source.name: source.interval for source in build_sources()}
+
+        assert intervals == {
+            "linear_todo": WATCHER_POLL_INTERVAL,
+            "linear_done": WATCHER_POLL_INTERVAL,
+            "github_notifications": LISTENER_POLL_INTERVAL,
+            "deploy": DEPLOY["poll_interval"],
+        }
+
+    def test_daemon_entrypoint_has_a_main_coroutine(self):
+        from demetra.watcher import main
+
+        assert inspect.iscoroutinefunction(main)
+
 
 class TestDeployer:
     def test_poll_interval_value(self):
@@ -30,15 +48,31 @@ class TestDeployer:
 
         assert DEPLOY["poll_interval"] == 60
 
-    def test_compose_services_exclude_the_deployer(self):
+    def test_compose_services_exclude_the_deploy_worker(self):
         from demetra.settings import DEPLOY
 
-        assert "deployer" not in DEPLOY["compose_services"]
+        assert "deploy-worker" not in DEPLOY["compose_services"]
+
+    def test_compose_services_no_longer_carry_the_separate_listener(self):
+        from demetra.settings import DEPLOY
+
+        assert "listener" not in DEPLOY["compose_services"]
 
 
 class TestWorker:
     def test_worker_exists(self):
         assert connection is not None
+
+    def test_consumes_the_default_queue_by_default(self):
+        from demetra.worker import parse_queues
+
+        assert parse_queues(arguments=[]) == ["default"]
+
+    def test_consumes_the_configured_queues(self):
+        from demetra.worker import parse_queues
+
+        assert parse_queues(arguments=["--queues", "deploy"]) == ["deploy"]
+        assert parse_queues(arguments=["--queues", "deploy,default"]) == ["deploy", "default"]
 
 
 class TestWorkerSwapEntrypoint:

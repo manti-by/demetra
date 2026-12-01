@@ -85,6 +85,19 @@ describe('resolveNodeStates', () => {
       'done',
     ]);
   });
+
+  it('marks the whole build flow done once the session is merged', () => {
+    expect(resolveNodeStates(BUILD_FLOW, 'merged')).toEqual([
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+    ]);
+  });
 });
 
 describe('loopTrigger', () => {
@@ -175,6 +188,10 @@ describe('historyStepForNode', () => {
 
   it('uses the last step once the node is done', () => {
     expect(historyStepForNode(github, 'done', 'completed')).toBe('completed');
+  });
+
+  it('uses the merged step once a merged session ends the node', () => {
+    expect(historyStepForNode(github, 'done', 'merged')).toBe('merged');
   });
 
   it('excludes awaiting_input from alias steps', () => {

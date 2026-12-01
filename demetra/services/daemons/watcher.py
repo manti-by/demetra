@@ -10,6 +10,7 @@ from demetra.library.exceptions import EnvironmentConfigError
 from demetra.library.models import SessionEnvironment, Task
 from demetra.services.chat import is_chat_task, record_chat_message, record_chat_status
 from demetra.services.linear import (
+    get_todo_issues,
     get_user_environments_decrypted,
     post_comment,
     record_linear_comment,
@@ -299,3 +300,13 @@ async def process_tasks(tasks: Sequence[Task]) -> None:
 
         logger.info(f"Starting workflow for {task.project_name} (task: {task.id})")
         await delay_run_workflow(project_name=task.project_name, task_id=task.id)
+
+
+async def poll_todo_issues() -> None:
+    """Poll Linear for TODO issues and enqueue a workflow run for each."""
+    logger.debug("Polling Linear API for TODO issues")
+    tasks = await get_todo_issues()
+    if tasks:
+        await process_tasks(tasks=tasks)
+    else:
+        logger.info("No TODO issues found")

@@ -70,9 +70,9 @@ export const BUILD_FLOW: FlowNode[] = [
   {
     key: "github",
     label: "GitHub",
-    steps: ["wiki", "push", "completed"],
+    steps: ["wiki", "push", "completed", "merged"],
     tone: "success",
-    finalSteps: ["completed"],
+    finalSteps: ["completed", "merged"],
   },
 ];
 
@@ -132,7 +132,10 @@ export function historyStepForNode(
 ): string | null {
   const candidates = node.steps.filter((step) => step !== "awaiting_input");
   if (candidates.length === 0) return null;
-  if (state === "done") return candidates[candidates.length - 1];
+  if (state === "done") {
+    const index = candidates.indexOf(currentStep ?? "");
+    return index === -1 ? candidates[candidates.length - 1] : candidates[index];
+  }
   if (state === "active") {
     const index = candidates.indexOf(currentStep ?? "");
     return index === -1 ? candidates[0] : candidates[index];

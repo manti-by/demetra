@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from redis.exceptions import RedisError
 
 from demetra.library.exceptions import DeployStateError
 from demetra.library.models import DeployState
@@ -26,11 +27,13 @@ from demetra.services.daemons.deployer import (
     combine_check_run_pages,
     default_state_path,
     deploy_lock_timeout,
+    enqueue_deploy_cycle,
     get_checkout_head_sha,
     get_ci_status,
     get_origin_repository,
     get_remote_master_sha,
     get_running_revision,
+    is_deploy_cycle_pending,
     load_state,
     parse_remote_sha,
     parse_repository_slug,
@@ -544,10 +547,10 @@ class TestBuildDeploySteps:
         assert "--force-recreate" in up
         assert "--no-deps" in up
         assert "--scale" not in up
-        assert list(DEPLOY["compose_services"]) == up[-4:]
+        assert list(DEPLOY["compose_services"]) == up[-3:]
         assert "worker-blue" not in up
         assert "worker-green" not in up
-        assert "deployer" not in up
+        assert "deploy-worker" not in up
 
     def test_uses_the_checkout_env_file(self):
         pull_images = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["pull_images"]
@@ -901,10 +904,10 @@ class TestRecreateDeployer:
         assert f"{DOCKER_SOCKET}:{DOCKER_SOCKET}" in command
         assert f"{Path('/srv/checkout')}:{Path('/srv/checkout')}" in command
 
-    def test_helper_recreates_only_the_deployer_service(self):
+    def test_helper_recreates_only_the_deploy_worker_service(self):
         command = recreate_deployer_command(checkout_path=Path("/srv/checkout"))
 
-        assert command[-1] == "deployer"
+        assert command[-1] == "deploy-worker"
         assert "--force-recreate" in command
         assert command[command.index("--project-directory") + 1] == str(Path("/srv/checkout"))
         assert command[command.index("--file") + 1] == str(Path("/srv/checkout/docker-compose.yaml"))
@@ -953,8 +956,8 @@ class TestMakefileParity:
         makefile_up = next(command for command in recipe if "--force-recreate" in command).split()
         daemon_up = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["up"]
 
-        assert makefile_up[-5:] == [*DEPLOY["compose_services"], "deployer"]
-        assert daemon_up[-4:] == list(DEPLOY["compose_services"])
+        assert makefile_up[-4:] == [*DEPLOY["compose_services"], "deploy-worker"]
+        assert daemon_up[-3:] == list(DEPLOY["compose_services"])
         assert "--no-deps" in makefile_up
         assert "--scale" not in makefile_up
 
@@ -1315,3 +1318,110 @@ class TestRunDeployCycle:
         cycle_mocks["recreate"].assert_awaited_once_with(checkout_path=DEPLOY["host_checkout"])
         assert cycle_mocks["deploy"].await_count == 0
         assert load_state(path=cycle_mocks["state_path"]).pending_recreate is False
+
+
+class TestEnqueueDeployCycle:
+    @pytest.mark.asyncio
+    async def test_enqueues_a_cycle_when_none_is_pending(self):
+        with (
+            patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
+            patch("demetra.services.daemons.deployer.deploy_lock_timeout", return_value=540_000),
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+        ):
+            await enqueue_deploy_cycle()
+
+        mock_queue.enqueue.assert_called_once_with(run_deploy_cycle, job_timeout=540_000)
+
+    @pytest.mark.asyncio
+    async def test_the_job_timeout_covers_the_whole_deploy_lock_budget(self):
+        with (
+            patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+        ):
+            await enqueue_deploy_cycle()
+
+        expected = deploy_lock_timeout(checkout_path=DEPLOY["host_checkout"])
+        assert mock_queue.enqueue.call_args.kwargs["job_timeout"] == expected
+
+    @pytest.mark.asyncio
+    async def test_does_not_stack_a_second_cycle(self):
+        with (
+            patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=True),
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+        ):
+            await enqueue_deploy_cycle()
+
+        mock_queue.enqueue.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_logs_and_contains_a_broker_failure(self):
+        with (
+            patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+        ):
+            mock_queue.enqueue.side_effect = RedisError("connection refused")
+
+            await enqueue_deploy_cycle()
+
+    @pytest.mark.asyncio
+    async def test_skips_the_cycle_when_the_lock_budget_cannot_be_computed(self):
+        with (
+            patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
+            patch(
+                "demetra.services.daemons.deployer.deploy_lock_timeout",
+                side_effect=FileNotFoundError("missing checkout"),
+            ),
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+        ):
+            await enqueue_deploy_cycle()
+
+        mock_queue.enqueue.assert_not_called()
+
+
+class TestIsDeployCyclePending:
+    def test_reports_a_queued_cycle(self):
+        with patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue:
+            mock_queue.get_job_ids.return_value = ["job-1"]
+
+            assert is_deploy_cycle_pending() is True
+
+        mock_queue.get_job_ids.assert_called_once_with()
+
+    def test_reports_a_running_cycle(self):
+        with (
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+            patch("demetra.services.daemons.deployer.StartedJobRegistry") as registry_class,
+        ):
+            mock_queue.get_job_ids.return_value = []
+            registry_class.return_value.get_job_ids.return_value = ["job-1"]
+            registry_class.return_value.get_expired_job_ids.return_value = []
+
+            assert is_deploy_cycle_pending() is True
+
+    def test_ignores_a_started_entry_whose_heartbeat_expired(self):
+        with (
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+            patch("demetra.services.daemons.deployer.StartedJobRegistry") as registry_class,
+        ):
+            mock_queue.get_job_ids.return_value = []
+            registry_class.return_value.get_job_ids.return_value = ["job-dead"]
+            registry_class.return_value.get_expired_job_ids.return_value = ["job-dead"]
+
+            assert is_deploy_cycle_pending() is False
+
+    def test_reports_nothing_pending_on_an_empty_queue(self):
+        with (
+            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
+            patch("demetra.services.daemons.deployer.StartedJobRegistry") as registry_class,
+        ):
+            mock_queue.get_job_ids.return_value = []
+            registry_class.return_value.get_job_ids.return_value = []
+            registry_class.return_value.get_expired_job_ids.return_value = []
+
+            assert is_deploy_cycle_pending() is False
+
+    def test_reads_an_unreachable_broker_as_not_pending(self):
+        with patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue:
+            mock_queue.get_job_ids.side_effect = RedisError("connection refused")
+
+            assert is_deploy_cycle_pending() is False

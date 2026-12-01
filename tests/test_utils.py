@@ -1,5 +1,5 @@
+import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,19 +15,27 @@ from demetra.services.runtime.utils import (
     env_get_str_from,
     is_loopback_host,
     live_stream,
+    log_stream,
     validate_llm_base_url,
 )
 from demetra.services.utils import RateLimiter
 
 
+def _reader_with(*chunks: bytes) -> asyncio.StreamReader:
+    """Return a StreamReader yielding the given chunks then EOF."""
+    reader = asyncio.StreamReader()
+    for chunk in chunks:
+        reader.feed_data(chunk)
+    reader.feed_eof()
+    return reader
+
+
 class TestUtilsService:
     @pytest.mark.asyncio
     async def test_live_stream_reads_lines(self):
-        mock_stream = AsyncMock()
-        mock_stream.readline = AsyncMock(side_effect=[b"line 1\n", b"line 2\n", b""])
-
         result = []
-        await live_stream(mock_stream, result=result)
+
+        await live_stream(_reader_with(b"line 1\nline 2\n"), result=result)
 
         assert len(result) == 2
         assert "line 1" in result[0]
@@ -35,24 +43,48 @@ class TestUtilsService:
 
     @pytest.mark.asyncio
     async def test_live_stream_handles_empty_stream(self):
-        mock_stream = AsyncMock()
-        mock_stream.readline = AsyncMock(side_effect=[b""])
-
         result = []
-        await live_stream(mock_stream, result=result)
+
+        await live_stream(_reader_with(), result=result)
 
         assert len(result) == 0
 
     @pytest.mark.asyncio
-    async def test_live_stream_stops_on_empty_line(self):
-        mock_stream = AsyncMock()
-        mock_stream.readline = AsyncMock(side_effect=[b"line\n", b"", b"more data\n"])
-
+    async def test_live_stream_yields_a_final_line_without_a_newline(self):
         result = []
-        await live_stream(mock_stream, result=result)
+
+        await live_stream(_reader_with(b"line\nno newline"), result=result)
+
+        assert len(result) == 2
+        assert "line" in result[0]
+        assert "no newline" in result[1]
+
+    @pytest.mark.asyncio
+    async def test_live_stream_reads_a_line_larger_than_the_chunk_size(self):
+        """A single oversized line must be read in full instead of raising."""
+        oversized = b"x" * (200 * 1024) + b"\n"
+        result = []
+
+        await live_stream(_reader_with(oversized[:10_000], oversized[10_000:]), result=result)
 
         assert len(result) == 1
-        assert "line" in result[0]
+        assert result[0].strip() == "x" * (200 * 1024)
+
+    @pytest.mark.asyncio
+    async def test_live_stream_joins_a_line_split_across_chunks(self):
+        result = []
+
+        await live_stream(_reader_with(b"first ha", b"lf\nsecond\n"), result=result)
+
+        assert [line.strip() for line in result] == ["first half", "second"]
+
+    @pytest.mark.asyncio
+    async def test_log_stream_forwards_decoded_lines(self):
+        received = []
+
+        await log_stream(_reader_with(b"one\ntwo\n"), logger_callable=received.append)
+
+        assert [line.strip() for line in received] == ["one", "two"]
 
 
 class TestEnvHelpers:

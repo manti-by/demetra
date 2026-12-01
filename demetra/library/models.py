@@ -26,6 +26,7 @@ StepType = Literal[
     "failed",
     "awaiting_input",
     "researched",
+    "merged",
 ]
 
 

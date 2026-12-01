@@ -24,6 +24,23 @@ class TestEnqueueWorkflow:
         assert mock_enqueue.call_args.kwargs["retry"].max == 1
 
 
+class TestDeployQueue:
+    def test_the_deploy_queue_is_separate_from_the_default_queue(self):
+        from demetra.services.persistence.queue import DEPLOY_QUEUE_NAME, deploy_queue, queue
+
+        assert DEPLOY_QUEUE_NAME == "deploy"
+        assert deploy_queue.name == "deploy"
+        assert deploy_queue.name != queue.name
+
+    def test_the_deploy_queue_does_not_inherit_the_workflow_timeout(self):
+        """The cycle passes its own lock-aligned job_timeout; a 4h queue default
+        would kill a live deploy mid-step and skip its lock release."""
+        from demetra.services.persistence.queue import deploy_queue
+        from demetra.settings import SUBPROCESS_TIMEOUT
+
+        assert deploy_queue._default_timeout != SUBPROCESS_TIMEOUT
+
+
 class TestGetLiveTaskIds:
     @staticmethod
     def _registry(registry_class, job_ids: list[str], expired_job_ids: list[str] | None = None):

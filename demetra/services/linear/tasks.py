@@ -147,22 +147,28 @@ def _build_linear_task(issue: dict, *, project_id: str | None, user_id: str | No
     )
 
 
-async def get_todo_issues(project_name: str | None = None, *, user_id: str | None = None) -> list[LinearTask]:
-    """Fetch TODO issues from Linear, filtered by project and labels.
+async def get_issues_by_state(
+    state_name: str, project_name: str | None = None, *, user_id: str | None = None
+) -> list[LinearTask]:
+    """Fetch the issues of one Linear workflow state, filtered by project and labels.
 
     Only issues belonging to a project are considered; an optional project
-    name narrows the results, and configured filter labels are applied.
+    name narrows the results, and configured filter labels are applied. The
+    query returns the 100 most recently updated issues of the state, so a
+    terminal column that accumulates tickets (Done) always surfaces the one
+    that just moved there instead of an arbitrary older page.
 
     Args:
+        state_name: The workflow state name, e.g. ``"todo"`` or ``"done"``.
         project_name: Optional Linear project name to filter on.
-        user_id: Optional user id whose shared env overrides the TODO state.
+        user_id: Optional user id whose shared env overrides the state id.
 
     Returns:
-        list[LinearTask]: The matching TODO issues as tasks.
+        list[LinearTask]: The matching issues as tasks.
     """
     user_environment = await service.get_user_environments_decrypted(user_id=user_id) if user_id else {}
     environment = SessionEnvironment(project_environment={}, user_environment=user_environment)
-    state_id = environment.linear_state("todo")
+    state_id = environment.linear_state(state_name)
     query = await service.get_query(name="get_all_issues")
     result = await service.graphql_request(query=query, variables={"state_id": state_id})
     issues = result.get("data", {}).get("issues", {}).get("nodes", [])
@@ -194,6 +200,19 @@ async def get_todo_issues(project_name: str | None = None, *, user_id: str | Non
 
         tasks.append(_build_linear_task(issue, project_id=project_id, user_id=user_id))
     return tasks
+
+
+async def get_todo_issues(project_name: str | None = None, *, user_id: str | None = None) -> list[LinearTask]:
+    """Fetch TODO issues from Linear, filtered by project and labels.
+
+    Args:
+        project_name: Optional Linear project name to filter on.
+        user_id: Optional user id whose shared env overrides the TODO state.
+
+    Returns:
+        list[LinearTask]: The matching TODO issues as tasks.
+    """
+    return await get_issues_by_state(state_name="todo", project_name=project_name, user_id=user_id)
 
 
 async def get_linear_task_by_id(task_id: str) -> LinearTask | None:

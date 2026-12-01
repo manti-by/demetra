@@ -115,10 +115,12 @@ async def run_command(
     """Run a command as a subprocess and capture its output.
 
     Streams stdout and stderr while the process runs, optionally suppressing
-    live output, and returns the exit code and captured streams. When
-    ``input_text`` is given it is piped to the process on stdin, which lets
-    callers deliver large payloads (e.g. prompts) without command-line length
-    limits.
+    live output, and returns the exit code and captured streams. Streams are
+    consumed in fixed-size chunks rather than line by line, so a command that
+    emits an oversized line (a large JSON payload, for instance) is read in
+    full instead of aborting on a reader limit. When ``input_text`` is given it
+    is piped to the process on stdin, which lets callers deliver large payloads
+    (e.g. prompts) without command-line length limits.
 
     Args:
         command: The command to run as a list of arguments.

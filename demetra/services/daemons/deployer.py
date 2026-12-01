@@ -1,7 +1,8 @@
-"""Deploy daemon — deploy origin/master once its CI passed, swapping worker generations.
+"""Deploy source — deploy origin/master once its CI passed, swapping worker generations.
 
-Follow-up: MNT-316 — merge the watcher, the listener and the deploy daemon into
-one universal watcher.
+The deploy poll reads the remote commit and enqueues one deploy cycle on the
+dedicated deploy queue; the cycle itself runs as an RQ job in the privileged
+deploy worker, never inside the watcher's poll loop.
 """
 
 import json
@@ -13,7 +14,10 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+from redis.exceptions import RedisError
 from redis.lock import Lock
+from rq.registry import StartedJobRegistry
+from rq.utils import current_timestamp
 
 from demetra.library.models import DeployState
 from demetra.services.daemons.deploy_support import compose_command, default_state_path, load_state, save_state
@@ -26,7 +30,7 @@ from demetra.services.daemons.worker_swap import (
     swap_workers,
     worker_service,
 )
-from demetra.services.persistence.queue import connection
+from demetra.services.persistence.queue import connection, deploy_queue
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import DEPLOY
 
@@ -56,7 +60,7 @@ IMAGE_REVISION_LABEL = "org.opencontainers.image.revision"
 
 NO_LABEL_VALUE = "<no value>"
 
-DEPLOY_SERVICE = "deployer"
+DEPLOY_SERVICE = "deploy-worker"
 
 DOCKER_SOCKET = "/var/run/docker.sock"
 
@@ -564,13 +568,13 @@ async def checkout_matches_sha(checkout_path: Path, sha: str) -> bool:
 
 
 def recreate_deployer_command(checkout_path: Path) -> list[str]:
-    """Build the detached helper command that recreates the deployer container.
+    """Build the detached helper command that recreates the deploy worker container.
 
-    The daemon runs the image-baked copy of its own code, so a new image only
-    takes effect once the container is recreated — but the deployer cannot
+    The deploy worker runs the image-baked copy of its own code, so a new image
+    only takes effect once the container is recreated — but the worker cannot
     ``docker compose up`` its own service, because recreating the container
     kills the process that runs the command. A throwaway helper container
-    drives the host daemon instead, and it is started detached so the deployer
+    drives the host daemon instead, and it is started detached so the worker
     being killed cannot abort the recreate.
 
     Args:
@@ -610,10 +614,10 @@ def recreate_deployer_command(checkout_path: Path) -> list[str]:
 
 
 async def recreate_deployer(checkout_path: Path) -> bool:
-    """Recreate the deployer container so it runs the image just built.
+    """Recreate the deploy worker container so it runs the image just built.
 
-    Without this the daemon keeps executing the code baked when its own
-    container was created, so every fix to the daemon would need a manual
+    Without this the worker keeps executing the code baked when its own
+    container was created, so every fix to the deploy path would need a manual
     ``make deploy`` and the running container would drift from master. A
     failure is logged and does not invalidate the deploy that already
     succeeded.
@@ -625,15 +629,15 @@ async def recreate_deployer(checkout_path: Path) -> bool:
         bool: True when the helper container was started.
     """
     command = recreate_deployer_command(checkout_path=checkout_path)
-    logger.info(f"Recreating the deployer container with the new image: {' '.join(command)}")
+    logger.info(f"Recreating the deploy worker container with the new image: {' '.join(command)}")
     exit_code, stdout, stderr = await run_command(
         command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
     )
     if exit_code != 0:
         output = stderr.strip() or stdout.strip()
-        logger.error(f"Failed to recreate the deployer container: {output[-LOG_TAIL_CHARS:]}")
+        logger.error(f"Failed to recreate the deploy worker container: {output[-LOG_TAIL_CHARS:]}")
         return False
-    logger.info("Deployer container recreate dispatched")
+    logger.info("Deploy worker container recreate dispatched")
     return True
 
 
@@ -892,3 +896,57 @@ async def run_deploy_cycle() -> None:
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
+
+
+def is_deploy_cycle_pending() -> bool:
+    """Return whether a deploy cycle is already queued or running.
+
+    Every cycle builds an image, swaps the worker generations and reloads
+    nginx; the shared deploy lock serializes overlapping cycles, but a backlog
+    would still delay the deploy that was queued last. Both the waiting queue
+    and the started-job registry are checked, so a cycle a worker is already
+    executing also suppresses a second one. Started entries whose heartbeat
+    expiry has passed are ignored, so a worker killed mid-cycle does not keep
+    the deploy source idle until RQ's own cleanup gets to the entry. An
+    unreachable broker reads as "not pending": the enqueue that follows
+    surfaces the same failure once.
+
+    Returns:
+        bool: True when a cycle is queued or being executed by a live worker.
+    """
+    try:
+        if deploy_queue.get_job_ids():
+            return True
+        registry = StartedJobRegistry(queue=deploy_queue, connection=connection)
+        expired_job_ids = set(registry.get_expired_job_ids(current_timestamp()))
+        return any(job_id not in expired_job_ids for job_id in registry.get_job_ids(cleanup=False))
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to read the deploy queue: {e}")
+        return False
+
+
+async def enqueue_deploy_cycle() -> None:
+    """Enqueue one deploy cycle on the dedicated deploy queue.
+
+    The poll only checks whether a cycle is already pending; the cycle itself
+    builds an image, swaps the worker generations and reloads nginx, so it runs
+    as an RQ job on the privileged deploy queue instead of blocking the
+    daemon's poll loop. Checking before enqueueing keeps the queue from
+    stacking cycles, so each poll hands over at most one.
+
+    The job timeout is the deploy-lock budget, not the shared
+    ``SUBPROCESS_TIMEOUT``: the lock stays held for the whole cycle, so a job
+    killed earlier would abandon it until its TTL lapsed. Sizing both from
+    ``deploy_lock_timeout`` means the job can neither outlive its lock nor be
+    killed while a step is still legitimately running.
+    """
+    if is_deploy_cycle_pending():
+        logger.debug("A deploy cycle is already queued or running")
+        return
+
+    checkout_path = DEPLOY["host_checkout"]
+    try:
+        job_timeout = deploy_lock_timeout(checkout_path=checkout_path)
+        deploy_queue.enqueue(run_deploy_cycle, job_timeout=job_timeout)
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to enqueue the deploy cycle: {e}")

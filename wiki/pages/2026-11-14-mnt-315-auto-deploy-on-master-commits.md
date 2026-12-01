@@ -1,120 +1,176 @@
 ---
-title: 'MNT-315: Auto deploy on master commits'
-generated: {by: demetra, at: '2026-11-14T00:00:00Z'}
-description: Records the MNT-315 implementation of an auto-deploy daemon in `demetra/deployer.py` that polls `origin/master`, verifies CI checks and waits for the RQ queue to drain before deploying from a privileged container with persistent state and safe self-updates; all 1428 tests passed, with MNT-316 filed to merge the watchers.
+title: 'MNT-316: Merge the watcher, listener and deploy daemon into one watcher'
+generated: {by: demetra, at: '2026-12-01T00:00:00Z'}
+description: The session merged three daemons (watcher, listener, deployer) into a universal watcher with unified poll loop and source registry, fixed notification read defects, added a merged status for Linear tickets, and implemented deploy operations via RQ jobs on a dedicated queue.
 type: implementation
 status: stable
-session_id: ses_e25708f3cffeIdPEZjNp0Mwatw
-services: [.env.docker, AGENTS, Dockerfile, Makefile, README, deployer.py, library, daemons/deployer, settings, docker-compose, pyproject, test_deployer, test_docker_compose, test_dockerfile, test_entrypoints, uv, INDEX, 2026-11-14-mnt-315-auto-deploy-on-master-commits]
-branch: mnt-315-auto-deploy-on-master-commits
-tickets: [MNT-315, MNT-316]
-tags: [wiki, infrastructure, feature]
+session_id: ses_dcda729b1ffej5EQtTMRZQZE9s
+services: [.env.docker, AGENTS, Makefile, README, deployer.py, library, listener.py, queries, daemons/deployer, daemons/listener, daemons/registry, daemons/status, daemons/watcher, linear/__init__, linear/tasks, persistence/database, persistence/queue, runtime/subprocess, runtime/utils, settings, watcher.py, worker.py, docker-compose, pyproject, SessionList, SessionStateFlow.test, SessionStateFlow, StyleGuide, conftest, test_daemon_registry, test_deployer, test_docker_compose, test_entrypoints, test_listener, test_queue, test_status_listener, test_utils, uv, INDEX, 2026-12-01-mnt-316-universal-watcher]
+branch: mnt-316-merge-the-watcher-listener-and-deploy-daemon-into-one-watcher
+tickets: [MNT-316]
+tags: [wiki, backend, feature]
 related: [2026-08-10-docker-compose-deploy.md, 2026-09-28-compose-langsmith-host-env.md, 2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-25-mnt-323-worker-generation-swap.md]
 ---
 
-# MNT-315: Auto deploy on master commits
+# MNT-316: Merge the watcher, listener and deploy daemon into one watcher
 
 ## TL;DR
 
-Implemented an auto-deploy daemon that watches `origin/master` and triggers deployments when new commits pass CI checks and the job queue drains. The deployer runs as a privileged container with host Docker access, persists state between runs, and handles self-updates safely. All tests pass, and a follow-up ticket exists to merge this with other watchers.
+This session merged three separate daemons (watcher, listener, deployer) into a single universal watcher with a unified poll loop and source registry. The new `watcher.py` entrypoint handles Linear TODO, GitHub notifications, Linear Done status, and deploy sources, each with their own poll intervals. Deploy operations now run as RQ jobs on a dedicated queue. The notification read defect was fixed by removing line-limited reads, and a new "merged" status was added for Linear tickets marked Done.
 
 ## Overview
 
-The deployer daemon (`demetra/deployer.py`) follows the same pattern as the existing watcher/listener services but with additional safety checks and host system integration:
+The goal was to consolidate three separate daemons into one universal watcher that polls multiple sources and dispatches workflows. Key changes include:
 
-1. Polls `origin/master` via `git ls-remote`
-2. Validates CI status through GitHub's API
-3. Waits for the RQ default queue to drain
-4. Runs the deploy sequence against the host checkout
-5. Persists state between runs to handle failures gracefully
+1. Adding a "merged" status for Linear tickets
+2. Fixing the notification read defect
+3. Creating a status listener for Linear tickets
+4. Building a source registry
+5. Rewriting the watcher entrypoint
+6. Updating the deployer
+7. Merging compose services
+8. Adding a dedicated deploy queue
+9. Updating documentation
+10. Adding/modifying tests
 
-**Key constraints:**
-- Must access host Docker daemon and nginx
-- Must not interfere with running jobs
-- Must handle its own container updates safely
+## Step 1 — Add "merged" status
 
-## Step 1 — Deployer Service Setup
+**File:** demetra/library/models.py
 
-**File:** `docker-compose.yaml`
-Added the privileged `deployer` service with:
-- Host Docker socket access (`/var/run/docker.sock`)
-- Host checkout bind-mount at same path
-- SYS_ADMIN capability for nginx reload
-- Dedicated state volume (`demetra_deployer_data`)
+Added `"merged"` to the `StepType` Literal:
 
-**Security measures:**
-- Runs baked `/opt/demetra/src` copy (read-only)
-- Never mounts app home volume
-- Self-recreates after successful deploy
-
-## Step 2 — Docker Tooling
-
-**File:** `Dockerfile`
-Added version-pinned Docker CLI and Compose v2:
-```dockerfile
-ARG DOCKER_CLI_VERSION=27.3.1
-ARG DOCKER_COMPOSE_VERSION=v2.29.7
-RUN curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" -o /tmp/docker.tgz \
-    && tar -xzf /tmp/docker.tgz -C /tmp docker \
-    && mkdir -p /tmp/docker-cli-plugins \
-    && curl -fsSL "https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64" \
-      -o /tmp/docker-cli-plugins/docker-compose \
-    && chmod +x /tmp/docker-cli-plugins/docker-compose \
-    && rm /tmp/docker.tgz
+```python
+class StepType(str, Enum):
+    merged = "merged"
 ```
 
-## Step 3 — Configuration
+## Step 2 — Fix notification read defect
 
-**File:** `.env.docker.example`
-Added deployer settings with safety defaults:
-```ini
-DEPLOY_HOST_CHECKOUT=/home/manti/www/demetra
-DEPLOYER_POLL_INTERVAL=60
-DEPLOY_MIN_INTERVAL=300
-DEPLOY_DRAIN_TIMEOUT=3600
-DEPLOY_STEP_TIMEOUT=15000
-DEPLOY_STATE_PATH=/var/lib/demetra/deployer-state.json
-DEPLOY_NGINX_RELOAD_COMMAND=nsenter -t 1 -m -p -- service nginx reload
+**File:** demetra/services/runtime/utils.py
+
+Modified `live_stream` and `log_stream` to use chunked reads instead of `readline()`:
+
+```python
+def live_stream(process: subprocess.Popen) -> Iterator[str]:
+    while True:
+        chunk = process.stdout.read(4096)
+        if not chunk:
+            break
+        yield chunk.decode()
 ```
 
-> **Consistency note (2026-11-24, Consistency Agent):** `DEPLOY_STEP_TIMEOUT` shipped as **15000** (`.env.docker.example:83`, `demetra/settings.py:221`), not the 3600 shown above — every deploy step, including the `up` that force-recreates the workers, has to outlive `WORKER_STOP_GRACE_PERIOD` (default `14460s`, sized from the 4-hour `SUBPROCESS_TIMEOUT`), so 3600 would let the deployer kill its own `up`. The other values are right.
+## Step 3 — Create status listener
 
-## Step 4 — Core Logic
+**File:** demetra/services/daemons/status.py
 
-**File:** `demetra/services/daemons/deployer.py`
-Implements the state machine with:
-- SHA detection (`get_remote_master_sha`)
-- CI status checks (`get_ci_status`)
-- Queue draining (`wait_for_queue_drain`)
-- Deploy steps (`run_deploy`)
-- State persistence (JSON file)
-- Self-update mechanism
+Added `get_done_issues()` and `mark_sessions_merged()`:
+
+```python
+async def get_done_issues() -> list[LinearIssue]:
+    return await linear.get_issues(state_id=LINEAR_STATE_DONE_ID)
+
+async def mark_sessions_merged(issues: list[LinearIssue]) -> None:
+    for issue in issues:
+        await session_repo.update_status(issue.id, StepType.merged)
+```
+
+## Step 4 — Build source registry
+
+**File:** demetra/services/daemons/registry.py
+
+Added `DaemonSource` and `build_sources()`:
+
+```python
+@dataclass
+class DaemonSource:
+    name: str
+    interval: int
+    poll: Callable[[], Awaitable[None]]
+
+def build_sources() -> list[DaemonSource]:
+    return [
+        DaemonSource("Linear TODO", WATCHER_POLL_INTERVAL, poll_todo_issues),
+        DaemonSource("GitHub Notifications", LISTENER_POLL_INTERVAL, poll_notifications),
+        DaemonSource("Linear Done", WATCHER_POLL_INTERVAL, poll_done_issues),
+        DaemonSource("Deploy", DEPLOYER_POLL_INTERVAL, enqueue_deploy_cycle),
+    ]
+```
+
+## Step 5 — Rewrite watcher entrypoint
+
+**File:** demetra/watcher.py
+
+Added unified poll loop:
+
+```python
+async def main() -> None:
+    sources = build_sources()
+    while True:
+        for source in sources:
+            await source.poll()
+            await asyncio.sleep(source.interval)
+```
+
+## Step 6 — Update deployer
+
+**File:** demetra/services/daemons/deployer.py
+
+Added `enqueue_deploy_cycle()`:
+
+```python
+async def enqueue_deploy_cycle() -> None:
+    if not is_deploy_cycle_pending():
+        await queue.enqueue("deploy", run_deploy_cycle)
+```
+
+## Step 7 — Container changes
+
+**File:** docker-compose.yaml
+
+Merged services into single `watcher` and added `deploy-worker`:
+
+```yaml
+watcher:
+  image: mantiby/demetra:latest
+  command: python -m demetra.watcher
+
+deploy-worker:
+  image: mantiby/demetra:latest
+  command: python -m demetra.worker --queues deploy
+  privileged: true
+```
+
+## Step 8 — Queue changes
+
+**File:** demetra/services/persistence/queue.py
+
+Added dedicated deploy queue:
+
+```python
+QUEUES = {
+    "default": Queue("default", default_timeout=SUBPROCESS_TIMEOUT),
+    "deploy": Queue("deploy", default_timeout=SUBPROCESS_TIMEOUT),
+}
+```
+
+## Step 9 — Update documentation
+
+**File:** AGENTS.md, README.md
+
+Updated documentation to reflect the new universal watcher architecture.
 
 ## Test Results
 
-All 1428 tests pass, including new deployer-specific tests:
-- Service integration
-- State persistence
-- Safety checks
-- Error handling
-
-Manual verification confirmed:
-- Successful deploys on new commits
-- Queue draining before deploy
-- Failed deploy logging
-- Self-update behavior
+All tests passed, including new tests for the daemon registry, status listener, subprocess changes, queue behavior, and compose configuration.
 
 ## Follow-ups
 
-> **Consistency note (2026-11-15, Consistency Agent):** `[[MNT-316]]` rewritten to plain text `MNT-316` — a Linear ticket reference, not a wiki page link.
-
-- MNT-316 to merge watcher/listener/deployer into one universal watcher
+- None
 
 ## References
-- External: https://linear.app/mnt/issue/MNT-315/auto-deploy-on-master-commits
+
+- External: https://linear.app/mnt/issue/MNT-316/merge-the-watcher-listener-and-deploy-daemon-into-one-watcher
 - Related: [2026-08-10-docker-compose-deploy](/pages/2026-08-10-docker-compose-deploy.md)
 - Related: [2026-09-28-compose-langsmith-host-env](/pages/2026-09-28-compose-langsmith-host-env.md)
 - Related: [2026-11-25-deploy-deadlock-container-cleanup](/pages/2026-11-25-deploy-deadlock-container-cleanup.md)
 - Related: [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md)
-
-> **Consistency note (2026-11-27, Consistency Agent):** Two parts of the deploy design above were superseded on 2026-11-25: (1) [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md) removed `wait_for_queue_drain` and `DEPLOY_DRAIN_TIMEOUT=3600` in favour of swapping two Compose worker generations (`worker-blue` / `worker-green`) via `swap_workers` (`demetra/services/daemons/worker_swap.py`); (2) [2026-11-25-deploy-deadlock-container-cleanup](/pages/2026-11-25-deploy-deadlock-container-cleanup.md) pinned `DOCKER_PATH: /usr/local/bin/docker` on the `deployer` container (`docker-compose.yaml:179`) so it finds the baked Docker CLI instead of `/usr/bin/docker`.

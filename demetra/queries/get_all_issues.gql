@@ -1,5 +1,5 @@
 query GetIssues($state_id: ID!) {
-  issues(first: 100, filter: {state: {id: {eq: $state_id}}}) {
+  issues(first: 100, orderBy: updatedAt, filter: {state: {id: {eq: $state_id}}}) {
     nodes {
       id
       identifier

@@ -6,6 +6,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -27,6 +28,7 @@ from demetra.services.daemons.listener import (
     is_coderabbit_author,
     mentions_demetra_ai_and_merge,
     mentions_demetra_ai_and_rebase,
+    poll_notifications,
     process_coderabbit_comments_notification,
     process_merge_notification,
     process_rebase_notification,
@@ -888,291 +890,176 @@ class TestProcessCoderabbitCommentsNotification:
             mock_queue.enqueue.assert_not_called()
 
 
-class TestListenerEntrypoint:
-    @pytest.mark.asyncio
-    async def test_main_poll_interval_exists(self):
+NOTIFICATION = {
+    "id": "1",
+    "reason": "mention",
+    "subject": {
+        "type": "PullRequest",
+        "title": "PR Title",
+        "url": "https://api.github.com/repos/owner/repo/pulls/42",
+        "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
+    },
+    "repository": {"full_name": "owner/repo"},
+}
+
+PR_INFO = {"pr_number": 42, "full_name": "owner/repo", "title": "PR Title"}
+
+PR_INFO_WITH_COMMENT = {**PR_INFO, "comment_id": "1"}
+
+
+class TestPollNotifications:
+    @pytest.fixture
+    def poll_deps(self):
+        """Patch the notification collaborators, defaulting to a merge command."""
+        with (
+            patch(
+                "demetra.services.daemons.listener.get_notifications",
+                new_callable=AsyncMock,
+                return_value=[NOTIFICATION],
+            ),
+            patch(
+                "demetra.services.daemons.listener.fetch_subject_comment",
+                new_callable=AsyncMock,
+                return_value={"body": "@demetra-ai please merge", "author": "manti-by", "id": "1"},
+            ) as fetch_comment,
+            patch("demetra.services.daemons.listener.extract_pr_info", return_value=PR_INFO),
+            patch("demetra.services.daemons.listener.is_coderabbit_author", return_value=False) as is_coderabbit,
+            patch("demetra.services.daemons.listener.mentions_demetra_ai_and_merge", return_value=True) as merge,
+            patch("demetra.services.daemons.listener.mentions_demetra_ai_and_rebase", return_value=False) as rebase,
+            patch(
+                "demetra.services.daemons.listener.mentions_demetra_ai_and_fix_review_findings", return_value=False
+            ) as fixes,
+            patch(
+                "demetra.services.daemons.listener.process_merge_notification",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as process_merge,
+            patch(
+                "demetra.services.daemons.listener.process_rebase_notification",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as process_rebase,
+            patch(
+                "demetra.services.daemons.listener.process_fix_review_findings_notification",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as process_fixes,
+            patch(
+                "demetra.services.daemons.listener.process_coderabbit_comments_notification",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as process_comments,
+            patch("demetra.services.daemons.listener.mark_notification_read", new_callable=AsyncMock) as mark_read,
+        ):
+            yield SimpleNamespace(
+                fetch_comment=fetch_comment,
+                is_coderabbit=is_coderabbit,
+                merge=merge,
+                rebase=rebase,
+                fixes=fixes,
+                process_merge=process_merge,
+                process_rebase=process_rebase,
+                process_fixes=process_fixes,
+                process_comments=process_comments,
+                mark_read=mark_read,
+            )
+
+    def test_poll_interval_value(self):
         from demetra.settings import LISTENER_POLL_INTERVAL
 
         assert LISTENER_POLL_INTERVAL == 60
 
     @pytest.mark.asyncio
-    async def test_main_loop_processes_merge(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "mention",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {
-                    "full_name": "owner/repo",
-                    "clone_url": "https://github.com/owner/repo.git",
-                },
-            }
-        ]
+    async def test_returns_without_work_when_no_notifications(self, poll_deps):
+        with patch("demetra.services.daemons.listener.get_notifications", new_callable=AsyncMock, return_value=[]):
+            await poll_notifications()
 
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock) as mock_get,
-            patch("demetra.listener.fetch_subject_comment", new_callable=AsyncMock) as mock_body,
-            patch("demetra.listener.extract_pr_info") as mock_pr,
-            patch("demetra.listener.mentions_demetra_ai_and_merge", return_value=True),
-            patch("demetra.listener.mentions_demetra_ai_and_rebase", return_value=False),
-            patch("demetra.listener.process_merge_notification", new_callable=AsyncMock) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
-        ):
-            mock_get.return_value = notifications
-            mock_body.return_value = {"body": "@demetra-ai please merge", "author": "manti-by", "id": "1"}
-            mock_process.return_value = True
-            mock_pr.return_value = {
-                "pr_number": 42,
-                "full_name": "owner/repo",
-                "title": "PR Title",
-                "clone_url": "https://github.com/owner/repo.git",
-            }
-
-            from demetra.listener import main
-
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
-
-            mock_process.assert_awaited_once()
-            mock_mark_read.assert_awaited_once()
+        poll_deps.fetch_comment.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_main_loop_processes_rebase(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "mention",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {
-                    "full_name": "owner/repo",
-                    "clone_url": "https://github.com/owner/repo.git",
-                },
-            }
-        ]
+    async def test_processes_merge(self, poll_deps):
+        await poll_notifications()
 
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock) as mock_get,
-            patch("demetra.listener.fetch_subject_comment", new_callable=AsyncMock) as mock_body,
-            patch("demetra.listener.extract_pr_info") as mock_pr,
-            patch("demetra.listener.mentions_demetra_ai_and_merge", return_value=False),
-            patch("demetra.listener.mentions_demetra_ai_and_rebase", return_value=True),
-            patch("demetra.listener.process_rebase_notification", new_callable=AsyncMock) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
-        ):
-            mock_get.return_value = notifications
-            mock_body.return_value = {"body": "@demetra-ai please rebase", "author": "manti-by", "id": "1"}
-            mock_process.return_value = True
-            mock_pr.return_value = {
-                "pr_number": 42,
-                "full_name": "owner/repo",
-                "title": "PR Title",
-                "clone_url": "https://github.com/owner/repo.git",
-            }
-
-            from demetra.listener import main
-
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
-
-            mock_process.assert_awaited_once()
-            mock_mark_read.assert_awaited_once()
+        poll_deps.process_merge.assert_awaited_once_with(pr_info=PR_INFO_WITH_COMMENT)
+        poll_deps.mark_read.assert_awaited_once_with(notification=NOTIFICATION)
 
     @pytest.mark.asyncio
-    async def test_main_loop_does_not_mark_read_when_merge_fails(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "mention",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {
-                    "full_name": "owner/repo",
-                    "clone_url": "https://github.com/owner/repo.git",
-                },
-            }
-        ]
+    async def test_processes_rebase(self, poll_deps):
+        poll_deps.merge.return_value = False
+        poll_deps.rebase.return_value = True
 
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock) as mock_get,
-            patch("demetra.listener.fetch_subject_comment", new_callable=AsyncMock) as mock_body,
-            patch("demetra.listener.extract_pr_info") as mock_pr,
-            patch("demetra.listener.mentions_demetra_ai_and_merge", return_value=True),
-            patch("demetra.listener.mentions_demetra_ai_and_rebase", return_value=False),
-            patch("demetra.listener.process_merge_notification", new_callable=AsyncMock) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
-        ):
-            mock_get.return_value = notifications
-            mock_body.return_value = {"body": "@demetra-ai please merge", "author": "manti-by", "id": "1"}
-            mock_process.return_value = False
-            mock_pr.return_value = {
-                "pr_number": 42,
-                "full_name": "owner/repo",
-                "title": "PR Title",
-                "clone_url": "https://github.com/owner/repo.git",
-            }
+        await poll_notifications()
 
-            from demetra.listener import main
-
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
-
-            mock_process.assert_awaited_once()
-            mock_mark_read.assert_not_awaited()
+        poll_deps.process_rebase.assert_awaited_once_with(pr_info=PR_INFO_WITH_COMMENT)
+        poll_deps.mark_read.assert_awaited_once_with(notification=NOTIFICATION)
 
     @pytest.mark.asyncio
-    async def test_main_loop_processes_coderabbit_comments(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "subscribed",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {"full_name": "owner/repo"},
-            }
-        ]
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock, return_value=notifications),
-            patch(
-                "demetra.listener.fetch_subject_comment",
-                new_callable=AsyncMock,
-                return_value={"body": "a finding in a.py", "author": "coderabbitai[bot]", "id": "1"},
-            ),
-            patch(
-                "demetra.listener.extract_pr_info",
-                return_value={"pr_number": 42, "full_name": "owner/repo", "title": "PR Title"},
-            ),
-            patch("demetra.listener.is_coderabbit_author", return_value=True),
-            patch(
-                "demetra.listener.process_coderabbit_comments_notification",
-                new_callable=AsyncMock,
-                return_value=True,
-            ) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
-        ):
-            from demetra.listener import main
+    async def test_processes_fix_review_findings(self, poll_deps):
+        poll_deps.merge.return_value = False
+        poll_deps.rebase.return_value = False
+        poll_deps.fixes.return_value = True
 
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
+        await poll_notifications()
 
-            mock_process.assert_awaited_once_with(
-                pr_info={"pr_number": 42, "full_name": "owner/repo", "title": "PR Title", "comment_id": "1"}
-            )
-            mock_mark_read.assert_awaited_once()
+        poll_deps.process_fixes.assert_awaited_once_with(pr_info=PR_INFO_WITH_COMMENT)
+        poll_deps.mark_read.assert_awaited_once_with(notification=NOTIFICATION)
 
     @pytest.mark.asyncio
-    async def test_main_loop_keeps_coderabbit_notification_unread_when_batch_pending(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "subscribed",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {"full_name": "owner/repo"},
-            }
-        ]
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock, return_value=notifications),
-            patch(
-                "demetra.listener.fetch_subject_comment",
-                new_callable=AsyncMock,
-                return_value={"body": "a finding in a.py", "author": "coderabbitai[bot]", "id": "1"},
-            ),
-            patch(
-                "demetra.listener.extract_pr_info",
-                return_value={"pr_number": 42, "full_name": "owner/repo", "title": "PR Title"},
-            ),
-            patch("demetra.listener.is_coderabbit_author", return_value=True),
-            patch(
-                "demetra.listener.process_coderabbit_comments_notification",
-                new_callable=AsyncMock,
-                return_value=False,
-            ) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
-        ):
-            from demetra.listener import main
+    async def test_does_not_mark_read_when_merge_fails(self, poll_deps):
+        poll_deps.process_merge.return_value = False
 
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
+        await poll_notifications()
 
-            mock_process.assert_awaited_once()
-            mock_mark_read.assert_not_awaited()
+        poll_deps.process_merge.assert_awaited_once()
+        poll_deps.mark_read.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_main_loop_does_not_mark_read_when_rebase_fails(self):
-        notifications = [
-            {
-                "id": "1",
-                "reason": "mention",
-                "subject": {
-                    "type": "PullRequest",
-                    "title": "PR Title",
-                    "url": "https://api.github.com/repos/owner/repo/pulls/42",
-                    "latest_comment_url": "https://api.github.com/repos/owner/repo/issues/comments/1",
-                },
-                "repository": {
-                    "full_name": "owner/repo",
-                    "clone_url": "https://github.com/owner/repo.git",
-                },
-            }
-        ]
+    async def test_does_not_mark_read_when_rebase_fails(self, poll_deps):
+        poll_deps.merge.return_value = False
+        poll_deps.rebase.return_value = True
+        poll_deps.process_rebase.return_value = False
 
-        with (
-            patch("demetra.listener.get_notifications", new_callable=AsyncMock) as mock_get,
-            patch("demetra.listener.fetch_subject_comment", new_callable=AsyncMock) as mock_body,
-            patch("demetra.listener.extract_pr_info") as mock_pr,
-            patch("demetra.listener.mentions_demetra_ai_and_merge", return_value=False),
-            patch("demetra.listener.mentions_demetra_ai_and_rebase", return_value=True),
-            patch("demetra.listener.process_rebase_notification", new_callable=AsyncMock) as mock_process,
-            patch("demetra.listener.mark_notification_read", new_callable=AsyncMock) as mock_mark_read,
-            patch("demetra.listener.init_db", new_callable=AsyncMock),
-            patch("demetra.listener.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
+        await poll_notifications()
+
+        poll_deps.process_rebase.assert_awaited_once()
+        poll_deps.mark_read.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_processes_coderabbit_comments(self, poll_deps):
+        poll_deps.is_coderabbit.return_value = True
+
+        await poll_notifications()
+
+        poll_deps.process_comments.assert_awaited_once_with(pr_info=PR_INFO_WITH_COMMENT)
+        poll_deps.mark_read.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_keeps_coderabbit_notification_unread_when_batch_pending(self, poll_deps):
+        poll_deps.is_coderabbit.return_value = True
+        poll_deps.process_comments.return_value = False
+
+        await poll_notifications()
+
+        poll_deps.process_comments.assert_awaited_once()
+        poll_deps.mark_read.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_skips_notification_without_a_body(self, poll_deps):
+        poll_deps.fetch_comment.return_value = {"body": "", "author": "", "id": ""}
+
+        await poll_notifications()
+
+        poll_deps.mark_read.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_ignores_notifications_whose_reason_is_not_a_mention(self, poll_deps):
+        notification = {**NOTIFICATION, "reason": "assign"}
+
+        with patch(
+            "demetra.services.daemons.listener.get_notifications",
+            new_callable=AsyncMock,
+            return_value=[notification],
         ):
-            mock_get.return_value = notifications
-            mock_body.return_value = {"body": "@demetra-ai please rebase", "author": "manti-by", "id": "1"}
-            mock_process.return_value = False
-            mock_pr.return_value = {
-                "pr_number": 42,
-                "full_name": "owner/repo",
-                "title": "PR Title",
-                "clone_url": "https://github.com/owner/repo.git",
-            }
+            await poll_notifications()
 
-            from demetra.listener import main
-
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
-
-            mock_process.assert_awaited_once()
-            mock_mark_read.assert_not_awaited()
+        poll_deps.fetch_comment.assert_not_awaited()

@@ -2246,6 +2246,29 @@ async def get_exhausted_session_task_ids(task_ids: list[str]) -> set[str]:
     return {row.task_id for row in rows}
 
 
+async def get_session_steps(task_ids: list[str]) -> dict[str, str]:
+    """Return the current workflow step of each session among the given task ids.
+
+    Used by the Linear status listener to recognise a session that already
+    reached the target step and to skip task ids that have no session, in one
+    query instead of one lookup per polled issue.
+
+    Args:
+        task_ids: The task ids to look up.
+
+    Returns:
+        dict[str, str]: The step of each existing session, keyed by task id.
+    """
+    if not task_ids:
+        return {}
+    async with get_connection() as connection:
+        result = await connection.execute(
+            select(sessions.c.task_id, sessions.c.step).where(sessions.c.task_id.in_(task_ids))
+        )
+        rows = result.fetchall()
+    return {row.task_id: row.step or "initial" for row in rows}
+
+
 async def create_user(
     *,
     email: str,
