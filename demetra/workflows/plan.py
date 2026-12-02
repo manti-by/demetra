@@ -119,8 +119,8 @@ async def run_plan_step(context: Context) -> str | None:
         AgentFailureError: When the plan agent's output matches a known failure signature.
         PlanError: When the plan agent exits with an unclassified error.
         AutoCancelledError: When the workflow stops awaiting user input, either
-            because auto mode posted questions to Linear or because plan
-            summarization failed.
+            because auto mode posted questions to Linear or because reading the
+            plan file failed.
         UserCancelledError: When the user exits the workflow.
         InfiniteLoopError: When the plan loop attempt budget is exhausted.
     """
@@ -178,8 +178,6 @@ async def run_plan_step(context: Context) -> str | None:
         print_message(f"Plain plan agent output:\n{plan_output}", style="info")
 
         try:
-            if not plan_output:
-                raise PlanError("Plan agent produced no output")
             build_plan = await read_plan_file(path=plan_file, header=PLAN_HEADER_STRING)
         except PlanError as e:
             print_message(f"Plan step failed: {e}", style="error")
@@ -207,7 +205,7 @@ async def run_plan_step(context: Context) -> str | None:
         print_message(f"Plan output:\n{build_plan}")
 
         questions = await extract_questions(
-            plan_output=f"{build_plan}\n{plan_output}",
+            plan_output=f"{build_plan}\n{plan_output}" if plan_output else build_plan,
             task_id=context.task.id,
             environment=context.environment,
         )

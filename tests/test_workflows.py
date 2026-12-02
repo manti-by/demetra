@@ -757,12 +757,66 @@ class TestWorkflowPlan:
             mock_update_session_step.assert_awaited_once_with(task_id=context.task.id, step="plan")
 
     @pytest.mark.asyncio
-    async def test_run_plan_step_empty_agent_output_moves_to_awaiting_input(
+    async def test_run_plan_step_returns_build_plan_when_agent_stdout_is_empty(
         self,
         faker,
+        tmp_path,
+        monkeypatch,
         mock_plan_agent,
-        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
     ):
+        monkeypatch.setattr("demetra.services.runtime.plan_file.PLAN_FILE_PATH", tmp_path)
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=False,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+
+        async def _write_plan_and_stay_silent(**kwargs):
+            write_plan_file_sync(path=kwargs["plan_file"], content="## Implementation Plan\n1. Do the work.\n")
+            return 0, "  \n\t\n  ", ""
+
+        mock_plan_agent.side_effect = _write_plan_and_stay_silent
+        mock_extract_questions.return_value = []
+
+        with patch("demetra.workflows.plan.update_session_step", new_callable=AsyncMock):
+            result = await run_plan_step(context=context)
+
+        assert result == "## Implementation Plan\n1. Do the work."
+        assert mock_extract_questions.call_args.kwargs["plan_output"] == "## Implementation Plan\n1. Do the work."
+
+    @pytest.mark.asyncio
+    async def test_run_plan_step_empty_agent_output_without_plan_file_moves_to_awaiting_input(
+        self,
+        faker,
+        tmp_path,
+        monkeypatch,
+        mock_plan_agent,
+    ):
+        monkeypatch.setattr("demetra.services.runtime.plan_file.PLAN_FILE_PATH", tmp_path)
         with (
             patch("demetra.workflows.notifications.post_comment", new_callable=AsyncMock) as mock_post_comment,
             patch(
@@ -806,14 +860,13 @@ class TestWorkflowPlan:
             mock_plan_agent.return_value = (0, "  \n\t\n  ", "")
 
             with pytest.raises(AutoCancelledError):
-                await run_plan_step(context)
+                await run_plan_step(context=context)
 
-            mock_read_plan_file.assert_not_awaited()
             mock_post_comment.assert_awaited_once()
+            assert "Plan file was not written" in mock_post_comment.call_args.kwargs["body"]
             mock_update_ticket_status.assert_awaited_once_with(
                 task_id=context.task.id, state_id="awaiting-input-state-id"
             )
-            # The session step stays unpublished: chat-mode cleanup releases it after the worktree.
             mock_update_session_step.assert_awaited_once_with(task_id=context.task.id, step="plan")
 
     @pytest.mark.asyncio
