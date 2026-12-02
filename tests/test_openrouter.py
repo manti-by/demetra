@@ -12,7 +12,6 @@ from demetra.services.llm.openrouter import (
     compose_wiki_description,
     compose_wiki_page,
     extract_errors,
-    extract_plan,
     extract_questions,
     generate_pr_description,
     process_text_with_openrouter,
@@ -21,18 +20,6 @@ from demetra.services.llm.openrouter import (
 
 
 class TestOpenRouterService:
-    @pytest.mark.asyncio
-    async def test_extract_plan_signature(self):
-        sig = inspect.signature(extract_plan)
-        params = list(sig.parameters.keys())
-
-        assert "plan_output" in params
-        assert "task_description" in params
-        assert "comments" in params
-        assert sig.parameters["comments"].annotation == list[str]
-        assert "environment" in params
-        assert "user_id" not in params
-
     @pytest.mark.asyncio
     async def test_summarize_review_signature(self):
         sig = inspect.signature(summarize_review)
@@ -152,23 +139,6 @@ class TestOpenRouterService:
                 "acceptance_criteria": "",
                 "project_name": "",
             }
-
-    @pytest.mark.asyncio
-    async def test_extract_plan_raises_plan_error_on_llm_failure(self):
-        with (
-            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
-            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
-            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
-        ):
-            mock_chain = AsyncMock()
-            mock_chain.ainvoke.side_effect = RuntimeError("LLM unavailable")
-            mock_prompt = MagicMock()
-            mock_prompt.__or__.return_value = mock_chain
-            mock_template.from_messages.return_value = mock_prompt
-            mock_llm.return_value = AsyncMock()
-
-            with pytest.raises(PlanError, match="Failed to summarize the build plan"):
-                await extract_plan(plan_output="plan", task_description="task", comments=[])
 
 
 class TestExtractErrors:
@@ -617,65 +587,6 @@ class TestOpenRouterSessionCalls:
     def _message(content: str, *, usage: dict | None = None) -> MagicMock:
         metadata = {"token_usage": usage} if usage is not None else {}
         return MagicMock(content=content, response_metadata=metadata, usage_metadata=None)
-
-    @pytest.mark.asyncio
-    async def test_extract_plan_records_the_call_with_usage(self):
-        message = self._message("summarized plan", usage={"prompt_tokens": 300, "completion_tokens": 100})
-
-        with (
-            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
-            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
-            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
-            patch("demetra.services.llm.openrouter.record_llm_call", new_callable=AsyncMock) as mock_record,
-            patch("demetra.services.llm.openrouter.resolve_llm_model", return_value="openai/gpt-oss-120b"),
-        ):
-            mock_chain = AsyncMock()
-            mock_chain.ainvoke.return_value = message
-            mock_prompt = MagicMock()
-            mock_prompt.__or__.return_value = mock_chain
-            mock_template.from_messages.return_value = mock_prompt
-            mock_llm.return_value = AsyncMock()
-
-            await extract_plan(plan_output="plan", task_description="task", comments=[], task_id="TASK-1")
-
-        mock_record.assert_awaited_once_with(
-            task_id="TASK-1",
-            step="summarize_plan",
-            model="openai/gpt-oss-120b",
-            usage=TokenUsage(input=300, output=100),
-            cost=None,
-            price=None,
-            message=None,
-        )
-
-    @pytest.mark.asyncio
-    async def test_extract_plan_records_the_failure_reason(self):
-        with (
-            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
-            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
-            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
-            patch("demetra.services.llm.openrouter.record_llm_call", new_callable=AsyncMock) as mock_record,
-            patch("demetra.services.llm.openrouter.resolve_llm_model", return_value="openai/gpt-oss-120b"),
-        ):
-            mock_chain = AsyncMock()
-            mock_chain.ainvoke.side_effect = RuntimeError("LLM unavailable")
-            mock_prompt = MagicMock()
-            mock_prompt.__or__.return_value = mock_chain
-            mock_template.from_messages.return_value = mock_prompt
-            mock_llm.return_value = AsyncMock()
-
-            with pytest.raises(PlanError):
-                await extract_plan(plan_output="plan", task_description="task", comments=[], task_id="TASK-1")
-
-        mock_record.assert_awaited_once_with(
-            task_id="TASK-1",
-            step="summarize_plan",
-            model="openai/gpt-oss-120b",
-            usage=None,
-            cost=None,
-            price=None,
-            message="LLM unavailable",
-        )
 
     @pytest.mark.asyncio
     async def test_summarize_review_records_the_call(self):

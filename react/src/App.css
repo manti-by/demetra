@@ -2554,20 +2554,33 @@ textarea:focus:not(:focus-visible) {
   width: 80%;
   max-width: 80%;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  flex-direction: row;
+  align-items: center;
   gap: 0.5rem;
 }
 
 .chat-answer-input {
+  flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
   resize: vertical;
   font-family: var(--font-ui);
   background: var(--color-surface-2);
 }
 
 .chat-answer-submit {
+  flex: none;
   min-width: 6rem;
+  min-height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-answer-submit-icon {
+  display: none;
+  font-size: 1.1rem;
+  line-height: 1;
 }
 
 .chat-answer-list {
@@ -2615,4 +2628,29 @@ textarea:focus:not(:focus-visible) {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+}
+
+/* ─── Chat answer form — mobile ──────────────────────────── */
+@media (max-width: 768px) {
+  .chat-question-content,
+  .chat-answer-list,
+  .chat-answer-form {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .chat-answer-submit {
+    min-width: 44px;
+    width: 44px;
+    min-height: 44px;
+    padding: 0.25rem;
+  }
+
+  .chat-answer-submit-label {
+    display: none;
+  }
+
+  .chat-answer-submit-icon {
+    display: inline;
+  }
 }

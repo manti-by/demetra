@@ -8,6 +8,8 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — Implementation of MNT-329: Protect in-progress env form state from background refreshes (2026-12-02)
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — Implementation of CH-17: Build plan file (2026-12-02)
 - [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md) — Implementation of MNT-316: Merge the watcher, listener and deploy daemon into one watcher (2026-12-02)
 - [MNT-316: One universal watcher for the Linear, GitHub and deploy sources](pages/2026-12-01-mnt-316-universal-watcher.md) — Records merging the watcher, listener and deploy daemons into one universal watcher driven by a source registry, moving the deploy cycle onto a dedicated privileged RQ queue, fixing the line-limited notification read, and adding the merged session step; 1994 tests pass. (2026-12-01)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
@@ -161,8 +163,9 @@ _Newest first._
 - [Plan loop resolve agent received truncated context](pages/2026-08-04-fix-resolve-agent-truncated-context.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (20 pages)
+### React frontend / UI (21 pages)
 
+- [MNT-329 — Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md)
 - [Session list split into active, completed and backlog sections](pages/2026-11-15-session-list-three-sections.md)
 - [CH-12: Session list order](pages/2026-11-12-ch-12-session-list-order.md)
@@ -219,6 +222,8 @@ _Newest first._
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
 - [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md) — 2026-12-01
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
+- [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 
 ### Deploy & infrastructure (14 pages)
 

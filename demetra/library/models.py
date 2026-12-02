@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Self
+from uuid import uuid4
 
 from slugify import slugify
 
@@ -928,6 +929,7 @@ class Context:
     plan_loop: bool = False
     is_research: bool = False
     chat: Chat | None = None
+    run_id: str = field(default_factory=lambda: uuid4().hex)
     _environment: SessionEnvironment | None = None
 
     @property
