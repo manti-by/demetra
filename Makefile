@@ -1,5 +1,24 @@
 SHELL := /bin/bash
-.PHONY: deploy deploy-steps deploy-ui deploy-ui-steps worker-swap worker-swap-steps worker-bootstrap worker-bootstrap-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-deploy docker-build docs check check-compose check-migrations
+.PHONY: deploy deploy-steps deploy-major deploy-major-steps stack-deploy-steps wait-for-postgres one-shots-steps react-build-steps deployer-stack-steps deploy-ui deploy-ui-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-build docs check check-compose check-stack check-migrations
+
+# Production runs on a single-node Docker Swarm. `docker-compose.yaml` stays for
+# local development and `make docker-test`; `docker-stack.yaml` and
+# `docker-stack-deployer.yaml` are the production stacks.
+#
+# The image tag is per commit: Swarm compares service specs, not image contents,
+# so re-deploying a static `:latest` tag would leave every task untouched.
+# The host checkout is interpolated because Swarm bind mounts must be absolute.
+export DEPLOY_HOST_CHECKOUT ?= $(CURDIR)
+STACK_NAME := demetra
+DEPLOYER_STACK_NAME := demetra-deployer
+STACK_NETWORK := $(STACK_NAME)_default
+DEPLOY_IMAGE := mantiby/demetra:latest
+DEPLOY_ENV_FILE := .env.docker
+REACT_IMAGE := oven/bun:1
+REACT_API_URL := https://demetra.manti.by
+UPDATE_PARALLELISM ?= 1
+UPDATE_ORDER ?= start-first
+BUILD_IMAGE := docker build --platform linux/amd64 --tag $(DEPLOY_IMAGE) --tag mantiby/demetra:$$(git rev-parse HEAD) --label org.opencontainers.image.revision=$$(git rev-parse HEAD) .
 
 run-demetra:
 	uv run main.py --project-name demetra --no-auto
@@ -23,37 +42,81 @@ run-mgallery-auto:
 	uv run main.py --project-name mgallery --auto --plan-loop
 
 
+# Patch deploy, the same sequence the deploy daemon runs. Migrations run before
+# the stack update: they are the expand half of an expand/contract change, so
+# the new code always finds the schema it expects. The workers roll one replica
+# at a time (`deploy.update_config`), so a running workflow is drained instead
+# of killed. Anything that is not backward compatible is `make deploy-major`.
 deploy:
 	uv run python -m demetra.deploy_lock -- $(MAKE) deploy-steps
 
 deploy-steps:
 	git pull --ff-only
-	docker build --platform linux/amd64 --tag mantiby/demetra:latest .
-	docker compose --env-file .env.docker pull postgres redis react-build || true
-	docker compose --env-file .env.docker up --abort-on-container-failure migrate react-build
-	docker compose --env-file .env.docker up --detach --force-recreate --no-deps api watcher listener rq-dashboard deployer
-	$(MAKE) worker-swap-steps
+	$(BUILD_IMAGE)
+	$(MAKE) wait-for-postgres
+	$(MAKE) one-shots-steps
+	$(MAKE) stack-deploy-steps
+	$(MAKE) react-build-steps
+	$(MAKE) deployer-stack-steps
 	sudo service nginx reload
 
 
-# Start the staging generation on the image just built and signal the live one
-# exactly once. Callers must hold the deploy lock; deploy-steps does.
-worker-swap-steps:
-	docker compose --env-file .env.docker run --rm worker-swap
+# Manual major update: recreate every app task at once instead of rolling, for
+# changes a patch deploy cannot express (a contract migration, a breaking
+# dependency, a manual data fix). A brief outage is expected. The stack is
+# applied before the migration here because a fresh host has no overlay network
+# yet, so the one-shots can only reach postgres once the stack created it.
+deploy-major:
+	uv run python -m demetra.deploy_lock -- $(MAKE) deploy-major-steps
 
-# Standalone swap: take the same deploy lock as make deploy, so an overlapping
-# manual run cannot send a second TERM to a container still draining.
-worker-swap:
-	uv run python -m demetra.deploy_lock -- $(MAKE) worker-swap-steps
+deploy-major-steps:
+	git pull --ff-only
+	$(BUILD_IMAGE)
+	$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first
+	$(MAKE) wait-for-postgres
+	$(MAKE) one-shots-steps
+	$(MAKE) react-build-steps
+	$(MAKE) deployer-stack-steps
+	sudo service nginx reload
 
 
-# Scale the generations to the slot in the deploy state (blue on a fresh stack).
-# Callers must hold the deploy lock, so docker-up and a swap cannot race.
-worker-bootstrap-steps:
-	docker compose --env-file .env.docker run --rm worker-bootstrap
+# Render the stack file (expanding `env_file` and variables, which
+# `docker stack deploy` does not do) and apply it. `--prune` retires services
+# dropped from the file. The update mode is interpolated so the same file can
+# roll a patch or replace everything at once for a major upgrade.
+stack-deploy-steps:
+	DEPLOY_UPDATE_PARALLELISM=$(UPDATE_PARALLELISM) DEPLOY_UPDATE_ORDER=$(UPDATE_ORDER) \
+		DEMETRA_IMAGE=mantiby/demetra:$$(git rev-parse HEAD) docker stack config -c docker-stack.yaml \
+		| docker stack deploy -c - --resolve-image never --prune $(STACK_NAME)
 
-worker-bootstrap:
-	uv run python -m demetra.deploy_lock -- $(MAKE) worker-bootstrap-steps
+
+# Wait for the postgres task before the migration one-shot needs it.
+wait-for-postgres:
+	@for attempt in $$(seq 1 90); do \
+		if [ -n "$$(docker ps -q --filter label=com.docker.swarm.service.name=$(STACK_NAME)_postgres)" ]; then \
+			exit 0; \
+		fi; \
+		sleep 2; \
+	done; \
+	echo "postgres did not start" >&2; \
+	exit 1
+
+
+# One-shot jobs, run on the stack's overlay network so they resolve postgres
+# and redis by service name.
+one-shots-steps:
+	docker run --rm --network $(STACK_NETWORK) --env-file $(DEPLOY_ENV_FILE) \
+		--volume $(CURDIR):/srv/demetra/src $(DEPLOY_IMAGE) alembic upgrade head
+
+react-build-steps:
+	docker run --rm --workdir /srv/demetra/src --volume $(CURDIR)/react:/srv/demetra/src \
+		--env VITE_API_URL=$(REACT_API_URL) $(REACT_IMAGE) sh -c "bun install --frozen-lockfile && bun run build"
+
+
+# The deploy daemon lives in its own stack so updating the app never kills it.
+deployer-stack-steps:
+	DEMETRA_IMAGE=mantiby/demetra:$$(git rev-parse HEAD) docker stack config -c docker-stack-deployer.yaml \
+		| docker stack deploy -c - --resolve-image never $(DEPLOYER_STACK_NAME)
 
 
 # Frontend-only deploy: rebuild the React bundle and reload nginx. The image,
@@ -64,8 +127,7 @@ deploy-ui:
 
 deploy-ui-steps:
 	git pull --ff-only
-	docker compose --env-file .env.docker pull react-build || true
-	docker compose --env-file .env.docker up --abort-on-container-failure react-build
+	$(MAKE) react-build-steps
 	sudo service nginx reload
 
 
@@ -102,6 +164,10 @@ check-migrations:
 
 check-compose:
 	docker compose --env-file .env.docker config -q
+
+check-stack:
+	DEMETRA_IMAGE=$(DEPLOY_IMAGE) docker stack config -c docker-stack.yaml >/dev/null
+	DEMETRA_IMAGE=$(DEPLOY_IMAGE) docker stack config -c docker-stack-deployer.yaml >/dev/null
 
 ci: install check check-migrations test react-build react-test
 
@@ -146,9 +212,13 @@ docker-test:
 	docker compose --file docker-compose.test.yaml down --volumes --remove-orphans; \
 	exit $$status
 
+# Local development stack. Production runs on a single-node Swarm and is
+# deployed with `make deploy`; this target only drives `docker-compose.yaml`.
+# The deploy daemon is left out: it now drives the production Swarm stacks and
+# is started from `docker-stack-deployer.yaml`, so running it here would roll a
+# `demetra` stack from the local checkout.
 docker-up:
-	docker compose --env-file .env.docker up -d api watcher listener rq-dashboard deployer
-	$(MAKE) worker-bootstrap
+	docker compose --env-file .env.docker up --detach api worker watcher listener rq-dashboard
 
 docker-down:
 	docker compose --env-file .env.docker down

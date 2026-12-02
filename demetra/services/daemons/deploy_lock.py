@@ -4,8 +4,8 @@ The deploy daemon takes the lock with redis-py, so a manual deploy has to write
 the very same key or the two paths can overlap: a manual ``git pull`` landing
 between the daemon's CI gate and its own pull would make the daemon build a
 commit whose checks it never read. ``make deploy`` runs on the host, which has
-no route to the Redis container, so the key is taken and released through
-``docker compose exec redis redis-cli``.
+no route to the Redis container, so the key is taken and released through a
+throwaway ``redis-cli`` container on the stack's overlay network.
 """
 
 import logging
@@ -14,13 +14,16 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from demetra.services.daemons.deployer import DEPLOY_LOCK_NAME, deploy_lock_timeout
+from demetra.services.daemons.swarm import docker_command, stack_network
 from demetra.services.runtime.subprocess import run_command
-from demetra.settings import DEPLOY, REDIS_URL
+from demetra.settings import REDIS_URL
 
 
 logger = logging.getLogger(__name__)
 
 REDIS_SERVICE = "redis"
+
+REDIS_IMAGE = "redis:7"
 
 REDIS_OK = "OK"
 
@@ -49,42 +52,43 @@ def redis_database(url: str) -> int:
         return 0
 
 
-def redis_cli_command(checkout_path: Path, *arguments: str) -> list[str]:
-    """Build a ``redis-cli`` invocation that runs inside the Redis container.
+def redis_cli_command(*arguments: str) -> list[str]:
+    """Build a ``redis-cli`` invocation that reaches the stack's Redis.
+
+    The production Redis is a Swarm task on the overlay network, so the host
+    runs a throwaway ``redis-cli`` container on that network instead of trying
+    ``docker exec`` against a compose service that no longer exists.
 
     Args:
-        checkout_path: The host checkout that holds the compose file and env.
         arguments: The ``redis-cli`` arguments.
 
     Returns:
-        list[str]: The ``docker compose exec`` command.
+        list[str]: The ``docker run redis-cli`` command.
     """
-    compose = [
-        str(DEPLOY["docker_path"]),
-        "compose",
-        "--project-directory",
-        str(checkout_path),
-        "--env-file",
-        str(checkout_path / ".env.docker"),
-        "exec",
-        "-T",
-        REDIS_SERVICE,
+    return [
+        *docker_command("run", "--rm"),
+        "--network",
+        stack_network(),
+        "--entrypoint",
         "redis-cli",
+        REDIS_IMAGE,
+        "-h",
+        REDIS_SERVICE,
         "-n",
         str(redis_database(url=REDIS_URL)),
+        *arguments,
     ]
-    return [*compose, *arguments]
 
 
 def manual_deploy_timeout(checkout_path: Path) -> int:
     """Return the deadline for the command wrapped by ``make deploy``.
 
-    The manual recipe runs the same steps as the daemon, including the worker
-    swap, so it gets the same deadline as the daemon's lease. Bounding the
-    wrapped command keeps its release inside the lease even on a partial swap.
+    The manual recipe runs the same steps as the daemon, so it gets the same
+    deadline as the daemon's lease. Bounding the wrapped command keeps its
+    release inside the lease even on a partial deploy.
 
     Args:
-        checkout_path: The host checkout that holds the compose file and env.
+        checkout_path: The host checkout that holds the stack file and env.
 
     Returns:
         int: The wrapped command deadline in seconds.
@@ -96,14 +100,14 @@ async def acquire_manual_deploy_lock(checkout_path: Path) -> str | None:
     """Take the deploy lock the daemon uses, waiting for a running deploy.
 
     Args:
-        checkout_path: The host checkout that holds the compose file and env.
+        checkout_path: The host checkout that holds the stack file and env.
 
     Returns:
         str | None: The lock token when it was taken, None when a deploy holds it.
     """
     token = uuid.uuid4().hex
     timeout_ms = deploy_lock_timeout(checkout_path=checkout_path) * 1000
-    command = redis_cli_command(checkout_path, "SET", DEPLOY_LOCK_NAME, token, "NX", "PX", str(timeout_ms))
+    command = redis_cli_command("SET", DEPLOY_LOCK_NAME, token, "NX", "PX", str(timeout_ms))
     exit_code, stdout, stderr = await run_command(command=command, target_path=checkout_path, disable_stdio=True)
     if exit_code != 0:
         logger.error(f"Failed to reach Redis for the deploy lock: {stderr.strip()}")
@@ -122,10 +126,10 @@ async def release_manual_deploy_lock(checkout_path: Path, token: str) -> None:
     the daemon's own release.
 
     Args:
-        checkout_path: The host checkout that holds the compose file and env.
+        checkout_path: The host checkout that holds the stack file and env.
         token: The token returned by :func:`acquire_manual_deploy_lock`.
     """
-    command = redis_cli_command(checkout_path, "EVAL", RELEASE_SCRIPT, "1", DEPLOY_LOCK_NAME, token)
+    command = redis_cli_command("EVAL", RELEASE_SCRIPT, "1", DEPLOY_LOCK_NAME, token)
     exit_code, _, stderr = await run_command(command=command, target_path=checkout_path, disable_stdio=True)
     if exit_code != 0:
         logger.error(f"Failed to release the deploy lock: {stderr.strip()}")

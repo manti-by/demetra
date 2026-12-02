@@ -66,9 +66,6 @@ class GitConfig(PathConfig):
     worktree_path: Path
 
 
-WorkerSlot = Literal["blue", "green"]
-
-
 class DeployConfig(TypedDict):
     poll_interval: int
     min_interval: int
@@ -80,7 +77,6 @@ class DeployConfig(TypedDict):
     git_path: Path
     github_path: Path
     nginx_reload_command: str
-    compose_services: tuple[str, ...]
 
 
 class GitHubOAuthConfig(TypedDict):

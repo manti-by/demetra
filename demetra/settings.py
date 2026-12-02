@@ -231,7 +231,6 @@ DEPLOY: DeployConfig = {
     "git_path": GIT["path"],
     "github_path": GITHUB["path"],
     "nginx_reload_command": env_get_str("DEPLOY_NGINX_RELOAD_COMMAND", "nsenter -t 1 -m -p -- service nginx reload"),
-    "compose_services": ("api", "watcher", "listener", "rq-dashboard"),
 }
 
 JWT: JWTConfig = {
