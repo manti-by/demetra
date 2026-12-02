@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import {
   SessionStateFlow,
@@ -7,6 +7,8 @@ import {
   BUILD_FEEDBACK,
   RESEARCH_FLOW,
   loopPath,
+  verticalLoopPath,
+  historyStepForNode,
   loopTrigger,
   resolveLoopState,
   resolveNodeStates,
@@ -147,6 +149,66 @@ describe('loopPath', () => {
 
   it('never turns corners wider than the span between the nodes', () => {
     expect(loopPath(10, 9, 1).bracket).toBe('M 10 2 V 23.5 Q 10 24 9.5 24 H 9.5 Q 9 24 9 23.5 V 10');
+  });
+});
+
+describe('verticalLoopPath', () => {
+  it('draws a bracket to the right of the column and back into the target node', () => {
+    const { bracket, head } = verticalLoopPath(240, 80, 1);
+
+    expect(bracket).toBe('M 2 240 H 11 Q 18 240 18 233 V 87 Q 18 80 11 80 H 10');
+    expect(head).toBe('M 10 74.5 L 3 80 L 10 85.5');
+  });
+
+  it('nests deeper brackets further from the nodes', () => {
+    expect(verticalLoopPath(240, 80, 2).bracket).toContain('Q 36 240');
+  });
+});
+
+describe('historyStepForNode', () => {
+  const github = BUILD_FLOW.find((node) => node.key === 'github')!;
+
+  it('uses the reached step while a node is active', () => {
+    expect(historyStepForNode(github, 'active', 'wiki')).toBe('wiki');
+    expect(historyStepForNode(github, 'active', 'push')).toBe('push');
+  });
+
+  it('uses the last step once the node is done', () => {
+    expect(historyStepForNode(github, 'done', 'completed')).toBe('completed');
+  });
+
+  it('excludes awaiting_input from alias steps', () => {
+    const plan = BUILD_FLOW.find((node) => node.key === 'plan')!;
+    expect(historyStepForNode(plan, 'active', 'awaiting_input')).toBe('plan');
+  });
+});
+
+describe('SessionStateFlow click', () => {
+  it('passes the latest reached step of the clicked node', () => {
+    const onStepClick = vi.fn();
+    const { container } = render(
+      <SessionStateFlow step="build" onStepClick={onStepClick} />,
+    );
+
+    fireEvent.click(container.querySelector('[data-node="plan"]')!);
+    expect(onStepClick).toHaveBeenCalledWith('plan');
+  });
+
+  it('uses the session progress for multi-step nodes', () => {
+    const onStepClick = vi.fn();
+    const { container } = render(
+      <SessionStateFlow step="push" onStepClick={onStepClick} />,
+    );
+
+    fireEvent.click(container.querySelector('[data-node="github"]')!);
+    expect(onStepClick).toHaveBeenCalledWith('push');
+  });
+
+  it('renders nodes as buttons with history labels', () => {
+    const { container } = render(<SessionStateFlow step="build" />);
+
+    expect(container.querySelector('[data-node="build"]')).toBeInstanceOf(HTMLButtonElement);
+    expect(screen.getByLabelText('History for Build')).toBeInTheDocument();
   });
 });
 

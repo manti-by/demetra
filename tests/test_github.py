@@ -5,11 +5,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from demetra.services.vcs.github import (
+    REACTION_TIMEOUT,
     _is_pr_authorization,
     clone_repo,
     create_pull_request,
     extract_pr_link,
+    get_coderabbit_comments,
     get_pr_info,
+    get_unresolved_review_threads,
+    react_to_comment,
+    resolve_review_threads,
     verify_signature,
     webhook_rebase_handler,
 )
@@ -33,6 +38,9 @@ class TestGitHubModuleImports:
 
     def test_webhook_rebase_handler_import(self):
         assert callable(webhook_rebase_handler)
+
+    def test_react_to_comment_import(self):
+        assert callable(react_to_comment)
 
     def test_is_pr_authorization_import(self):
         assert callable(_is_pr_authorization)
@@ -418,6 +426,36 @@ class TestWebhookRebaseHandler:
             mock_queue.enqueue.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_reacts_to_triggering_comment_before_enqueue(self):
+        payload = self._authorized_comment_payload("@demetra-ai rebase")
+        payload["comment"]["id"] = 99
+        from demetra.library.models import Session
+
+        session = Session(
+            task_id="TASK-123",
+            build_plan="plan",
+            posted_to_linear=True,
+            created_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+            pr_link="https://github.com/owner/repo/pull/42",
+            project_id="proj-123",
+        )
+        with (
+            self._mock_github_api("write"),
+            patch("demetra.services.vcs.github.get_session_by_pr_link", new_callable=AsyncMock) as mock_db,
+            patch("demetra.services.vcs.github.react_to_comment", new_callable=AsyncMock) as mock_react,
+            patch("demetra.services.vcs.github.queue") as mock_queue,
+        ):
+            mock_db.return_value = session
+            result = await webhook_rebase_handler(payload)
+            assert result == {"action": "enqueued_rebase", "pr_number": 42, "repository": "owner/repo"}
+            mock_react.assert_awaited_once()
+            assert mock_react.await_args is not None
+            assert mock_react.await_args.kwargs["comment_id"] == "99"
+            assert mock_react.await_args.kwargs["full_name"] == "owner/repo"
+            mock_queue.enqueue.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_rejects_unprivileged_user(self):
         payload = {
             "comment": {"body": "please rebase", "author_association": "CONTRIBUTOR", "user": {"login": "contributor"}},
@@ -528,6 +566,192 @@ class TestGetPrInfo:
             mock_run.return_value = (1, "", "PR not found")
             result = await get_pr_info(pr_number=999, full_name="owner/repo", target_path=Path("/tmp/repo"))
             assert result is None
+
+
+class TestReactToComment:
+    @pytest.mark.asyncio
+    async def test_posts_eyes_reaction_to_issue_comment(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (0, "", "")
+            result = await react_to_comment(comment_id="42", full_name="owner/repo", target_path=Path("/tmp/repo"))
+
+        assert result is True
+        mock_run.assert_awaited_once()
+        assert mock_run.await_args is not None
+        command = mock_run.await_args.kwargs["command"]
+        assert command[1:] == [
+            "api",
+            "--method",
+            "POST",
+            "-f",
+            "content=eyes",
+            "repos/owner/repo/issues/comments/42/reactions",
+        ]
+        assert mock_run.await_args.kwargs["disable_stdio"] is True
+
+    @pytest.mark.asyncio
+    async def test_uses_short_timeout(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (0, "", "")
+            await react_to_comment(comment_id="42", full_name="owner/repo", target_path=Path("/tmp/repo"))
+
+        assert mock_run.await_args is not None
+        assert mock_run.await_args.kwargs["timeout"] == REACTION_TIMEOUT
+        assert REACTION_TIMEOUT < 60
+
+    @pytest.mark.asyncio
+    async def test_returns_false_on_api_failure(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (1, "", "API error")
+            result = await react_to_comment(comment_id="42", full_name="owner/repo", target_path=Path("/tmp/repo"))
+
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_returns_false_on_timeout(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (-1, "", "Command timed out\n")
+            result = await react_to_comment(comment_id="42", full_name="owner/repo", target_path=Path("/tmp/repo"))
+
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_invalid_comment_id_skips_run_command(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            result = await react_to_comment(comment_id="not-a-number", full_name="owner/repo", target_path=Path("/tmp"))
+
+        assert result is False
+        mock_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_empty_comment_id_skips_run_command(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            result = await react_to_comment(comment_id="", full_name="owner/repo", target_path=Path("/tmp"))
+
+        assert result is False
+        mock_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_invalid_full_name_skips_run_command(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            result = await react_to_comment(comment_id="42", full_name="owner/repo;bad", target_path=Path("/tmp"))
+
+        assert result is False
+        mock_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_command_error_returns_false(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.side_effect = OSError("gh not found")
+            result = await react_to_comment(comment_id="42", full_name="owner/repo", target_path=Path("/tmp"))
+
+        assert result is False
+
+
+class TestGetCoderabbitComments:
+    THREADS = [
+        {
+            "id": "THREAD_1",
+            "path": "a.py",
+            "line": 12,
+            "comments": {
+                "nodes": [
+                    {
+                        "id": "COMMENT_1",
+                        "body": "  first finding  ",
+                        "diffHunk": "@@ -1 +1 @@",
+                        "author": {"login": "coderabbitai[bot]"},
+                        "line": 12,
+                    },
+                    {"id": "COMMENT_2", "body": "human reply", "author": {"login": "manti-by"}},
+                ]
+            },
+        },
+        {
+            "id": "THREAD_2",
+            "comments": {"nodes": [{"body": "second finding", "author": {"login": "CodeRabbitAI"}}]},
+        },
+    ]
+
+    @pytest.mark.asyncio
+    async def test_keeps_only_coderabbit_comments_with_thread_ids(self):
+        with patch(
+            "demetra.services.vcs.github.get_unresolved_review_threads",
+            new_callable=AsyncMock,
+            return_value=self.THREADS,
+        ) as mock_threads:
+            result = await get_coderabbit_comments(pr_number=42, full_name="owner/repo", target_path=Path("/tmp/repo"))
+
+        mock_threads.assert_awaited_once_with(
+            pr_number=42, full_name="owner/repo", target_path=Path("/tmp/repo"), environment=None, project_id=None
+        )
+        assert [comment["thread_id"] for comment in result] == ["THREAD_1", "THREAD_2"]
+        assert result[0] == {
+            "thread_id": "THREAD_1",
+            "comment_id": "COMMENT_1",
+            "body": "first finding",
+            "path": "a.py",
+            "line": 12,
+            "diff_hunk": "@@ -1 +1 @@",
+            "author": "coderabbitai[bot]",
+        }
+        assert result[1]["thread_id"] == "THREAD_2"
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_list_when_no_coderabbit_comments(self):
+        with patch(
+            "demetra.services.vcs.github.get_unresolved_review_threads", new_callable=AsyncMock, return_value=[]
+        ):
+            assert await get_coderabbit_comments(42, "owner/repo", Path("/tmp/repo")) == []
+
+    @pytest.mark.asyncio
+    async def test_review_thread_query_includes_node_ids(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (
+                1,
+                "",
+                "boom",
+            )
+            with pytest.raises(RuntimeError):
+                await get_unresolved_review_threads(pr_number=42, full_name="owner/repo", target_path=Path("/tmp/repo"))
+            assert mock_run.await_args is not None
+            query = mock_run.await_args.kwargs["command"][4]
+            assert "nodes{id isResolved" in query
+            assert "nodes{id body path diffHunk" in query
+
+
+class TestResolveReviewThreads:
+    @pytest.mark.asyncio
+    async def test_resolves_each_thread_and_counts_confirmations(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.side_effect = [
+                (0, '{"data":{"resolveReviewThread":{"thread":{"id":"T1","isResolved":true}}}}', ""),
+                (0, '{"data":{"resolveReviewThread":{"thread":{"id":"T2","isResolved":true}}}}', ""),
+            ]
+            assert await resolve_review_threads(["T1", "T2"], Path("/tmp/repo")) == 2
+
+        assert mock_run.await_count == 2
+        assert mock_run.await_args is not None
+        command = mock_run.await_args.kwargs["command"]
+        assert "mutation($threadId:ID!)" in command[4]
+        assert command[-1] == "threadId=T2"
+
+    @pytest.mark.asyncio
+    async def test_skips_invalid_ids_and_counts_only_successes(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.side_effect = [
+                (1, "", "not found"),
+                (0, '{"data":{"resolveReviewThread":{"thread":{"isResolved":false}}}}', ""),
+                (0, "invalid json", ""),
+            ]
+            assert await resolve_review_threads(["bad id", "T1", "T2", "T3"], Path("/tmp/repo")) == 0
+        assert mock_run.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_no_threads_resolves_nothing(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            assert await resolve_review_threads([], Path("/tmp/repo")) == 0
+        mock_run.assert_not_awaited()
 
 
 class TestCloneRepo:

@@ -2,20 +2,47 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
 
 from demetra.library import MERGE_COMMAND_PATTERN, REBASE_COMMAND_PATTERN
+from demetra.library.constants import CODERABBIT_AUTHOR_LOGINS
 from demetra.library.models import SessionEnvironment
 from demetra.services.persistence.database import get_session_by_pr_link
 from demetra.services.persistence.queue import queue
 from demetra.services.runtime.subprocess import run_command
-from demetra.settings import GITHUB
+from demetra.settings import BASE_PATH, GITHUB
 
 
 logger = logging.getLogger(__name__)
+
+REVIEW_THREAD_ID_PATTERN = re.compile(r"^[A-Za-z0-9_=-]+$")
+COMMENT_ID_PATTERN = re.compile(r"^\d+$")
+FULL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+RESOLVE_REVIEW_THREAD_QUERY = (
+    "mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}"
+)
+REACTION_TIMEOUT = 30
+
+
+def _thread_comments(thread: dict) -> list[dict]:
+    """Return the comment nodes of a review thread as plain dicts.
+
+    Args:
+        thread: A review thread from the GitHub GraphQL API.
+
+    Returns:
+        list[dict]: The comment nodes, or an empty list when absent.
+    """
+    comments = thread.get("comments", {})
+    nodes = comments.get("nodes", []) if isinstance(comments, dict) else comments
+    if not isinstance(nodes, list):
+        return []
+    return [comment for comment in nodes if isinstance(comment, dict)]
 
 
 def verify_signature(payload_body: bytes, signature_header: str | None) -> bool:
@@ -144,7 +171,7 @@ async def get_unresolved_review_threads(
         "query($owner:String!,$name:String!,$pr:Int!){"
         "repository(owner:$owner,name:$name){"
         "pullRequest(number:$pr){"
-        "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated path line comments(first:100){pageInfo{hasNextPage} nodes{body path diffHunk line originalLine author{login} createdAt}}}"
+        "reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:100){pageInfo{hasNextPage} nodes{id body path diffHunk line originalLine author{login} createdAt}}}"
         "} latestReviews(first:100){pageInfo{hasNextPage} nodes{body author{login} createdAt state}}"
         "}}}"
     )
@@ -228,6 +255,115 @@ async def get_unresolved_review_threads(
     return unresolved
 
 
+async def get_coderabbit_comments(
+    pr_number: int,
+    full_name: str,
+    target_path: Path,
+    environment: SessionEnvironment | None = None,
+    project_id: str | None = None,
+) -> list[dict]:
+    """Collect every unresolved CodeRabbit comment on a pull request.
+
+    Reuses the unresolved-thread query so a single listener notification can be
+    turned into one batch of comments instead of one workflow per comment.
+
+    Args:
+        pr_number: The pull request number.
+        full_name: The repository full name, e.g. ``"owner/repo"``.
+        target_path: Directory to run the GitHub CLI in.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        list[dict]: One record per CodeRabbit comment with its thread id, body,
+            path, line, diff hunk and author login.
+
+    Raises:
+        RuntimeError: When the review threads cannot be fetched.
+    """
+    threads = await get_unresolved_review_threads(
+        pr_number=pr_number,
+        full_name=full_name,
+        target_path=target_path,
+        environment=environment,
+        project_id=project_id,
+    )
+
+    comments: list[dict] = []
+    for thread in threads:
+        thread_id = thread.get("id")
+        for comment in _thread_comments(thread=thread):
+            author = comment.get("author")
+            login = author.get("login", "") if isinstance(author, dict) else ""
+            if login.casefold() not in CODERABBIT_AUTHOR_LOGINS:
+                continue
+            comments.append(
+                {
+                    "thread_id": str(thread_id or ""),
+                    "comment_id": str(comment.get("id") or ""),
+                    "body": (comment.get("body") or "").strip(),
+                    "path": thread.get("path") or comment.get("path") or "",
+                    "line": comment.get("line") or thread.get("line"),
+                    "diff_hunk": (comment.get("diffHunk") or "").strip(),
+                    "author": login,
+                }
+            )
+    return comments
+
+
+async def resolve_review_threads(
+    thread_ids: list[str],
+    target_path: Path,
+    environment: SessionEnvironment | None = None,
+    project_id: str | None = None,
+) -> int:
+    """Resolve review threads on GitHub after their findings were pushed.
+
+    The GraphQL mutation resolves one thread per call, so a malformed id only
+    skips that thread instead of failing the whole batch.
+
+    Args:
+        thread_ids: The GitHub node ids of the threads to resolve.
+        target_path: Directory to run the GitHub CLI in.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        int: The number of threads GitHub confirmed as resolved.
+    """
+    resolved = 0
+    for thread_id in thread_ids:
+        if not isinstance(thread_id, str) or not REVIEW_THREAD_ID_PATTERN.fullmatch(thread_id):
+            logger.warning(f"Skipping invalid review thread id: {thread_id!r}")
+            continue
+        command = [
+            str(GITHUB["path"]),
+            "api",
+            "graphql",
+            "-f",
+            f"query={RESOLVE_REVIEW_THREAD_QUERY}",
+            "-f",
+            f"threadId={thread_id}",
+        ]
+        exit_code, stdout, stderr = await run_command(
+            command=command, target_path=target_path, environment=environment, project_id=project_id, disable_stdio=True
+        )
+        if exit_code != 0:
+            logger.error(f"Failed to resolve review thread {thread_id}: {stderr.strip()[:500]}")
+            continue
+        try:
+            data = json.loads(stdout)
+            thread = data["data"]["resolveReviewThread"]["thread"]
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            logger.error(f"Failed to parse resolve thread response for {thread_id}: {e}")
+            continue
+        if thread.get("isResolved"):
+            resolved += 1
+        else:
+            logger.warning(f"GitHub did not resolve review thread {thread_id}")
+    return resolved
+
+
 async def create_pull_request(
     target_path: Path,
     branch_name: str,
@@ -307,6 +443,58 @@ async def pr_comment(
     )
     if exit_code != 0:
         logger.error(f"Failed to comment on PR #{pr_number}: {stderr.strip()[:500]}")
+        return False
+    return True
+
+
+async def react_to_comment(
+    comment_id: str,
+    full_name: str,
+    target_path: Path,
+    environment: SessionEnvironment | None = None,
+    project_id: str | None = None,
+) -> bool:
+    """Add an eyes reaction to a GitHub comment using the GitHub CLI.
+
+    Args:
+        comment_id: The numeric id of the comment to react to.
+        full_name: The repository full name, e.g. ``"owner/repo"``.
+        target_path: Directory to run the GitHub CLI in.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        bool: True when the reaction was added successfully.
+    """
+    if not COMMENT_ID_PATTERN.fullmatch(comment_id):
+        logger.warning(f"Skipping reaction for invalid GitHub comment id: {comment_id!r}")
+        return False
+    if not FULL_NAME_PATTERN.fullmatch(full_name):
+        logger.warning(f"Skipping reaction for invalid repository name: {full_name!r}")
+        return False
+    command = [
+        str(GITHUB["path"]),
+        "api",
+        "--method",
+        "POST",
+        "-f",
+        "content=eyes",
+        f"repos/{full_name}/issues/comments/{comment_id}/reactions",
+    ]
+    try:
+        exit_code, _, stderr = await run_command(
+            command=command,
+            target_path=target_path,
+            environment=environment,
+            project_id=project_id,
+            disable_stdio=True,
+            timeout=REACTION_TIMEOUT,
+        )
+    except (OSError, RuntimeError) as e:
+        logger.warning(f"Failed to react to GitHub comment {comment_id}: {e}")
+        return False
+    if exit_code != 0:
+        logger.warning(f"Failed to react to GitHub comment {comment_id}: {stderr.strip()[:500]}")
         return False
     return True
 
@@ -418,6 +606,7 @@ async def webhook_rebase_handler(payload: dict) -> dict:
         return {"action": "ignored", "reason": "missing repo info or PR number"}
 
     pr_link = f"https://github.com/{full_name}/pull/{pr_number}"
+    comment_id = str(comment.get("id") or "")
 
     if MERGE_COMMAND_PATTERN.search(body):
         from demetra.workflows.merge import run_merge_workflow  # noqa: PLC0415
@@ -425,6 +614,10 @@ async def webhook_rebase_handler(payload: dict) -> dict:
         session = await get_session_by_pr_link(pr_link=pr_link)
         if not session or not session.project_id:
             return {"action": "ignored", "reason": "no session found"}
+        try:
+            await react_to_comment(comment_id=comment_id, full_name=full_name, target_path=BASE_PATH)
+        except (OSError, RuntimeError) as e:
+            logger.warning(f"Failed to react to the triggering comment for PR #{pr_number}: {e}")
         queue.enqueue(
             run_merge_workflow,
             task_id=session.task_id,
@@ -440,6 +633,10 @@ async def webhook_rebase_handler(payload: dict) -> dict:
         session = await get_session_by_pr_link(pr_link=pr_link)
         if not session or not session.project_id:
             return {"action": "ignored", "reason": "no session found"}
+        try:
+            await react_to_comment(comment_id=comment_id, full_name=full_name, target_path=BASE_PATH)
+        except (OSError, RuntimeError) as e:
+            logger.warning(f"Failed to react to the triggering comment for PR #{pr_number}: {e}")
         queue.enqueue(
             run_rebase_workflow,
             task_id=session.task_id,

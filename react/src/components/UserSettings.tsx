@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ProjectList } from './ProjectList';
 
 interface UserSettingsProps {
@@ -12,7 +13,7 @@ const CloseIcon = () => (
   </svg>
 );
 
-export function UserSettings({ isOpen, onClose }: UserSettingsProps) {
+export const UserSettings = memo(function UserSettings({ isOpen, onClose }: UserSettingsProps) {
   if (!isOpen) return null;
 
   return (
@@ -35,4 +36,4 @@ export function UserSettings({ isOpen, onClose }: UserSettingsProps) {
       </div>
     </div>
   );
-}
+});

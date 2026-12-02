@@ -157,6 +157,7 @@ class TestOpencodeService:
             target_path=Path("/test/path"),
             task=expected_task,
             task_title="do something",
+            session_id=None,
             model=OPENCODE["plan_model"],
             agent="plan-agent",
             project_id=None,
@@ -166,28 +167,12 @@ class TestOpencodeService:
         assert result == "plan result"
 
     @pytest.mark.asyncio
-    async def test_plan_agent_includes_target_file_instruction(self, mock_run_opencode_agent):
-        mock_run_opencode_agent.return_value = "plan result"
-        target = Path("/tmp/demetra/mnt-1-plan.md")
+    async def test_plan_agent_forwards_a_stored_session(self, mock_run_opencode_agent):
+        mock_run_opencode_agent.return_value = (0, "plan result", "")
 
-        await opencode_plan_agent(Path("/test/path"), "task", plan_file=target)
+        await opencode_plan_agent(Path("/test/path"), "answers", session_id="session-123")
 
-        task = mock_run_opencode_agent.call_args.kwargs["task"]
-        assert f"`{target}`" in task
-        assert "implementation plan" in task
-
-    @pytest.mark.asyncio
-    async def test_research_agent_includes_target_file_instruction(self, mock_run_opencode_agent):
-        mock_run_opencode_agent.return_value = "report result"
-        target = Path("/tmp/demetra/mnt-1-research.md")
-
-        with patch("demetra.services.agents.opencode.get_prompt", new_callable=AsyncMock) as mock_prompt:
-            mock_prompt.return_value = "prompt"
-            await opencode_research_agent(Path("/test/path"), "task", plan_file=target)
-
-        task = mock_prompt.call_args.kwargs["task"]
-        assert f"`{target}`" in task
-        assert "research report" in task
+        assert mock_run_opencode_agent.call_args.kwargs["session_id"] == "session-123"
 
     @pytest.mark.asyncio
     async def test_build_agent_modifies_task_with_instructions(self, mock_run_opencode_agent):

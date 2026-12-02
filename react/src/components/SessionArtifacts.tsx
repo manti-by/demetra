@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, memo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, memo, useRef, forwardRef, useImperativeHandle } from 'react';
 import { getSessionHistory, type Session, type SessionHistoryResponse } from '../services/api';
 import { MarkdownContent } from './MarkdownContent';
 import { SessionHistory } from './SessionHistory';
@@ -9,6 +9,10 @@ interface SessionArtifactsProps {
   sessions: Session[];
 }
 
+export interface SessionArtifactsHandle {
+  openHistoryForStep: (step: string) => void;
+}
+
 const CloseIcon = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <line x1="18" y1="6" x2="6" y2="18" />
@@ -16,7 +20,10 @@ const CloseIcon = () => (
   </svg>
 );
 
-function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
+function SessionArtifactsInner(
+  { taskId, sessions }: SessionArtifactsProps,
+  ref: React.Ref<SessionArtifactsHandle>,
+) {
   const session = useMemo(
     () => sessions.find((s) => s.task_id === taskId) ?? null,
     [sessions, taskId],
@@ -29,6 +36,7 @@ function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<SessionHistoryResponse | null>(null);
+  const [historyFocusStep, setHistoryFocusStep] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const historyAbortRef = useRef<AbortController | null>(null);
   const copyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -78,6 +86,7 @@ function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
 
   useEffect(() => {
     setHistoryOpen(false);
+    setHistoryFocusStep(null);
     setHistoryData(null);
     setHistoryLoading(false);
     setHistoryError(null);
@@ -95,8 +104,9 @@ function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
     if (copyResetRef.current) clearTimeout(copyResetRef.current);
   }, []);
 
-  const openHistory = useCallback(async () => {
+  const openHistory = useCallback(async (step?: string) => {
     if (!taskId) return;
+    setHistoryFocusStep(step ?? null);
     setHistoryOpen(true);
     setHistoryLoading(true);
     setHistoryError(null);
@@ -122,6 +132,17 @@ function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
   const closeHistory = useCallback(() => {
     setHistoryOpen(false);
   }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      openHistoryForStep: (step: string): boolean => {
+        void openHistory(step);
+        return true;
+      },
+    }),
+    [openHistory],
+  );
 
   if (!session) {
     return <div className="session-artifacts" />;
@@ -257,10 +278,11 @@ function SessionArtifactsInner({ taskId, sessions }: SessionArtifactsProps) {
         onClose={closeHistory}
         isLoading={historyLoading}
         error={historyError}
+        focusStep={historyFocusStep}
       />
     </div>
   );
 }
 
-export const SessionArtifacts = memo(SessionArtifactsInner);
+export const SessionArtifacts = memo(forwardRef(SessionArtifactsInner));
 export default SessionArtifacts;

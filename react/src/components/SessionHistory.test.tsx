@@ -577,6 +577,30 @@ describe('SessionHistory', () => {
     expect(screen.getByText('Cost')).toBeInTheDocument();
   });
 
+  it('opens the latest matching step when focusStep is set', () => {
+    const duplicated = [
+      { ...mockEntries[0], id: 'first', step: 'build', created_at: '2026-01-01T00:00:00Z' },
+      { ...mockEntries[1], id: 'second', step: 'build', created_at: '2026-01-02T00:00:00Z' },
+    ];
+
+    render(
+      <SessionHistory entries={duplicated} total={mockTotal} toolUsage={mockToolUsage} isOpen={true} onClose={vi.fn()} isLoading={false} error={null} focusStep="build" />
+    );
+
+    const cards = document.querySelectorAll('.session-history-card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0].getAttribute('data-open')).toBe('false');
+    expect(cards[1].getAttribute('data-open')).toBe('true');
+  });
+
+  it('keeps every card collapsed when focusStep does not match', () => {
+    render(
+      <SessionHistory entries={mockEntries} total={mockTotal} toolUsage={mockToolUsage} isOpen={true} onClose={vi.fn()} isLoading={false} error={null} focusStep="unknown" />
+    );
+
+    expect(document.querySelectorAll('.session-history-card[data-open="true"]')).toHaveLength(0);
+  });
+
   it('calls onClose when close button is clicked', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

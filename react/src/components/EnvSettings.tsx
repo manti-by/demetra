@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import {
   ProjectEnvironmentEntry,
   getProjectEnvironment,
@@ -19,6 +20,20 @@ export function EnvSettings({
   projectId,
   projectName,
 }: EnvSettingsProps) {
+  const loadEntries = useCallback(
+    () => getProjectEnvironment(projectId),
+    [projectId],
+  );
+  const upsertEntry = useCallback(
+    (key: string, value: string, type: "text" | "encrypted", previousKey?: string) =>
+      upsertProjectEnvironment(projectId, key, value, type, previousKey),
+    [projectId],
+  );
+  const deleteEntry = useCallback(
+    (key: string) => deleteProjectEnvironment(projectId, key),
+    [projectId],
+  );
+
   return (
     <EnvSettingsModal<ProjectEnvironmentEntry>
       isOpen={isOpen}
@@ -26,11 +41,9 @@ export function EnvSettings({
       title={`Environment - ${projectName}`}
       emptyMessage="No environment variables yet. Add your first one!"
       loadErrorMessage="Failed to load environment"
-      loadEntries={() => getProjectEnvironment(projectId)}
-      upsertEntry={(key, value, type, previousKey) =>
-        upsertProjectEnvironment(projectId, key, value, type, previousKey)
-      }
-      deleteEntry={(key) => deleteProjectEnvironment(projectId, key)}
+      loadEntries={loadEntries}
+      upsertEntry={upsertEntry}
+      deleteEntry={deleteEntry}
     />
   );
 }

@@ -6,6 +6,7 @@ import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import Column, Insert, and_, case, create_engine, delete, func, insert, select, text, update
@@ -20,6 +21,7 @@ from demetra.library.models import (
     Message,
     MessageSource,
     ModelPrice,
+    Project,
     Session,
     SessionHistory,
     SessionState,
@@ -242,11 +244,13 @@ def _message_from_row(row) -> Message:
         id=row.id,
         task_id=row.task_id,
         parent_id=row.parent_id,
+        related_id=row.related_id,
         source=row.source or "chat",
         external_id=row.external_id,
         author_id=row.author_id,
         author_name=row.author_name,
         is_system=bool(row.is_system),
+        is_added_to_context=bool(row.is_added_to_context),
         kind=row.kind or "message",
         body=row.body,
         created_at=row.created_at.isoformat(),
@@ -546,6 +550,7 @@ async def _insert_message(
     author_name: str | None = None,
     is_system: bool = False,
     parent_id: str | None = None,
+    related_id: str | None = None,
     external_id: str | None = None,
 ) -> Message:
     """Insert a message row on an open connection.
@@ -564,6 +569,7 @@ async def _insert_message(
         author_name: Optional display name of the author.
         is_system: Whether the message was produced by the system.
         parent_id: Optional parent message id for threaded replies.
+        related_id: Optional id of the question an answer replies to.
         external_id: Optional external identifier, e.g. a Linear comment id.
 
     Returns:
@@ -576,6 +582,7 @@ async def _insert_message(
             id=message_id,
             task_id=task_id,
             parent_id=parent_id,
+            related_id=related_id,
             source=source,
             external_id=external_id,
             author_id=author_id,
@@ -590,6 +597,7 @@ async def _insert_message(
         id=message_id,
         task_id=task_id,
         parent_id=parent_id,
+        related_id=related_id,
         source=source,
         external_id=external_id,
         author_id=author_id,
@@ -611,6 +619,7 @@ async def post_message(
     author_name: str | None = None,
     is_system: bool = False,
     parent_id: str | None = None,
+    related_id: str | None = None,
     external_id: str | None = None,
     create_task: bool = True,
 ) -> Message:
@@ -625,6 +634,7 @@ async def post_message(
         author_name: Optional display name of the author.
         is_system: Whether the message was produced by the system.
         parent_id: Optional parent message id for threaded replies.
+        related_id: Optional id of the question an answer replies to.
         external_id: Optional external identifier, e.g. a Linear comment id.
         create_task: Whether a missing task is created before the message is
             stored. Callers that append to an existing task pass False, so a
@@ -646,6 +656,7 @@ async def post_message(
             author_name=author_name,
             is_system=is_system,
             parent_id=parent_id,
+            related_id=related_id,
             external_id=external_id,
         )
         await connection.commit()
@@ -3518,11 +3529,13 @@ def _chat_message_from_row(message: Message) -> ChatMessage:
         id=message.id,
         task_id=message.task_id,
         parent_id=message.parent_id,
+        related_id=message.related_id,
         source=message.source,
         external_id=message.external_id,
         author_id=message.author_id,
         author_name=message.author_name,
         is_system=message.is_system,
+        is_added_to_context=message.is_added_to_context,
         kind=message.kind,
         body=message.body,
         created_at=message.created_at,
@@ -3719,6 +3732,70 @@ async def post_chat_message(
     return _chat_message_from_row(message)
 
 
+async def post_chat_answer(
+    *,
+    task_id: str,
+    question_id: str,
+    body: str,
+    author_id: str | None = None,
+) -> ChatMessage | None:
+    """Store a user answer linked to a plan question in a chat thread.
+
+    The task row is locked and the question is validated in the same
+    transaction as the insert, so an answer cannot be attached to a deleted
+    chat or to a message of another task.
+
+    Args:
+        task_id: The ``CH-<id>`` task id.
+        question_id: The id of the question message being answered.
+        body: The answer body.
+        author_id: The id of the user who wrote the answer.
+
+    Returns:
+        ChatMessage | None: The stored answer, or None when the chat is gone
+            or the question does not belong to it.
+    """
+    async with get_transaction() as connection:
+        task = await connection.execute(select(tasks.c.id).where(tasks.c.id == task_id).with_for_update())
+        if task.fetchone() is None:
+            return None
+        chat = await connection.execute(select(chats.c.id).where(chats.c.task_id == task_id))
+        if chat.fetchone() is None:
+            return None
+        question = await connection.execute(
+            select(messages.c.id).where(
+                (messages.c.id == question_id) & (messages.c.task_id == task_id) & (messages.c.kind == "question")
+            )
+        )
+        if question.fetchone() is None:
+            return None
+        message = await _insert_message(
+            connection,
+            task_id=task_id,
+            body=body,
+            kind="answer",
+            source="chat",
+            author_id=author_id,
+            related_id=question_id,
+        )
+    return _chat_message_from_row(message)
+
+
+async def mark_messages_added_to_context(*, message_ids: list[str]) -> None:
+    """Flag messages that have been compiled into the plan agent's input.
+
+    Args:
+        message_ids: The ids of the question and answer rows that were used.
+    """
+    if not message_ids:
+        return
+    async with get_connection() as connection:
+        await connection.execute(
+            update(messages).where(messages.c.id.in_(message_ids)).values(is_added_to_context=True)
+        )
+        await connection.commit()
+
+
 async def list_chat_messages(task_id: str) -> list[ChatMessage]:
     """Return a chat thread in recording order.
 
@@ -3819,12 +3896,37 @@ async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] 
     return getattr(result, "rowcount", 0) > 0
 
 
+async def _remove_session_worktree(project: Project, branch_name: str) -> None:
+    """Force-remove the worktree a session used, when one is still present.
+
+    The VCS helpers are imported here because the vcs package facade imports
+    github, which in turn imports this module.
+
+    Args:
+        project: The project that owns the worktree.
+        branch_name: The branch the worktree was created for.
+    """
+    from demetra.services.vcs.git import get_worktree_path, git_worktree_exists, git_worktree_remove
+
+    if not git_worktree_exists(project=project, branch_name=branch_name):
+        return
+
+    await git_worktree_remove(
+        target_path=project.local_path,
+        worktree_path=get_worktree_path(project=project, branch_name=branch_name),
+        force=True,
+        project_id=project.id,
+    )
+
+
 async def delete_session(task_id: str, user_id: str) -> bool:
-    """Delete a user-scoped session and its log file.
+    """Delete a user-scoped session, its log file and its worktree.
 
     The session, its history, its agent sessions and the chat task are
     deleted in one transaction, so a failure never leaves a chat task, a chat
-    row and its messages behind without a session.
+    row and its messages behind without a session. Worktree removal is
+    best-effort after the commit, so a worktree that cannot be removed does
+    not fail an otherwise successful deletion.
 
     Args:
         task_id: The Linear task identifier.
@@ -3837,6 +3939,9 @@ async def delete_session(task_id: str, user_id: str) -> bool:
 
     if not SAFE_TASK_ID_PATTERN.fullmatch(task_id):
         return False
+
+    task = await get_task(task_id=task_id)
+    project_row = await get_project_by_id_system(project_id=task.project_id) if task and task.project_id else None
 
     async with get_transaction() as connection:
         result = await connection.execute(
@@ -3853,6 +3958,14 @@ async def delete_session(task_id: str, user_id: str) -> bool:
         kind_row = kind.fetchone()
         if kind_row is not None and kind_row.kind == "chat":
             await connection.execute(delete(tasks).where(tasks.c.id == task_id))
+
+    if task is not None and project_row is not None and project_row.get("local_path"):
+        project = Project(**project_row)
+        project.local_path = Path(project.local_path)
+        try:
+            await _remove_session_worktree(project=project, branch_name=task.slug)
+        except (OSError, RuntimeError):
+            logger.warning(f"Failed to remove worktree for deleted session {task_id}")
 
     sessions_log_dir = (LOG_DIR / "sessions").resolve()
     log_path = (sessions_log_dir / f"{task_id}.log").resolve()
