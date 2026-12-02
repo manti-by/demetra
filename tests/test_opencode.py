@@ -18,11 +18,9 @@ from demetra.library.exceptions import (
 )
 from demetra.library.models import ModelPrice, SessionEnvironment, SessionExport, SessionHistory, TokenUsage, ToolUsage
 from demetra.services.agents.opencode import (
-    RESEARCH_HEADER_STRING,
     agent_failure_error,
     capture_agent_session,
     classify_agent_error,
-    extract_research_report,
     format_agent_error,
     get_opencode_session_export,
     get_opencode_session_id,
@@ -1538,16 +1536,6 @@ class TestOpencodeResearchAgent:
 
         call_kwargs = mock_run_opencode_agent.call_args.kwargs
         assert call_kwargs["environment"] is environment
-
-    @pytest.mark.asyncio
-    async def test_extract_research_report_trims_leading_text(self):
-        output = f"Preamble text\n{RESEARCH_HEADER_STRING}\nFindings here."
-
-        assert await extract_research_report(research_output=output) == f"{RESEARCH_HEADER_STRING}\nFindings here."
-
-    @pytest.mark.asyncio
-    async def test_extract_research_report_keeps_output_without_header(self):
-        assert await extract_research_report(research_output="raw output") == "raw output"
 
 
 class TestEmptySessionId:

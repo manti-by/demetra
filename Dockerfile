@@ -80,8 +80,8 @@ RUN chmod 755 /home/demetra/.config/opencode/agents /home/demetra/.config/openco
     && find /home/demetra/.config/opencode/agents /home/demetra/.config/opencode/skills -type f -exec chmod 644 {} + \
     && chown -R demetra:demetra /home/demetra/.config/opencode
 
-RUN mkdir -p /srv/demetra/src/ /var/log/demetra/ \
-    && chown -R demetra:demetra /srv/demetra/src/ /var/log/demetra/
+RUN mkdir -p /srv/demetra/src/ /var/log/demetra/ /tmp/demetra \
+    && chown -R demetra:demetra /srv/demetra/src/ /var/log/demetra/ /tmp/demetra/
 
 COPY demetra/ /opt/demetra/src/demetra/
 RUN chmod -R go-w /opt/demetra/src
