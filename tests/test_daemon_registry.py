@@ -30,6 +30,19 @@ class TestBuildSources:
 
 
 class TestDaemonLoop:
+    def _ticking_sleep(self, ticks: int):
+        """Yield to the loop's poll tasks on every tick, then stop the loop."""
+        real_sleep = asyncio.sleep
+        state = {"count": 0}
+
+        async def _sleep(_interval: float) -> None:
+            await real_sleep(0)
+            state["count"] += 1
+            if state["count"] > ticks:
+                raise StopIteration
+
+        return _sleep
+
     @pytest.mark.asyncio
     async def test_polls_every_due_source_then_sleeps(self):
         from demetra.watcher import main
@@ -43,7 +56,7 @@ class TestDaemonLoop:
         with (
             patch("demetra.watcher.init_db", new_callable=AsyncMock),
             patch("demetra.watcher.build_sources", return_value=sources),
-            patch("demetra.watcher.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
+            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=2)),
         ):
             with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
                 await main()
@@ -65,13 +78,55 @@ class TestDaemonLoop:
         with (
             patch("demetra.watcher.init_db", new_callable=AsyncMock),
             patch("demetra.watcher.build_sources", return_value=sources),
-            patch("demetra.watcher.asyncio.sleep", new_callable=AsyncMock, side_effect=StopIteration),
+            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=2)),
         ):
             with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
                 await main()
 
         failing.assert_awaited_once()
         healthy.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_source_does_not_hold_back_the_others(self):
+        """A poll waiting on a hung command must not delay another source."""
+        from demetra.watcher import main
+
+        released = asyncio.Event()
+        stalled = AsyncMock(side_effect=released.wait)
+        healthy = AsyncMock()
+        sources = [
+            DaemonSource(name="stalled", interval=10, poll=stalled),
+            DaemonSource(name="healthy", interval=10, poll=healthy),
+        ]
+
+        with (
+            patch("demetra.watcher.init_db", new_callable=AsyncMock),
+            patch("demetra.watcher.build_sources", return_value=sources),
+            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=2)),
+        ):
+            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
+                await main()
+
+        stalled.assert_awaited_once()
+        healthy.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_source_that_is_still_polling_is_not_started_again(self):
+        from demetra.watcher import main
+
+        released = asyncio.Event()
+        stalled = AsyncMock(side_effect=released.wait)
+        sources = [DaemonSource(name="stalled", interval=0, poll=stalled)]
+
+        with (
+            patch("demetra.watcher.init_db", new_callable=AsyncMock),
+            patch("demetra.watcher.build_sources", return_value=sources),
+            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=3)),
+        ):
+            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
+                await main()
+
+        stalled.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_each_source_keeps_its_own_interval(self):
@@ -89,17 +144,11 @@ class TestDaemonLoop:
             DaemonSource(name="every_tick", interval=0, poll=make_poll("every_tick")),
             DaemonSource(name="once", interval=10**9, poll=make_poll("once")),
         ]
-        ticks = {"count": 0}
-
-        def next_tick(_interval: float) -> None:
-            ticks["count"] += 1
-            if ticks["count"] > 4:
-                raise StopIteration
 
         with (
             patch("demetra.watcher.init_db", new_callable=AsyncMock),
             patch("demetra.watcher.build_sources", return_value=sources),
-            patch("demetra.watcher.asyncio.sleep", new_callable=AsyncMock, side_effect=next_tick),
+            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=4)),
         ):
             with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
                 await main()
@@ -108,15 +157,38 @@ class TestDaemonLoop:
         assert polls["once"] == 1
 
     @pytest.mark.asyncio
-    async def test_cancellation_propagates(self):
-        from demetra.watcher import main
+    async def test_a_cancelled_source_poll_propagates(self):
+        from demetra.watcher import run_source
 
         cancelled = AsyncMock(side_effect=asyncio.CancelledError)
-        sources = [DaemonSource(name="cancelled", interval=10, poll=cancelled)]
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_source(DaemonSource(name="cancelled", interval=10, poll=cancelled))
+
+    @pytest.mark.asyncio
+    async def test_cancellation_stops_the_in_flight_polls(self):
+        from demetra.watcher import main
+
+        started = asyncio.Event()
+        real_sleep = asyncio.sleep
+
+        async def hanging_poll() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        async def next_tick(_interval: float) -> None:
+            await real_sleep(0.01)
+
+        sources = [DaemonSource(name="hung", interval=10, poll=hanging_poll)]
 
         with (
             patch("demetra.watcher.init_db", new_callable=AsyncMock),
             patch("demetra.watcher.build_sources", return_value=sources),
+            patch("demetra.watcher.asyncio.sleep", side_effect=next_tick),
         ):
+            task = asyncio.create_task(main())
+            await asyncio.wait_for(started.wait(), timeout=5.0)
+            task.cancel()
+
             with pytest.raises(asyncio.CancelledError):
-                await main()
+                await task

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from demetra.library.exceptions import SettingsError
+from demetra.library.exceptions import SettingsError, StreamLineLimitError
 from demetra.services.runtime.utils import (
     env_get_bool,
     env_get_bool_from,
@@ -85,6 +85,29 @@ class TestUtilsService:
         await log_stream(_reader_with(b"one\ntwo\n"), logger_callable=received.append)
 
         assert [line.strip() for line in received] == ["one", "two"]
+
+    @pytest.mark.asyncio
+    async def test_live_stream_abandons_a_line_past_the_budget(self):
+        """A child that never emits a newline must not be buffered without bound."""
+        result = []
+
+        with pytest.raises(StreamLineLimitError):
+            await live_stream(_reader_with(b"x" * 2_000), result=result, line_limit=1_000)
+
+    @pytest.mark.asyncio
+    async def test_log_stream_abandons_a_line_past_the_budget(self):
+        received = []
+
+        with pytest.raises(StreamLineLimitError):
+            await log_stream(_reader_with(b"x" * 2_000), logger_callable=received.append, line_limit=1_000)
+
+    @pytest.mark.asyncio
+    async def test_the_budget_is_released_by_a_newline(self):
+        result = []
+
+        await live_stream(_reader_with(b"x" * 900 + b"\n" + b"x" * 900 + b"\n"), result=result, line_limit=1_000)
+
+        assert len(result) == 2
 
 
 class TestEnvHelpers:

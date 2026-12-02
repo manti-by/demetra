@@ -110,6 +110,8 @@ make docker-build && make docker-up  # build image + up with 4 workers (Makefile
 
 `make deploy-ui` ships frontend-only changes: it pulls, rebuilds the React bundle through the one-shot `react-build` service and reloads nginx, leaving the image, the migrations and the running containers untouched — a UI change goes live without restarting the API or interrupting the running workflows. It takes the same Redis deploy lock as `make deploy` (`demetra/deploy_lock.py`), so it cannot overlap the deploy daemon, which rebuilds the same bundle.
 
+Upgrading from a stack that still runs the retired `listener`/`deployer` daemons (pre-MNT-316) needs one manual `make deploy` on the host the first time this revision becomes live. The running `deployer` executes image-baked code whose `compose up` still names `listener`, so its automatic deploy of this revision fails before `deploy-worker` starts; the manual run removes the two retired containers (`make remove-legacy-daemons`), starts `deploy-worker` and rebuilds the image, after which the automatic path resumes. Both upgrade paths (`make deploy-steps`, `make docker-up`) remove the retired containers themselves, so no orphaned `deployer` keeps deploying behind a stopped `watcher`/`deploy-worker`.
+
 ## Language & Environment
 
 - Python >=3.14.10, <3.15.0 (see `pyproject.toml:6`; the Dockerfile builds on `python:3.14-slim`)

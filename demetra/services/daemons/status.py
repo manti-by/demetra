@@ -5,11 +5,7 @@ from collections.abc import Sequence
 
 from demetra.library.models import LinearTask
 from demetra.services.linear import get_issues_by_state
-from demetra.services.persistence.database import (
-    get_session_steps,
-    record_session_step,
-    update_session_step,
-)
+from demetra.services.persistence.database import get_session_steps, update_session_step_with_history
 
 
 logger = logging.getLogger(__name__)
@@ -22,10 +18,14 @@ MERGED_FROM_STEPS = frozenset({"wiki", "push", "completed"})
 async def get_done_issues() -> list[LinearTask]:
     """Fetch the Linear issues currently in the Done state.
 
+    Every page of the Done column is read: tickets accumulate there, so a
+    ticket that entered Done behind more than 100 newer closures would never be
+    reconciled by a first-page-only poll.
+
     Returns:
         list[LinearTask]: The Done issues that belong to a linked project.
     """
-    return await get_issues_by_state(state_name="done")
+    return await get_issues_by_state(state_name="done", paginate=True)
 
 
 def is_mergeable_step(step: str | None) -> bool:
@@ -53,7 +53,8 @@ async def mark_sessions_merged(tasks: Sequence[LinearTask]) -> None:
     session that completed its workflow moves to ``merged``. A task without a
     session, a session already at ``merged`` and a session left in a failure
     step are skipped, so the poll is idempotent and never rewrites a terminal
-    failure into a success.
+    failure into a success. The step and its history row are written together,
+    so the merge event cannot go missing for a session no later poll revisits.
 
     Args:
         tasks: The Done tasks to process.
@@ -63,8 +64,7 @@ async def mark_sessions_merged(tasks: Sequence[LinearTask]) -> None:
         step = steps.get(task.id)
         if not is_mergeable_step(step):
             continue
-        await update_session_step(task_id=task.id, step=MERGED_STEP)
-        await record_session_step(task_id=task.id, step=MERGED_STEP)
+        await update_session_step_with_history(task_id=task.id, step=MERGED_STEP)
         logger.info(f"Marked session {task.id} as merged from step {step}")
 
 

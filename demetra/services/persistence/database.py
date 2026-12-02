@@ -1665,6 +1665,44 @@ async def record_session_step(
     )
 
 
+async def update_session_step_with_history(*, task_id: str, step: str) -> None:
+    """Move a session to a step and record its history row in one transaction.
+
+    Used by the Linear status listener when a ticket reaches Done: that
+    transition is written once and a session already at ``merged`` is skipped
+    by every later poll, so a step that committed without its history row
+    would never be repaired and the session view would show no merge event.
+    Writing both in one transaction makes the pair all-or-nothing instead.
+
+    Args:
+        task_id: The Linear task identifier.
+        step: The new step value.
+    """
+    now = datetime.now(UTC)
+    async with get_connection() as connection:
+        await connection.execute(
+            sessions.update().where(sessions.c.task_id == task_id).values(step=step, updated_at=now)
+        )
+        existing = await connection.execute(
+            select(session_history.c.id).where(
+                (session_history.c.task_id == task_id)
+                & (session_history.c.step == step)
+                & (session_history.c.kind == "step")
+            )
+        )
+        if existing.fetchone() is None:
+            await connection.execute(
+                insert(session_history).values(
+                    id=str(uuid4()),
+                    task_id=task_id,
+                    kind="step",
+                    step=step,
+                    created_at=now,
+                )
+            )
+        await connection.commit()
+
+
 async def record_llm_call(
     *,
     task_id: str,

@@ -10,7 +10,13 @@ from demetra.services.daemons.status import (
     poll_done_issues,
 )
 from demetra.services.linear.graphql import get_query
-from demetra.services.persistence.database import get_session, update_session_step, upsert_pending_session
+from demetra.services.persistence.database import (
+    get_session,
+    get_session_history,
+    update_session_step,
+    update_session_step_with_history,
+    upsert_pending_session,
+)
 
 
 def _done_task(task_id: str) -> LinearTask:
@@ -56,7 +62,7 @@ class TestGetDoneIssues:
 
             tasks = await get_done_issues()
 
-        mock_get.assert_awaited_once_with(state_name="done")
+        mock_get.assert_awaited_once_with(state_name="done", paginate=True)
         assert [task.id for task in tasks] == ["task-1"]
 
     @pytest.mark.asyncio
@@ -65,6 +71,16 @@ class TestGetDoneIssues:
         query = await get_query(name="get_all_issues")
 
         assert "orderBy: updatedAt" in query
+
+    @pytest.mark.asyncio
+    async def test_the_state_query_carries_a_cursor_for_the_next_page(self):
+        """A closure beyond the first page is only reachable through pageInfo."""
+        query = await get_query(name="get_all_issues")
+
+        assert "$after: String" in query
+        assert "pageInfo" in query
+        assert "hasNextPage" in query
+        assert "endCursor" in query
 
 
 class TestMarkSessionsMerged:
@@ -115,8 +131,8 @@ class TestMarkSessionsMerged:
         await _session_at("task-idempotent", "completed")
 
         with patch(
-            "demetra.services.daemons.status.update_session_step",
-            side_effect=update_session_step,
+            "demetra.services.daemons.status.update_session_step_with_history",
+            side_effect=update_session_step_with_history,
         ) as mock_update:
             await mark_sessions_merged(tasks=[_done_task("task-idempotent")])
             await mark_sessions_merged(tasks=[_done_task("task-idempotent")])
@@ -125,7 +141,9 @@ class TestMarkSessionsMerged:
 
     @pytest.mark.asyncio
     async def test_skips_a_task_without_a_session(self, setup_test_db):
-        with patch("demetra.services.daemons.status.update_session_step", new_callable=AsyncMock) as mock_update:
+        with patch(
+            "demetra.services.daemons.status.update_session_step_with_history", new_callable=AsyncMock
+        ) as mock_update:
             await mark_sessions_merged(tasks=[_done_task("task-without-session")])
 
         mock_update.assert_not_awaited()
@@ -134,10 +152,27 @@ class TestMarkSessionsMerged:
     async def test_records_the_merged_step_in_the_timeline(self, setup_test_db):
         await _session_at("task-timeline", "push")
 
-        with patch("demetra.services.daemons.status.record_session_step", new_callable=AsyncMock) as mock_record:
-            await mark_sessions_merged(tasks=[_done_task("task-timeline")])
+        await mark_sessions_merged(tasks=[_done_task("task-timeline")])
 
-        mock_record.assert_awaited_once_with(task_id="task-timeline", step="merged")
+        steps = [row.step for row in await get_session_history(task_id="task-timeline")]
+        assert steps.count("merged") == 1
+
+    @pytest.mark.asyncio
+    async def test_writes_the_step_and_its_history_row_together(self, setup_test_db):
+        """A failed transition must not leave the step at merged without its row."""
+        await _session_at("task-atomic", "completed")
+
+        with patch(
+            "demetra.services.daemons.status.update_session_step_with_history",
+            side_effect=RuntimeError("database is down"),
+        ):
+            with pytest.raises(RuntimeError):
+                await mark_sessions_merged(tasks=[_done_task("task-atomic")])
+
+        session = await get_session(task_id="task-atomic")
+        assert session is not None
+        assert session.step == "completed"
+        assert "merged" not in [row.step for row in await get_session_history(task_id="task-atomic")]
 
 
 class TestPollDoneIssues:

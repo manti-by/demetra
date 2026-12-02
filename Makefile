@@ -1,5 +1,13 @@
 SHELL := /bin/bash
-.PHONY: deploy deploy-steps deploy-ui deploy-ui-steps worker-swap worker-swap-steps worker-bootstrap worker-bootstrap-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-deploy docker-build docs check check-compose check-migrations
+.PHONY: deploy deploy-steps deploy-ui deploy-ui-steps worker-swap worker-swap-steps worker-bootstrap worker-bootstrap-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-deploy docker-build docs check check-compose check-migrations remove-legacy-daemons
+
+# Daemon containers retired by MNT-316: the Linear, GitHub notification and
+# deploy polls now run in the single `watcher` service and the deploy cycle in
+# `deploy-worker`. Compose leaves the containers of a service it no longer
+# knows about running, so an upgrade removes exactly these two; workers that
+# are still draining are deliberately not touched.
+LEGACY_DAEMON_CONTAINERS := demetra-listener-1 demetra-deployer-1
+
 
 run-demetra:
 	uv run main.py --project-name demetra --no-auto
@@ -31,9 +39,17 @@ deploy-steps:
 	docker build --platform linux/amd64 --tag mantiby/demetra:latest .
 	docker compose --env-file .env.docker pull postgres redis react-build || true
 	docker compose --env-file .env.docker up --abort-on-container-failure migrate react-build
+	$(MAKE) remove-legacy-daemons
 	docker compose --env-file .env.docker up --detach --force-recreate --no-deps api watcher rq-dashboard deploy-worker
 	$(MAKE) worker-swap-steps
 	sudo service nginx reload
+
+
+# Remove the daemon containers the compose file no longer defines. Compose does
+# not stop an obsolete service, and the retired deployer would keep deploying
+# with its stale service list. A missing container is not an error.
+remove-legacy-daemons:
+	-docker rm --force $(LEGACY_DAEMON_CONTAINERS)
 
 
 # Start the staging generation on the image just built and signal the live one
@@ -144,6 +160,7 @@ docker-test:
 	exit $$status
 
 docker-up:
+	$(MAKE) remove-legacy-daemons
 	docker compose --env-file .env.docker up -d api watcher rq-dashboard deploy-worker
 	$(MAKE) worker-bootstrap
 

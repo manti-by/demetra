@@ -68,6 +68,10 @@ DEPLOY_LOCK_NAME = "demetra:deployer"
 
 LOG_TAIL_CHARS = 2000
 
+PRE_LOCK_REMOTE_READS = 4
+
+PRE_LOCK_STEP_BUDGET = SWAP_STEP_BUDGET + PRE_LOCK_REMOTE_READS
+
 
 def parse_remote_sha(stdout: str) -> str | None:
     """Parse the commit sha out of a ``git ls-remote`` line.
@@ -258,6 +262,28 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
     """
     steps = len(build_deploy_steps(checkout_path=checkout_path))
     return (steps + 1 + SWAP_STEP_BUDGET) * DEPLOY["step_timeout"]
+
+
+def deploy_job_timeout(checkout_path: Path) -> int:
+    """Return an RQ job timeout that covers the whole deploy cycle.
+
+    RQ starts its timer when the job starts, while the deploy lock — and with
+    it the lock budget — only starts once the cycle acquires it. The cycle
+    first runs worker maintenance and the remote reads that gate the deploy,
+    so the job timeout must cover that pre-lock work on top of the lock budget;
+    the lock budget alone could let RQ kill the job while a deploy step is
+    still running inside its own timeout, leaving the lock held until it
+    expires. The pre-lock command count is bounded by ``SWAP_STEP_BUDGET`` for
+    the maintenance pass plus the origin/master, running-revision, CI and
+    origin-repository reads, each bounded by ``step_timeout`` too.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+
+    Returns:
+        int: The job timeout in seconds.
+    """
+    return deploy_lock_timeout(checkout_path=checkout_path) + PRE_LOCK_STEP_BUDGET * DEPLOY["step_timeout"]
 
 
 def acquire_deploy_lock(*, checkout_path: Path, blocking: bool) -> Lock | None:
@@ -934,11 +960,12 @@ async def enqueue_deploy_cycle() -> None:
     daemon's poll loop. Checking before enqueueing keeps the queue from
     stacking cycles, so each poll hands over at most one.
 
-    The job timeout is the deploy-lock budget, not the shared
-    ``SUBPROCESS_TIMEOUT``: the lock stays held for the whole cycle, so a job
-    killed earlier would abandon it until its TTL lapsed. Sizing both from
-    ``deploy_lock_timeout`` means the job can neither outlive its lock nor be
-    killed while a step is still legitimately running.
+    The job timeout is the deploy-lock budget plus the pre-lock work, not the
+    shared ``SUBPROCESS_TIMEOUT``: the lock stays held for the whole cycle, so
+    a job killed earlier would abandon it until its TTL lapsed, while RQ starts
+    its timer before the cycle acquires the lock. Sizing the job from
+    ``deploy_job_timeout`` means it can neither outlive its lock nor be killed
+    while a step is still legitimately running.
     """
     if is_deploy_cycle_pending():
         logger.debug("A deploy cycle is already queued or running")
@@ -946,7 +973,7 @@ async def enqueue_deploy_cycle() -> None:
 
     checkout_path = DEPLOY["host_checkout"]
     try:
-        job_timeout = deploy_lock_timeout(checkout_path=checkout_path)
+        job_timeout = deploy_job_timeout(checkout_path=checkout_path)
         deploy_queue.enqueue(run_deploy_cycle, job_timeout=job_timeout)
     except (RedisError, OSError) as e:
         logger.warning(f"Failed to enqueue the deploy cycle: {e}")

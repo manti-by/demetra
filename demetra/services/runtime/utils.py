@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, overload
 from urllib.parse import urlsplit
 
-from demetra.library.exceptions import SettingsError
+from demetra.library.exceptions import SettingsError, StreamLineLimitError
 from demetra.library.types import CockieSamesite
 
 
@@ -82,41 +82,66 @@ NO_ISSUE_TOKENS = {
 NO_ISSUE_TOKENS_CASE = {t.casefold() for t in NO_ISSUE_TOKENS}
 
 
-async def iter_stream_lines(stream: asyncio.StreamReader, chunk_size: int = STREAM_READ_CHUNK) -> AsyncIterator[bytes]:
-    """Yield the newline-terminated lines of a stream without a per-line limit.
+async def iter_stream_lines(
+    stream: asyncio.StreamReader, chunk_size: int = STREAM_READ_CHUNK, line_limit: int | None = None
+) -> AsyncIterator[bytes]:
+    """Yield the newline-terminated lines of a stream within a pending-line budget.
 
     ``StreamReader.readline()`` raises ``ValueError`` once a single line grows
     past the reader's buffer limit, which drops the whole payload of a caller
     that reads one oversized line (e.g. a large GitHub notifications array
     emitted as one compact JSON line). Reading fixed-size chunks and splitting
     on newlines removes that ceiling: a line of any length is buffered and
-    yielded whole. Each yielded line keeps its trailing newline, and a final
-    line without one is still yielded, matching ``readline``'s behaviour.
+    yielded whole, as long as it stays within ``line_limit``. Each yielded line
+    keeps its trailing newline, and a final line without one is still yielded,
+    matching ``readline``'s behaviour.
+
+    The budget is separate from ``chunk_size`` on purpose: the chunk size only
+    bounds each read, while the budget bounds the bytes buffered between two
+    newlines. A child that writes without ever emitting a newline is stopped by
+    the budget instead of growing the supervising process's memory until its
+    timeout.
 
     Args:
         stream: The stream reader to consume.
-        chunk_size: The number of bytes requested per read; bounds memory, not
-            the length of a line.
+        chunk_size: The number of bytes requested per read; bounds each read,
+            not the length of a line.
+        line_limit: The most bytes a single line may buffer before the stream
+            is abandoned; defaults to ``SUBPROCESS_LINE_LIMIT``.
 
     Yields:
         bytes: The next line, including its trailing newline when present.
+
+    Raises:
+        StreamLineLimitError: When one line buffers past ``line_limit``.
     """
+    from demetra.settings import SUBPROCESS_LINE_LIMIT
+
+    limit = SUBPROCESS_LINE_LIMIT if line_limit is None else line_limit
     fragments: list[bytes] = []
+    buffered = 0
     while chunk := await stream.read(chunk_size):
         start = 0
         while (index := chunk.find(b"\n", start)) != -1:
             fragments.append(chunk[start : index + 1])
             yield b"".join(fragments)
             fragments.clear()
+            buffered = 0
             start = index + 1
         if start < len(chunk):
+            buffered += len(chunk) - start
+            if buffered > limit:
+                raise StreamLineLimitError(f"Stream line exceeded the {limit} byte budget")
             fragments.append(chunk[start:])
     if fragments:
         yield b"".join(fragments)
 
 
 async def live_stream(
-    stream: asyncio.StreamReader, result: list[str] | None = None, disable_stdio: bool = False
+    stream: asyncio.StreamReader,
+    result: list[str] | None = None,
+    disable_stdio: bool = False,
+    line_limit: int | None = None,
 ) -> None:
     """Stream lines from a subprocess stream until EOF.
 
@@ -127,8 +152,10 @@ async def live_stream(
         stream: The stream reader to consume.
         result: Optional list to append decoded lines to.
         disable_stdio: Whether to suppress live output to stdout.
+        line_limit: The most bytes a single line may buffer before the stream
+            is abandoned; defaults to ``SUBPROCESS_LINE_LIMIT``.
     """
-    async for line in iter_stream_lines(stream):
+    async for line in iter_stream_lines(stream, line_limit=line_limit):
         decoded = ansi_strip(line.decode())
         if result is not None:
             result.append(decoded)
@@ -139,14 +166,16 @@ async def live_stream(
             stream_logger.info(decoded.rstrip())
 
 
-async def log_stream(stream: asyncio.StreamReader, logger_callable: Callable) -> None:
+async def log_stream(stream: asyncio.StreamReader, logger_callable: Callable, line_limit: int | None = None) -> None:
     """Forward lines from a subprocess stream to a logging callable.
 
     Args:
         stream: The stream reader to consume.
         logger_callable: The callable invoked with each decoded line.
+        line_limit: The most bytes a single line may buffer before the stream
+            is abandoned; defaults to ``SUBPROCESS_LINE_LIMIT``.
     """
-    async for line in iter_stream_lines(stream):
+    async for line in iter_stream_lines(stream, line_limit=line_limit):
         logger_callable(line.decode())
 
 

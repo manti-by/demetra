@@ -148,20 +148,23 @@ def _build_linear_task(issue: dict, *, project_id: str | None, user_id: str | No
 
 
 async def get_issues_by_state(
-    state_name: str, project_name: str | None = None, *, user_id: str | None = None
+    state_name: str, project_name: str | None = None, *, user_id: str | None = None, paginate: bool = False
 ) -> list[LinearTask]:
     """Fetch the issues of one Linear workflow state, filtered by project and labels.
 
     Only issues belonging to a project are considered; an optional project
     name narrows the results, and configured filter labels are applied. The
-    query returns the 100 most recently updated issues of the state, so a
-    terminal column that accumulates tickets (Done) always surfaces the one
-    that just moved there instead of an arbitrary older page.
+    query orders the state by update time, and ``paginate`` walks every page
+    with a cursor. A terminal column that accumulates tickets (Done) must be
+    paginated: a single page of the 100 most recently updated issues would
+    leave an older closure unreconciled forever, because repeating the same
+    first page never surfaces it.
 
     Args:
         state_name: The workflow state name, e.g. ``"todo"`` or ``"done"``.
         project_name: Optional Linear project name to filter on.
         user_id: Optional user id whose shared env overrides the state id.
+        paginate: Whether to read every page instead of only the first.
 
     Returns:
         list[LinearTask]: The matching issues as tasks.
@@ -170,8 +173,20 @@ async def get_issues_by_state(
     environment = SessionEnvironment(project_environment={}, user_environment=user_environment)
     state_id = environment.linear_state(state_name)
     query = await service.get_query(name="get_all_issues")
-    result = await service.graphql_request(query=query, variables={"state_id": state_id})
-    issues = result.get("data", {}).get("issues", {}).get("nodes", [])
+
+    issues: list[dict] = []
+    after: str | None = None
+    while True:
+        variables = {"state_id": state_id}
+        if after is not None:
+            variables["after"] = after
+        result = await service.graphql_request(query=query, variables=variables)
+        page = result.get("data", {}).get("issues", {})
+        issues.extend(page.get("nodes", []))
+        page_info = page.get("pageInfo") or {}
+        after = page_info.get("endCursor")
+        if not paginate or not page_info.get("hasNextPage") or not after:
+            break
 
     linked_projects = await service.get_linked_projects()
     filter_labels = {label.lower() for label in service.LINEAR.get("filter_labels", [])}

@@ -32,6 +32,7 @@ from demetra.services.persistence.database import (
     save_session,
     update_session_is_research,
     update_session_step,
+    update_session_step_with_history,
     upsert_pending_session,
 )
 
@@ -89,6 +90,31 @@ class TestUpdateSessionStep:
         assert state is not None
         assert state.step == "build"
         assert await get_session_history(task_id=task_id) == []
+
+
+class TestUpdateSessionStepWithHistory:
+    @pytest.mark.asyncio
+    async def test_moves_the_step_and_records_its_row(self):
+        task_id = _unique_task_id()
+        await upsert_pending_session(task_id=task_id, session_id=_unique_session_id())
+
+        await update_session_step_with_history(task_id=task_id, step="merged")
+
+        state = await get_session_state(task_id)
+        assert state is not None
+        assert state.step == "merged"
+        assert [row.step for row in await get_session_history(task_id=task_id)] == ["merged"]
+
+    @pytest.mark.asyncio
+    async def test_keeps_one_row_per_step(self):
+        task_id = _unique_task_id()
+        await upsert_pending_session(task_id=task_id, session_id=_unique_session_id())
+
+        await update_session_step_with_history(task_id=task_id, step="merged")
+        await update_session_step_with_history(task_id=task_id, step="merged")
+
+        history = await get_session_history(task_id=task_id)
+        assert [row.step for row in history] == ["merged"]
 
 
 class TestAttemptsExhaustedMarker:

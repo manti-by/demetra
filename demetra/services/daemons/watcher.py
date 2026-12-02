@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from rq.job import Job
 
-from demetra.library.exceptions import EnvironmentConfigError
+from demetra.library.exceptions import EnvironmentConfigError, StreamLineLimitError
 from demetra.library.models import SessionEnvironment, Task
 from demetra.services.chat import is_chat_task, record_chat_message, record_chat_status
 from demetra.services.linear import (
@@ -208,6 +208,12 @@ async def run_workflow(project_name: str, task_id: str) -> bool:
 
     except TimeoutError:
         logger.error(f"Workflow timed out for task {task_id} after {TIMEOUT}s")
+        if process:
+            process.kill()
+            await process.wait()
+
+    except StreamLineLimitError as e:
+        logger.error(f"Workflow for task {task_id} was stopped: {e}")
         if process:
             process.kill()
             await process.wait()

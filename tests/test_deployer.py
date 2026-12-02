@@ -18,6 +18,7 @@ from demetra.services.daemons.deployer import (
     DOCKER_SOCKET,
     IMAGE_REVISION_LABEL,
     NO_LABEL_VALUE,
+    PRE_LOCK_STEP_BUDGET,
     acquire_deploy_lock,
     build_deploy_steps,
     checkout_has_no_local_changes,
@@ -26,6 +27,7 @@ from demetra.services.daemons.deployer import (
     clear_ci_failure,
     combine_check_run_pages,
     default_state_path,
+    deploy_job_timeout,
     deploy_lock_timeout,
     enqueue_deploy_cycle,
     get_checkout_head_sha,
@@ -612,6 +614,19 @@ class TestDeployLockTimeout:
         steps = build_deploy_steps(checkout_path=Path("/srv/checkout"))
 
         assert deploy_lock_timeout(checkout_path=Path("/srv/checkout")) > len(steps) * DEPLOY["step_timeout"]
+
+
+class TestDeployJobTimeout:
+    def test_covers_the_lock_budget_and_the_pre_lock_work(self):
+        checkout_path = Path("/srv/checkout")
+
+        expected = deploy_lock_timeout(checkout_path=checkout_path) + PRE_LOCK_STEP_BUDGET * DEPLOY["step_timeout"]
+        assert deploy_job_timeout(checkout_path=checkout_path) == expected
+
+    def test_exceeds_the_lock_budget(self):
+        checkout_path = Path("/srv/checkout")
+
+        assert deploy_job_timeout(checkout_path=checkout_path) > deploy_lock_timeout(checkout_path=checkout_path)
 
 
 class TestAcquireDeployLock:
@@ -1325,7 +1340,7 @@ class TestEnqueueDeployCycle:
     async def test_enqueues_a_cycle_when_none_is_pending(self):
         with (
             patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
-            patch("demetra.services.daemons.deployer.deploy_lock_timeout", return_value=540_000),
+            patch("demetra.services.daemons.deployer.deploy_job_timeout", return_value=540_000),
             patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
         ):
             await enqueue_deploy_cycle()
@@ -1333,15 +1348,16 @@ class TestEnqueueDeployCycle:
         mock_queue.enqueue.assert_called_once_with(run_deploy_cycle, job_timeout=540_000)
 
     @pytest.mark.asyncio
-    async def test_the_job_timeout_covers_the_whole_deploy_lock_budget(self):
+    async def test_the_job_timeout_covers_the_lock_budget_and_the_pre_lock_work(self):
         with (
             patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
             patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
         ):
             await enqueue_deploy_cycle()
 
-        expected = deploy_lock_timeout(checkout_path=DEPLOY["host_checkout"])
+        expected = deploy_job_timeout(checkout_path=DEPLOY["host_checkout"])
         assert mock_queue.enqueue.call_args.kwargs["job_timeout"] == expected
+        assert expected > deploy_lock_timeout(checkout_path=DEPLOY["host_checkout"])
 
     @pytest.mark.asyncio
     async def test_does_not_stack_a_second_cycle(self):
@@ -1368,7 +1384,7 @@ class TestEnqueueDeployCycle:
         with (
             patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
             patch(
-                "demetra.services.daemons.deployer.deploy_lock_timeout",
+                "demetra.services.daemons.deployer.deploy_job_timeout",
                 side_effect=FileNotFoundError("missing checkout"),
             ),
             patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,

@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -15,6 +16,7 @@ from demetra.services.linear import (
     create_research_ticket,
     extract_comments,
     extract_labels,
+    get_issues_by_state,
     get_linear_task,
     get_linear_task_by_id,
     get_linked_projects,
@@ -89,6 +91,45 @@ class TestLinearService:
             issues = await get_todo_issues("demetra")
 
         assert len(issues) == 2
+
+    @pytest.mark.asyncio
+    async def test_get_issues_by_state_walks_every_page_when_paginated(
+        self,
+        graphql_todo_issues_multiple_response_demetra: dict,
+        mock_linked: AsyncMock,
+        mock_linear_settings: dict,
+    ):
+        first = copy.deepcopy(graphql_todo_issues_multiple_response_demetra)
+        first["data"]["issues"]["pageInfo"] = {"hasNextPage": True, "endCursor": "cursor-1"}
+        second = copy.deepcopy(graphql_todo_issues_multiple_response_demetra)
+        second["data"]["issues"]["pageInfo"] = {"hasNextPage": False, "endCursor": "cursor-2"}
+
+        with patch("demetra.services.linear.graphql_request", new_callable=AsyncMock) as mock_request:
+            mock_request.side_effect = [first, second]
+
+            issues = await get_issues_by_state(state_name="todo", paginate=True)
+
+        assert len(issues) == 4
+        assert "after" not in mock_request.await_args_list[0].kwargs["variables"]
+        assert mock_request.await_args_list[1].kwargs["variables"]["after"] == "cursor-1"
+
+    @pytest.mark.asyncio
+    async def test_get_issues_by_state_stops_after_the_first_page_without_pagination(
+        self,
+        graphql_todo_issues_multiple_response_demetra: dict,
+        mock_linked: AsyncMock,
+        mock_linear_settings: dict,
+    ):
+        page = copy.deepcopy(graphql_todo_issues_multiple_response_demetra)
+        page["data"]["issues"]["pageInfo"] = {"hasNextPage": True, "endCursor": "cursor-1"}
+
+        with patch("demetra.services.linear.graphql_request", new_callable=AsyncMock) as mock_request:
+            mock_request.return_value = page
+
+            issues = await get_issues_by_state(state_name="todo")
+
+        assert len(issues) == 2
+        mock_request.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_get_linear_task_returns_first_by_priority(

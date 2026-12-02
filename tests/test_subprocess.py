@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
     build_subprocess_env,
@@ -238,6 +239,22 @@ class TestSubprocessService:
         assert exit_code == -1
         assert "timed out" in stderr.lower()
         mock_process.kill.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_run_command_reaps_the_process_when_a_line_exceeds_the_budget(self, mock_subprocess_exec):
+        async def oversized_stream(*args, **kwargs):
+            raise StreamLineLimitError("Stream line exceeded the 1000 byte budget")
+
+        mock_process = _make_mock_process()
+        mock_subprocess_exec.return_value = mock_process
+
+        with patch("demetra.services.runtime.subprocess.live_stream", side_effect=oversized_stream):
+            exit_code, _stdout, stderr = await run_command(["cmd"], Path("/test"))
+
+        assert exit_code == -1
+        assert "budget" in stderr
+        mock_process.kill.assert_called_once()
+        mock_process.wait.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_run_command_raises_on_missing_stdout(self, mock_subprocess_exec):
