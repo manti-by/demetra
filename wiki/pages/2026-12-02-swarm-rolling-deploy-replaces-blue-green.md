@@ -34,17 +34,17 @@ The research that preceded MNT-323 had already compared that hand-rolled swap ag
 
 **File:** `docker-stack.yaml`
 
-One production stack on a single-node swarm: `postgres`, `redis`, `api`, `worker` ×4, `watcher`, `listener`, `rq-dashboard`. It keeps the Compose anchors (`x-demetra-base`, `x-demetra-app`, `x-demetra-restart`, `x-demetra-rolling`) but drops the Compose-only lifecycle keys — no `container_name`, no `restart`, no `depends_on`, no one-shot services. PostgreSQL, Redis and the dashboard publish their ports at service level; Swarm ingress makes `start-first` safe on those single-replica services.
+One production stack on a single-node swarm: `postgres`, `redis`, `api`, `worker` ×4, `watcher`, `listener`, `rq-dashboard`. It keeps the Compose anchors (`x-demetra-base`, `x-demetra-app`, `x-demetra-restart`, `x-demetra-rolling`) but drops the Compose-only lifecycle keys — no `container_name`, no `restart`, no `depends_on`, no one-shot services. Only the api (`8001`) and the dashboard (`9181`) publish ports; Postgres and Redis stay internal so the ingress mesh cannot expose them on every host interface. The migration one-shot and the deployer reach Postgres over `demetra_default`, and manual access goes through `docker exec`.
 
 Key differences from the Compose file:
 
 - `restart_policy` replaces `restart` (`condition: any`, `max_attempts: 0`).
 - `update_config` carries the rolling behaviour: `parallelism: ${DEPLOY_UPDATE_PARALLELISM:-1}`, `order: ${DEPLOY_UPDATE_ORDER:-start-first}`, `failure_action: rollback`, `monitor: 30s`. `make deploy-major` renders the same file with `parallelism: 0` and `stop-first`, which replaces every task at once.
-- The worker keeps `stop_grace_period: 14460s` (the queue's four-hour job timeout plus a minute) so RQ can finish the job it holds.
+- The worker keeps `stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}`. The deploy derives the value from `SUBPROCESS_TIMEOUT` plus a minute (the daemon in `render_environment`, the Makefile by reading the numeric timeout from `.env.docker`), so raising the job timeout also raises the grace instead of letting Swarm force-kill a workflow RQ is draining.
 - The worker update uses a longer `delay: 15s` than the other services.
 - `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` moved into `.env.docker` next to `DB_*`, because `docker stack deploy` cannot interpolate secrets the way Compose can. The transition is part of the manual major migration.
 
-**Network and volume names.** Swarm prefixes network and volume *keys* with the stack name. The app stack therefore keys its network `default` with an explicit `name: demetra_default` (which is also what Compose derives from `<project>_default`), and keys its volumes `postgres_data` / `redis_data` / `app_data` with explicit `name: demetra_*`, so the existing `demetra_postgres_data`, `demetra_redis_data` and `demetra_app_data` volumes are reused instead of recreated under a double prefix.
+**Network and volume names.** Swarm prefixes network and volume *keys* with the stack name. The app stack therefore keys its network `default` with an explicit `name: demetra_default` (which is also what Compose derives from `<project>_default`), and keys its volumes `postgres_data` / `redis_data` / `app_data` with explicit `name: demetra_*`, so the existing `demetra_postgres_data`, `demetra_redis_data` and `demetra_app_data` volumes are reused instead of recreated under a double prefix. The network is `attachable: true`, because the migration one-shot and the manual deploy lock join it with a standalone `docker run`; Swarm rejects that attachment on a stack network without the flag, which would fail every automated deploy at the `migrate` step and every manual deploy at the lock.
 
 **File:** `docker-stack-deployer.yaml`
 
@@ -59,7 +59,7 @@ DEMETRA_IMAGE=mantiby/demetra:$(git rev-parse HEAD) docker stack config -c docke
   | docker stack deploy -c - --resolve-image never --prune demetra
 ```
 
-`docker stack config` expands `env_file: .env.docker` into plain `environment` entries and interpolates `${}` from its own environment. The deployer passes the two values the file cannot hard-code through a `SessionEnvironment` (`DEMETRA_IMAGE`, `DEPLOY_HOST_CHECKOUT`) instead of shelling out to `env`, which also keeps secrets out of argv and logs. `docker compose config` output is *not* usable as input: the stack parser rejects Compose's top-level `name` key.
+`docker stack config` expands `env_file: .env.docker` into plain `environment` entries and interpolates `${}` from its own environment. The deployer passes the values the file cannot hard-code through a `SessionEnvironment` (`DEMETRA_IMAGE`, `DEPLOY_HOST_CHECKOUT`, `WORKER_STOP_GRACE_PERIOD`) instead of shelling out to `env`, which also keeps secrets out of argv and logs. `docker compose config` output is *not* usable as input: the stack parser rejects Compose's top-level `name` key.
 
 The per-commit tag is load-bearing: Swarm compares service specs, not image contents, so re-deploying a static `:latest` would leave every task untouched. `--prune` retires services dropped from the file.
 
@@ -80,8 +80,10 @@ The manual lock runs `redis-cli` in a throwaway container on `demetra_default` a
 **File:** `Makefile`
 
 - `deploy` / `deploy-steps`: pull, build, wait for postgres, migration one-shot, stack roll, React build, deployer stack, nginx reload.
-- `deploy-major` / `deploy-major-steps`: build, apply the stack with `UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first`, then wait, one-shots, React build, deployer stack, nginx reload.
+- `deploy-major` / `deploy-major-steps`: check that the old Compose project is down, build, apply the stack with `UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first`, then wait, one-shots, React build, deployer stack, nginx reload.
 - `deploy-ui`: pull, React build, nginx reload only.
+- `wait-for-postgres`: polls `docker ps --filter health=healthy` on the `postgres` service, so the migration cannot race a database that is up but not yet accepting connections.
+- `check-no-compose-project`: fails early when containers labelled `com.docker.compose.project=demetra` still run, before `deploy-major` replaces their ports.
 - `check-stack`: render-validates both stack files.
 - `force-recreate-steps`, `worker-swap*`, `worker-bootstrap*` and `docker-deploy` are removed.
 
@@ -90,7 +92,7 @@ The manual lock runs `redis-cli` in a throwaway container on `demetra_default` a
 ## Known risks
 
 - A worker rolling update can stay in progress for hours while RQ drains. A later `docker stack deploy` may hit an in-flight or out-of-sequence update; the daemon retries on its next cycle.
-- The first Swarm deploy on a host that still runs the old Compose project needs `make docker-down` first, because the Compose containers hold 8001/9181/54321.
+- The first Swarm deploy on a host that still runs the old Compose project needs `make docker-down` first, because the Compose containers hold 8001 and 9181; `make deploy-major` now checks the `com.docker.compose.project=demetra` label and fails with that instruction.
 - `.env.docker` must keep `POSTGRES_*` equal to their `DB_*` counterparts; there is no interpolation to derive them.
 
 ## Test Results
@@ -111,9 +113,21 @@ Final pass after the first draft, all included in the same uncommitted change se
 - Postgres credentials, the `default` network key and the neutral volume keys were validated with `make check-stack`; `make check-compose` also passes.
 - `wiki/INDEX.md`, the MNT-323 page and the MNT-315 consistency note point at this page; `tests/` reports 1886 passed, with `ruff`, `ty` and `bandit` clean.
 
+## Update — 2026-12-02 11:15
+
+CodeRabbit review pass on PR #180, applied before resolving the threads:
+
+- `docker-stack.yaml` marks `demetra_default` `attachable: true`. The migration one-shot and the manual deploy lock join the overlay with a standalone `docker run`, which Swarm rejects on a stack network otherwise, so every automated deploy would have failed at `migrate` and every manual deploy at the lock.
+- Postgres no longer publishes `54321`. Swarm would expose it through the ingress mesh on every host interface; the stack reaches it over `demetra_default` and manual access uses `docker exec`.
+- The worker grace is interpolated (`${WORKER_STOP_GRACE_PERIOD:-14460s}`) and derived from `SUBPROCESS_TIMEOUT` plus a minute: the daemon in `render_environment`, the Makefile by reading only the numeric timeout from `.env.docker` (it cannot source the file safely). Raising the job timeout now raises the grace too.
+- `make deploy-major` runs `check-no-compose-project` first and fails with a `make docker-down` instruction while containers labelled `com.docker.compose.project=demetra` still hold the ports.
+- `wait-for-postgres` and the daemon's `wait_for_service` now filter `health=healthy`, so the migration does not race a postgres that is running but not yet accepting connections.
+- Both stack files require `DEPLOY_HOST_CHECKOUT` (`${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}`) instead of defaulting to a personal host path.
+- `tests/` reports 1895 passed; `ruff`, `ty` and `bandit` are clean, and both `make check-stack` and `make check-compose` pass.
+
 ## Follow-ups
 
-- Run the first `make deploy-major` on the production host and confirm the stack publishes 8001/9181/54321.
+- Run the first `make deploy-major` on the production host and confirm the stack publishes 8001 and 9181.
 - Watch for a deploy that overlaps a long worker drain and confirm the next cycle retries cleanly.
 - `compose_services` is gone from settings and types; drop any remaining external reference to it.
 

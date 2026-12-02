@@ -28,18 +28,18 @@ services:
     environment:
       HOME: /home/demetra
       LOG_PATH: /var/log/demetra/deployer.log
-      DEPLOY_HOST_CHECKOUT: ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}
+      DEPLOY_HOST_CHECKOUT: ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}
       DOCKER_PATH: /usr/local/bin/docker
     volumes:
       - deployer_data:/var/lib/demetra/
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.ssh:/home/demetra/.ssh
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.gnupg:/home/demetra/.gnupg
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.gitconfig:/home/demetra/.gitconfig
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.git-credentials:/home/demetra/.git-credentials
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.ssh:/home/demetra/.ssh
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gnupg:/home/demetra/.gnupg
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gitconfig:/home/demetra/.gitconfig
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.git-credentials:/home/demetra/.git-credentials
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
       - /var/log/demetra/:/var/log/demetra/
-      - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}:${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}:${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}
     deploy:
       replicas: 1
       restart_policy:

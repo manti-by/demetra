@@ -34,7 +34,7 @@ from demetra.services.daemons.swarm import (
     wait_for_revision,
     wait_for_service,
 )
-from demetra.settings import DEPLOY
+from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT
 
 
 CHECKOUT = Path("/srv/checkout")
@@ -84,6 +84,21 @@ class TestStackCommands:
 
     def test_names_the_swarm_network_after_the_stack(self):
         assert stack_network() == "demetra_default"
+
+
+class TestRenderEnvironment:
+    def test_exports_the_commit_image_and_host_checkout(self):
+        environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
+
+        assert environment.user_environment["DEMETRA_IMAGE"] == "mantiby/demetra:abc"
+        assert environment.user_environment["DEPLOY_HOST_CHECKOUT"] == str(CHECKOUT)
+
+    def test_keeps_the_worker_grace_above_the_queue_job_timeout(self):
+        environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
+
+        grace = environment.user_environment["WORKER_STOP_GRACE_PERIOD"]
+
+        assert grace == f"{SUBPROCESS_TIMEOUT + 60}s"
 
 
 class TestOneShotCommands:
@@ -154,6 +169,12 @@ class TestServiceCommands:
         assert command[1] == "ps"
         assert "--quiet" in command
         assert "label=com.docker.swarm.service.name=demetra_api" in command
+
+    def test_can_require_a_healthy_container(self):
+        command = running_service_containers_command(service="postgres", healthy=True)
+
+        assert command[command.index("health=healthy") - 1] == "--filter"
+        assert "label=com.docker.swarm.service.name=demetra_postgres" in command
 
     def test_reads_the_image_revision_label(self):
         command = inspect_revisions_command(container_ids=["c1", "c2"])
@@ -359,6 +380,18 @@ class TestWaitForService:
         ):
             assert await wait_for_service(checkout_path=CHECKOUT, service="postgres", timeout=0) is False
 
+    @pytest.mark.asyncio
+    async def test_can_wait_for_a_healthy_container(self):
+        with patch(
+            "demetra.services.daemons.swarm.list_running_containers",
+            new_callable=AsyncMock,
+            return_value=["c1"],
+        ) as mock_list:
+            assert await wait_for_service(checkout_path=CHECKOUT, service="postgres", timeout=0, healthy=True) is True
+
+        assert mock_list.await_args is not None
+        assert mock_list.await_args.kwargs["healthy"] is True
+
 
 class TestRedisContainer:
     @pytest.mark.asyncio
@@ -440,6 +473,21 @@ class TestProductionStackFile:
 
         assert network["driver"] == "overlay"
         assert network["name"] == stack_network()
+
+    def test_the_stack_network_accepts_standalone_one_shot_containers(self):
+        network = _stack()["networks"]["default"]
+
+        # The migration one-shot and the manual deploy lock join the overlay
+        # with `docker run --network`, which Swarm rejects unless it is
+        # attachable.
+        assert network["attachable"] is True
+
+    def test_postgres_is_not_published_to_the_host(self):
+        postgres = _stack()["services"]["postgres"]
+
+        # Swarm publishes through the ingress mesh on every host interface, so
+        # a published database port would expose it beyond the stack network.
+        assert "ports" not in postgres
 
     def test_named_volumes_keep_the_compose_project_names(self):
         volumes = _stack()["volumes"]

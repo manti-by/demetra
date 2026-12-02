@@ -24,7 +24,7 @@ from pathlib import Path
 
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import run_command
-from demetra.settings import DEPLOY
+from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT
 
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ REACT_IMAGE = "oven/bun:1"
 IMAGE_REVISION_LABEL = "org.opencontainers.image.revision"
 IMAGE_TAG_ENV = "DEMETRA_IMAGE"
 HOST_CHECKOUT_ENV = "DEPLOY_HOST_CHECKOUT"
+WORKER_STOP_GRACE_ENV = "WORKER_STOP_GRACE_PERIOD"
+WORKER_STOP_GRACE_MARGIN = 60
 NO_LABEL_VALUE = "<no value>"
 DOCKER_SOCKET = "/var/run/docker.sock"
 REACT_API_URL = "https://demetra.manti.by"
@@ -90,8 +92,8 @@ def render_environment(checkout_path: Path, image: str) -> SessionEnvironment:
     """Wrap the stack render variables in a subprocess environment.
 
     ``docker stack config`` expands ``${}`` from its own environment only, so
-    the commit tag and the host checkout — the two values the stack file cannot
-    hard-code — have to be exported for the render.
+    the commit tag, the host checkout and the worker grace — values the stack
+    file cannot hard-code — have to be exported for the render.
 
     Args:
         checkout_path: The host checkout the stack bind-mounts.
@@ -102,7 +104,11 @@ def render_environment(checkout_path: Path, image: str) -> SessionEnvironment:
     """
     return SessionEnvironment(
         project_environment={},
-        user_environment={IMAGE_TAG_ENV: image, HOST_CHECKOUT_ENV: str(checkout_path)},
+        user_environment={
+            IMAGE_TAG_ENV: image,
+            HOST_CHECKOUT_ENV: str(checkout_path),
+            WORKER_STOP_GRACE_ENV: f"{SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_MARGIN}s",
+        },
     )
 
 
@@ -311,21 +317,25 @@ def service_label(service: str) -> str:
     return f"{STACK_NAME}_{service}"
 
 
-def running_service_containers_command(service: str) -> list[str]:
+def running_service_containers_command(service: str, *, healthy: bool = False) -> list[str]:
     """Build the command that lists a Swarm service's running containers.
 
     Args:
         service: The service name as written in the stack file.
+        healthy: Only match containers whose healthcheck reports healthy.
 
     Returns:
         list[str]: The ``docker ps`` command.
     """
-    return docker_command(
+    command = docker_command(
         "ps",
         "--quiet",
         "--filter",
         f"label=com.docker.swarm.service.name={service_label(service=service)}",
     )
+    if healthy:
+        return [*command, "--filter", "health=healthy"]
+    return command
 
 
 def inspect_revisions_command(container_ids: list[str]) -> list[str]:
@@ -436,19 +446,20 @@ async def run_one_shot(checkout_path: Path, command: list[str]) -> bool:
     return succeeded
 
 
-async def list_running_containers(checkout_path: Path, service: str) -> list[str] | None:
+async def list_running_containers(checkout_path: Path, service: str, *, healthy: bool = False) -> list[str] | None:
     """List the running containers of a Swarm service.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
         service: The service name as written in the stack file.
+        healthy: Only list containers whose healthcheck reports healthy.
 
     Returns:
         list[str] | None: The container ids, or None when the query failed.
     """
     succeeded, output = await run_swarm_command(
         checkout_path=checkout_path,
-        command=running_service_containers_command(service=service),
+        command=running_service_containers_command(service=service, healthy=healthy),
     )
     return output.split() if succeeded else None
 
@@ -509,22 +520,26 @@ async def wait_for_revision(
         await asyncio.sleep(REVISION_POLL_INTERVAL)
 
 
-async def wait_for_service(checkout_path: Path, *, service: str, timeout: int) -> bool:
+async def wait_for_service(checkout_path: Path, *, service: str, timeout: int, healthy: bool = False) -> bool:
     """Wait until a Swarm service has at least one running container.
 
     Used before the migration on a stack that is still starting its database.
+    With ``healthy`` only a container whose healthcheck passes counts, so the
+    migration does not race a postgres that is up but not yet accepting
+    connections.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
         service: The service name as written in the stack file.
         timeout: The maximum wait in seconds.
+        healthy: Wait for a healthy container instead of a running one.
 
     Returns:
         bool: True when the service is running.
     """
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
-        containers = await list_running_containers(checkout_path=checkout_path, service=service)
+        containers = await list_running_containers(checkout_path=checkout_path, service=service, healthy=healthy)
         if containers:
             return True
         if asyncio.get_running_loop().time() >= deadline:

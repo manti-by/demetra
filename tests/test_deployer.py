@@ -638,7 +638,7 @@ class TestRunDeploy:
         await self._run()
 
         deploy_mocks["service"].assert_awaited_once_with(
-            checkout_path=Path("/srv/checkout"), service="postgres", timeout=REVISION_WAIT_TIMEOUT
+            checkout_path=Path("/srv/checkout"), service="postgres", timeout=REVISION_WAIT_TIMEOUT, healthy=True
         )
 
     @pytest.mark.asyncio
@@ -877,6 +877,28 @@ class TestMakefileParity:
             "$(MAKE) one-shots-steps"
         )
         assert "$(MAKE) react-build-steps" in recipe
+
+    def test_major_deploy_refuses_to_run_next_to_the_old_compose_project(self):
+        recipe = self._recipe("deploy-major-steps")
+        check = " ".join(self._recipe("check-no-compose-project"))
+
+        assert recipe[0] == "$(MAKE) check-no-compose-project"
+        assert "com.docker.compose.project=demetra" in check
+        assert "make docker-down" in check
+
+    def test_waits_for_a_healthy_postgres_before_migrating(self):
+        recipe = " ".join(self._recipe("wait-for-postgres"))
+
+        assert "--filter health=healthy" in recipe
+        assert "com.docker.swarm.service.name=demetra_postgres" in recipe
+
+    def test_the_worker_grace_is_derived_from_the_job_timeout(self):
+        makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
+        stack = (Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text()
+
+        assert "WORKER_STOP_GRACE_PERIOD ?=" in makefile
+        assert "SUBPROCESS_TIMEOUT" in makefile
+        assert "stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}" in stack
 
     def test_stack_step_matches_the_makefile_stack_deploy_target(self):
         recipe = " ".join(self._recipe("stack-deploy-steps"))

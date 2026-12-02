@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: deploy deploy-steps deploy-major deploy-major-steps stack-deploy-steps wait-for-postgres one-shots-steps react-build-steps deployer-stack-steps deploy-ui deploy-ui-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-build docs check check-compose check-stack check-migrations
+.PHONY: deploy deploy-steps deploy-major deploy-major-steps check-no-compose-project stack-deploy-steps wait-for-postgres one-shots-steps react-build-steps deployer-stack-steps deploy-ui deploy-ui-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-build docs check check-compose check-stack check-migrations
 
 # Production runs on a single-node Docker Swarm. `docker-compose.yaml` stays for
 # local development and `make docker-test`; `docker-stack.yaml` and
@@ -16,6 +16,13 @@ DEPLOY_IMAGE := mantiby/demetra:latest
 DEPLOY_ENV_FILE := .env.docker
 REACT_IMAGE := oven/bun:1
 REACT_API_URL := https://demetra.manti.by
+# Keep the worker's stop grace above the queue job timeout, or a rolling update
+# force-kills a workflow RQ is still draining. The daemon derives the same value
+# from SUBPROCESS_TIMEOUT; Make cannot source `.env.docker` (values may contain
+# spaces), so it only reads the numeric timeout out of it and adds the margin.
+WORKER_STOP_GRACE_MARGIN := 60
+WORKER_STOP_GRACE_PERIOD ?= $(shell timeout=$$(sed -n 's/^SUBPROCESS_TIMEOUT=\([0-9]\+\)[[:space:]]*$$/\1/p' .env.docker 2>/dev/null | tail -1); echo "$${timeout:-14400}" | awk -v margin=$(WORKER_STOP_GRACE_MARGIN) '{print $$1 + margin "s"}')
+export WORKER_STOP_GRACE_PERIOD
 UPDATE_PARALLELISM ?= 1
 UPDATE_ORDER ?= start-first
 BUILD_IMAGE := docker build --platform linux/amd64 --tag $(DEPLOY_IMAGE) --tag mantiby/demetra:$$(git rev-parse HEAD) --label org.opencontainers.image.revision=$$(git rev-parse HEAD) .
@@ -70,6 +77,7 @@ deploy-major:
 	uv run python -m demetra.deploy_lock -- $(MAKE) deploy-major-steps
 
 deploy-major-steps:
+	$(MAKE) check-no-compose-project
 	git pull --ff-only
 	$(BUILD_IMAGE)
 	$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first
@@ -78,6 +86,16 @@ deploy-major-steps:
 	$(MAKE) react-build-steps
 	$(MAKE) deployer-stack-steps
 	sudo service nginx reload
+
+
+# The first Swarm deploy replaces the old Compose project. Both publish the same
+# ports, so the stack's services would fail to bind while the Compose containers
+# are still up. Fail with an actionable message instead.
+check-no-compose-project:
+	@if [ -n "$$(docker ps -q --filter label=com.docker.compose.project=$(STACK_NAME))" ]; then \
+		echo "the old Compose project is still running; run 'make docker-down' first" >&2; \
+		exit 1; \
+	fi
 
 
 # Render the stack file (expanding `env_file` and variables, which
@@ -90,10 +108,11 @@ stack-deploy-steps:
 		| docker stack deploy -c - --resolve-image never --prune $(STACK_NAME)
 
 
-# Wait for the postgres task before the migration one-shot needs it.
+# Wait for a healthy postgres task before the migration one-shot needs it. A
+# running container is not enough: it may still be starting its listener.
 wait-for-postgres:
 	@for attempt in $$(seq 1 90); do \
-		if [ -n "$$(docker ps -q --filter label=com.docker.swarm.service.name=$(STACK_NAME)_postgres)" ]; then \
+		if [ -n "$$(docker ps -q --filter health=healthy --filter label=com.docker.swarm.service.name=$(STACK_NAME)_postgres)" ]; then \
 			exit 0; \
 		fi; \
 		sleep 2; \

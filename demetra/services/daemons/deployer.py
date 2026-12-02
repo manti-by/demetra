@@ -656,7 +656,10 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
             succeeded = await deploy_stack(checkout_path=checkout_path, image=image_tag(sha=sha))
         elif name == MIGRATE_STEP:
             if not await wait_for_service(
-                checkout_path=checkout_path, service=POSTGRES_SERVICE, timeout=REVISION_WAIT_TIMEOUT
+                checkout_path=checkout_path,
+                service=POSTGRES_SERVICE,
+                timeout=REVISION_WAIT_TIMEOUT,
+                healthy=True,
             ):
                 logger.error("Deploy aborted because postgres did not start")
                 return False

@@ -112,7 +112,7 @@ make deploy-ui                       # git pull + react one-shot build + nginx r
 make docker-build && make docker-up  # build image + docker compose up with 4 workers
 ```
 
-On a host that still runs the old Compose project, `make docker-down` first: the Compose containers hold 8001/9181/54321 and the very first `make deploy-major` creates the Swarm services that publish them.
+On a host that still runs the old Compose project, `make docker-down` first: the Compose containers hold 8001 and 9181, and the very first `make deploy-major` creates the Swarm services that publish them. `make deploy-major` fails fast with that instruction when the old Compose project is still running. Postgres is not published: the stack reaches it over `demetra_default`, and manual access goes through `docker exec`.
 
 `make deploy-ui` ships frontend-only changes: it pulls, rebuilds the React bundle through a one-shot `oven/bun` container and reloads nginx, leaving the image, the migrations and the running services untouched — a UI change goes live without restarting the API or interrupting the running workflows. It takes the same Redis deploy lock as `make deploy` and `make deploy-major` (`demetra/deploy_lock.py`, via a throwaway `redis-cli` container on `demetra_default`), so it cannot overlap the deploy daemon, which rebuilds the same bundle.
 

@@ -62,14 +62,14 @@ x-demetra-app: &demetra-app
   <<: *demetra-base
   volumes:
     - app_data:/home/demetra/
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}:/srv/demetra/src/
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.ssh:/home/demetra/.ssh
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.gnupg:/home/demetra/.gnupg
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.gitconfig:/home/demetra/.gitconfig
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/.git-credentials:/home/demetra/.git-credentials
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/opencode/auth.json:/home/demetra/.local/share/opencode/auth.json
-    - ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}/.keys/opencode/opencode.json:/home/demetra/.config/opencode/providers.json:ro
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}:/srv/demetra/src/
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.ssh:/home/demetra/.ssh
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gnupg:/home/demetra/.gnupg
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gitconfig:/home/demetra/.gitconfig
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.git-credentials:/home/demetra/.git-credentials
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/opencode/auth.json:/home/demetra/.local/share/opencode/auth.json
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/opencode/opencode.json:/home/demetra/.config/opencode/providers.json:ro
     - /var/log/demetra/:/var/log/demetra/
   sysctls:
     - net.ipv4.tcp_keepalive_time=60
@@ -94,8 +94,10 @@ services:
     # POSTGRES_DB/POSTGRES_USER/POSTGRES_PASSWORD next to DB_NAME/DB_USER/
     # DB_PASSWORD. Keep each POSTGRES_* value equal to its DB_* counterpart.
     env_file: .env.docker
-    ports:
-      - "54321:5432"
+    # No published port: the routing mesh would expose the database on every
+    # host interface, and nothing outside the stack needs it. The migration
+    # one-shot and the deployer reach it over `demetra_default`; use
+    # `docker exec` for manual access.
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -162,7 +164,10 @@ services:
     # on SIGTERM before exiting, so the grace covers a workflow still running
     # when its task is retired. A workflow that outlives it is force-killed by
     # Swarm; the deploy daemon requeues its abandoned job on the next poll.
-    stop_grace_period: 14460s
+    # The deploy derives this from SUBPROCESS_TIMEOUT plus a minute, so raising
+    # the timeout also raises the grace; keep `.env.docker` in step for
+    # `docker compose`.
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}
     environment:
       <<: *demetra-env
       LOG_PATH: /var/log/demetra/worker.log
@@ -212,10 +217,13 @@ networks:
   # Keyed `default` so both the Compose project and the stack resolve to
   # `demetra_default`: Compose uses `<project>_default`, and Swarm prefixes the
   # key with the stack name. The explicit `name` keeps that true even on an
-  # engine that applies the key without prefixing it.
+  # engine that applies the key without prefixing it. `attachable` lets the
+  # migration one-shot and the manual deploy lock join it with `docker run`,
+  # which Swarm otherwise rejects for a stack network.
   default:
     name: demetra_default
     driver: overlay
+    attachable: true
 
 volumes:
   postgres_data:

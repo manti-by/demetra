@@ -119,8 +119,9 @@ class TestWorkerStopGracePeriod:
     def test_the_stack_worker_covers_the_queue_job_timeout(self):
         stack = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text())
         # The anchors are merged by the compose parser, so read the worker's
-        # merged definition through the anchor it inherits from.
-        grace = str(stack["services"]["worker"]["stop_grace_period"])
+        # merged definition through the anchor it inherits from. The grace is
+        # interpolated, so read its default the way `docker stack config` does.
+        grace = str(stack["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
 
         assert grace.endswith("s")
         assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60
