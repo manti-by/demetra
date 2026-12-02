@@ -22,6 +22,7 @@ from demetra.services.linear.sync import SyncReport, sync_cli, sync_linear_mirro
 from demetra.services.linear.tasks import (
     extract_comments,
     extract_labels,
+    get_issue_ids_by_state,
     get_issues_by_state,
     get_linear_task,
     get_linear_task_by_id,
@@ -50,6 +51,7 @@ __all__ = [
     "fetch_project_issues",
     "fetch_team_states",
     "get_connection",
+    "get_issue_ids_by_state",
     "get_issues_by_state",
     "get_linear_task",
     "get_linear_task_by_id",

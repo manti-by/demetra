@@ -1,9 +1,13 @@
 import argparse
+import logging.config
 
 from redis import Redis
 from rq import Worker
 
-from demetra.settings import REDIS_URL
+from demetra.settings import LOGGING, REDIS_URL
+
+
+logging.config.dictConfig(LOGGING)
 
 
 DEFAULT_QUEUES = "default"

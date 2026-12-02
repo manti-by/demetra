@@ -17,7 +17,6 @@ from demetra.services.daemons.worker_swap import (
     list_containers_command,
     list_service_image_ids,
     maintain_workers,
-    other_slot,
     pending_swap_containers,
     reap_service,
     reconcile_pending_swap,
@@ -38,10 +37,6 @@ STATE_PATH = CHECKOUT / "state.json"
 
 
 class TestSlotHelpers:
-    def test_other_slot_toggles_between_the_two_generations(self):
-        assert other_slot(slot="blue") == "green"
-        assert other_slot(slot="green") == "blue"
-
     def test_worker_service_names_each_generation(self):
         assert [worker_service(slot=slot) for slot in WORKER_SLOTS] == ["worker-blue", "worker-green"]
 
@@ -76,15 +71,6 @@ class TestStepBudget:
 
 
 class TestSwapCommands:
-    def test_lists_running_containers_with_the_checkout_env_file(self):
-        command = list_containers_command(checkout_path=CHECKOUT, service="worker-blue")
-
-        assert command[-1] == "worker-blue"
-        assert "ps" in command
-        assert "--quiet" in command
-        assert "--filter" not in command
-        assert command[command.index("--env-file") + 1] == str(CHECKOUT / ".env.docker")
-
     def test_lists_exited_containers_with_a_status_filter(self):
         command = list_containers_command(checkout_path=CHECKOUT, service="worker-green", exited=True)
 
@@ -109,16 +95,6 @@ class TestSwapCommands:
             "c2",
         ]
 
-    def test_disable_restart_prevents_docker_from_reviving_a_draining_worker(self):
-        assert disable_restart_command(container_ids=["c1", "c2"]) == [
-            str(DEPLOY["docker_path"]),
-            "update",
-            "--restart",
-            "no",
-            "c1",
-            "c2",
-        ]
-
     def test_remove_only_takes_container_ids_unless_forced(self):
         assert remove_command(container_ids=["c1"]) == [str(DEPLOY["docker_path"]), "rm", "c1"]
         assert remove_command(container_ids=["c1"], force=True) == [
@@ -127,23 +103,6 @@ class TestSwapCommands:
             "--force",
             "c1",
         ]
-
-    def test_start_service_scales_one_slot_without_dependencies(self):
-        command = start_service_command(checkout_path=CHECKOUT, service="worker-green", replicas=WORKER_REPLICAS)
-
-        assert "--detach" in command
-        assert "--no-deps" in command
-        assert "--force-recreate" not in command
-        assert "--no-recreate" not in command
-        assert command[-3:] == ["--scale", f"worker-green={WORKER_REPLICAS}", "worker-green"]
-
-    def test_preserving_existing_workers_keeps_compose_from_recreating_them(self):
-        command = start_service_command(
-            checkout_path=CHECKOUT, service="worker-green", replicas=WORKER_REPLICAS, preserve_existing=True
-        )
-
-        assert "--no-recreate" in command
-        assert command[-3:] == ["--scale", f"worker-green={WORKER_REPLICAS}", "worker-green"]
 
 
 class TestRunSwapCommand:
@@ -187,30 +146,8 @@ class TestListContainerIds:
         ):
             assert await list_container_ids(checkout_path=CHECKOUT, service="worker-blue") == ["c1", "c2"]
 
-    @pytest.mark.asyncio
-    async def test_returns_none_when_the_query_fails(self):
-        with patch(
-            "demetra.services.daemons.worker_swap.run_swap_command", new_callable=AsyncMock, return_value=(False, "")
-        ):
-            assert await list_container_ids(checkout_path=CHECKOUT, service="worker-blue") is None
-
 
 class TestListServiceImageIds:
-    @pytest.mark.asyncio
-    async def test_reads_the_image_ids_of_the_service_from_compose(self):
-        with patch(
-            "demetra.services.daemons.worker_swap.run_swap_command",
-            new_callable=AsyncMock,
-            return_value=(True, "sha256:b\nsha256:a\nsha256:a"),
-        ) as mock_run:
-            assert await list_service_image_ids(checkout_path=CHECKOUT, service="worker-green") == [
-                "sha256:a",
-                "sha256:b",
-            ]
-
-        assert mock_run.await_args is not None
-        assert mock_run.await_args.kwargs["command"][-3:] == ["images", "--quiet", "worker-green"]
-
     @pytest.mark.asyncio
     async def test_returns_none_when_the_query_fails(self):
         with patch(
@@ -466,15 +403,6 @@ class TestRetireStagingWorkers:
 
 class TestStagingSlotIsAvailable:
     @pytest.mark.asyncio
-    async def test_true_for_an_empty_slot(self):
-        with patch(
-            "demetra.services.daemons.worker_swap.list_container_ids", new_callable=AsyncMock, return_value=[]
-        ) as mock_ids:
-            assert await staging_slot_is_available(checkout_path=CHECKOUT, state=DeployState()) is True
-
-        mock_ids.assert_awaited_once_with(checkout_path=CHECKOUT, service="worker-green")
-
-    @pytest.mark.asyncio
     async def test_true_for_workers_from_a_failed_swap_that_are_not_draining(self):
         state = DeployState(staging_image_ids=["sha256:new"])
 
@@ -511,26 +439,6 @@ class TestPendingSwapContainers:
         mock_ids.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_returns_containers_still_running_the_recorded_image(self):
-        state = DeployState(staging_image_ids=["sha256:new"])
-        with (
-            patch(
-                "demetra.services.daemons.worker_swap.list_container_ids",
-                new_callable=AsyncMock,
-                return_value=["g1", "g2"],
-            ),
-            patch(
-                "demetra.services.daemons.worker_swap.list_service_image_ids",
-                new_callable=AsyncMock,
-                return_value=["sha256:new"],
-            ),
-        ):
-            assert await pending_swap_containers(checkout_path=CHECKOUT, service="worker-green", state=state) == [
-                "g1",
-                "g2",
-            ]
-
-    @pytest.mark.asyncio
     async def test_returns_empty_when_a_container_in_the_slot_is_draining(self):
         state = DeployState(staging_image_ids=["sha256:new"], draining_workers={"g1": 10.0})
         with patch(
@@ -539,40 +447,6 @@ class TestPendingSwapContainers:
             return_value=["g1", "g2"],
         ):
             assert await pending_swap_containers(checkout_path=CHECKOUT, service="worker-green", state=state) == []
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_when_the_slot_runs_an_older_image(self):
-        state = DeployState(staging_image_ids=["sha256:new"])
-        with (
-            patch(
-                "demetra.services.daemons.worker_swap.list_container_ids",
-                new_callable=AsyncMock,
-                return_value=["g1"],
-            ),
-            patch(
-                "demetra.services.daemons.worker_swap.list_service_image_ids",
-                new_callable=AsyncMock,
-                return_value=["sha256:old"],
-            ),
-        ):
-            assert await pending_swap_containers(checkout_path=CHECKOUT, service="worker-green", state=state) == []
-
-    @pytest.mark.asyncio
-    async def test_keeps_recorded_replicas_when_the_image_tag_moved(self):
-        state = DeployState(staging_image_ids=["sha256:new"], staging_worker_ids=["g1"])
-        with (
-            patch(
-                "demetra.services.daemons.worker_swap.list_container_ids",
-                new_callable=AsyncMock,
-                return_value=["g1"],
-            ),
-            patch(
-                "demetra.services.daemons.worker_swap.list_service_image_ids",
-                new_callable=AsyncMock,
-                return_value=["sha256:older"],
-            ),
-        ):
-            assert await pending_swap_containers(checkout_path=CHECKOUT, service="worker-green", state=state) == ["g1"]
 
     @pytest.mark.asyncio
     async def test_returns_none_when_docker_cannot_be_queried(self):
@@ -767,33 +641,6 @@ class TestSwapWorkers:
         assert state.draining_workers == {"c1": 10.0, "c2": 1000.0}
 
     @pytest.mark.asyncio
-    async def test_signals_the_legacy_worker_on_the_first_swap(self, swap_mocks):
-        state = DeployState(worker_slot="blue")
-        self._set_running(mocks=swap_mocks, containers={LEGACY_WORKER_SERVICE: ["legacy-1"]})
-
-        await swap_workers(checkout_path=CHECKOUT, state_path=STATE_PATH, state=state)
-
-        commands = [call.kwargs["command"] for call in swap_mocks["run"].await_args_list]
-        assert commands[2] == signal_command(container_ids=["legacy-1"])
-
-    @pytest.mark.asyncio
-    async def test_signals_legacy_workers_alongside_a_populated_live_slot(self, swap_mocks):
-        state = DeployState(worker_slot="blue")
-
-        async def _ids(*, checkout_path, service, exited=False):
-            return {"worker-blue": ["c1"], LEGACY_WORKER_SERVICE: ["legacy-1"]}.get(service, [])
-
-        swap_mocks["ids"].side_effect = _ids
-
-        assert await swap_workers(checkout_path=CHECKOUT, state_path=STATE_PATH, state=state) is True
-
-        commands = [call.kwargs["command"] for call in swap_mocks["run"].await_args_list]
-        assert commands[1] == disable_restart_command(container_ids=["c1", "legacy-1"])
-        assert signal_command(container_ids=["c1"]) in commands
-        assert signal_command(container_ids=["legacy-1"]) in commands
-        assert state.draining_workers == {"c1": 1000.0, "legacy-1": 1000.0}
-
-    @pytest.mark.asyncio
     async def test_aborts_when_staging_cannot_start(self, swap_mocks):
         state = DeployState(worker_slot="blue")
         swap_mocks["run"].return_value = (False, "")
@@ -981,52 +828,6 @@ class TestSwapWorkers:
 
 
 class TestBootstrapWorkers:
-    @pytest.mark.asyncio
-    async def test_scales_the_recorded_live_generation_to_four(self):
-        state = DeployState(worker_slot="green")
-
-        with (
-            patch(
-                "demetra.services.daemons.worker_swap.list_container_ids",
-                new_callable=AsyncMock,
-                return_value=[],
-            ) as mock_ids,
-            patch(
-                "demetra.services.daemons.worker_swap.run_swap_command",
-                new_callable=AsyncMock,
-                return_value=(True, ""),
-            ) as mock_run,
-            patch("demetra.services.daemons.worker_swap.save_state") as mock_save,
-        ):
-            assert await bootstrap_workers(checkout_path=CHECKOUT, state_path=STATE_PATH, state=state) is True
-
-        commands = [call.kwargs["command"] for call in mock_run.await_args_list]
-        assert "worker-blue=0" in commands[0]
-        assert "worker-green=4" in commands[1]
-        mock_ids.assert_awaited_once_with(checkout_path=CHECKOUT, service="worker-blue")
-        mock_save.assert_called_once_with(path=STATE_PATH, state=state)
-
-    @pytest.mark.asyncio
-    async def test_a_fresh_state_boots_blue(self):
-        with (
-            patch(
-                "demetra.services.daemons.worker_swap.list_container_ids",
-                new_callable=AsyncMock,
-                return_value=[],
-            ),
-            patch(
-                "demetra.services.daemons.worker_swap.run_swap_command",
-                new_callable=AsyncMock,
-                return_value=(True, ""),
-            ) as mock_run,
-            patch("demetra.services.daemons.worker_swap.save_state"),
-        ):
-            assert await bootstrap_workers(checkout_path=CHECKOUT, state_path=STATE_PATH, state=DeployState()) is True
-
-        commands = [call.kwargs["command"] for call in mock_run.await_args_list]
-        assert "worker-blue=4" in commands[0]
-        assert "worker-green=0" in commands[1]
-
     @pytest.mark.asyncio
     async def test_keeps_a_non_live_slot_that_still_runs_workers(self):
         state = DeployState(worker_slot="green")

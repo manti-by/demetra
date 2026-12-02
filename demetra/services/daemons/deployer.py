@@ -72,6 +72,10 @@ PRE_LOCK_REMOTE_READS = 4
 
 PRE_LOCK_STEP_BUDGET = SWAP_STEP_BUDGET + PRE_LOCK_REMOTE_READS
 
+DEPLOY_JOB_FAILURE_TTL = 86400
+
+DEPLOY_JOB_RESULT_TTL = 0
+
 
 def parse_remote_sha(stdout: str) -> str | None:
     """Parse the commit sha out of a ``git ls-remote`` line.
@@ -944,7 +948,7 @@ def is_deploy_cycle_pending() -> bool:
         if deploy_queue.get_job_ids():
             return True
         registry = StartedJobRegistry(queue=deploy_queue, connection=connection)
-        expired_job_ids = set(registry.get_expired_job_ids(current_timestamp()))
+        expired_job_ids = set(registry.get_expired_job_ids(timestamp=current_timestamp()))
         return any(job_id not in expired_job_ids for job_id in registry.get_job_ids(cleanup=False))
     except (RedisError, OSError) as e:
         logger.warning(f"Failed to read the deploy queue: {e}")
@@ -966,6 +970,11 @@ async def enqueue_deploy_cycle() -> None:
     its timer before the cycle acquires the lock. Sizing the job from
     ``deploy_job_timeout`` means it can neither outlive its lock nor be killed
     while a step is still legitimately running.
+
+    A cycle that raises becomes a failed job, and a persistent fault (an
+    unwritable state file, an unreachable broker) fails one per poll, so a
+    failed cycle is kept for a day instead of RQ's one-year default and a
+    finished cycle keeps no result; the traceback also reaches the worker log.
     """
     if is_deploy_cycle_pending():
         logger.debug("A deploy cycle is already queued or running")
@@ -974,6 +983,11 @@ async def enqueue_deploy_cycle() -> None:
     checkout_path = DEPLOY["host_checkout"]
     try:
         job_timeout = deploy_job_timeout(checkout_path=checkout_path)
-        deploy_queue.enqueue(run_deploy_cycle, job_timeout=job_timeout)
+        deploy_queue.enqueue(
+            run_deploy_cycle,
+            job_timeout=job_timeout,
+            failure_ttl=DEPLOY_JOB_FAILURE_TTL,
+            result_ttl=DEPLOY_JOB_RESULT_TTL,
+        )
     except (RedisError, OSError) as e:
         logger.warning(f"Failed to enqueue the deploy cycle: {e}")

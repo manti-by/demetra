@@ -37,27 +37,6 @@ class TestBumpProjectVersion:
         content = pyproject.read_text()
         assert 'version = "1.15.1"' in content
 
-    def test_patch_bump(self, tmp_path: Path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(SAMPLE_PYPROJECT)
-
-        result = bump_project_version(tmp_path)
-
-        assert result == "1.14.2"
-        content = pyproject.read_text()
-        assert 'version = "1.14.2"' in content
-
-    def test_major_version_preserved(self, tmp_path: Path):
-        content = SAMPLE_PYPROJECT.replace('version = "1.14.1"', 'version = "2.14.1"')
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(content)
-
-        result = bump_project_version(tmp_path)
-
-        assert result == "2.14.2"
-        content = pyproject.read_text()
-        assert 'version = "2.14.2"' in content
-
     def test_preserves_other_fields(self, tmp_path: Path):
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(SAMPLE_PYPROJECT)

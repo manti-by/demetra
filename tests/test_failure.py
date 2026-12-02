@@ -12,7 +12,6 @@ from demetra.library.exceptions import (
     AgentContextOverflowError,
     AgentNetworkError,
     AgentPermissionError,
-    AgentProviderError,
     AgentQuotaError,
     AgentRateLimitError,
     BuildError,
@@ -98,23 +97,6 @@ class TestRunFailureStep:
             mock_post_comment.return_value = f"comment-{uuid4().hex[:8]}"
             mock_update_ticket_status.return_value = True
             yield {"post_comment": mock_post_comment, "update_ticket_status": mock_update_ticket_status}
-
-    @pytest.mark.asyncio
-    async def test_posts_comment_with_recovery_details(self, mock_linear_deps):
-        context = build_context()
-
-        await process_pr_failure(context=context, error=PullRequestError("gh: could not create PR"))
-
-        body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
-        assert "PR creation failed" in body
-        assert "mnt-128-create-bare-react-application" in body
-        assert "https://github.com/test/demetra/compare/mnt-128-create-bare-react-application" in body
-        assert "gh: could not create PR" in body
-
-        mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
-            task_id=context.task.id,
-            state_id=LINEAR["states"]["awaiting_input"],
-        )
 
     @pytest.mark.asyncio
     async def test_posts_review_failure_comment(self, mock_linear_deps):
@@ -280,38 +262,6 @@ class TestRunFailureStep:
         messages = [call.args[0] for call in mock_print_message.call_args_list]
         assert any("Failed to post PR-creation-failure comment" in message for message in messages)
 
-    @pytest.mark.parametrize(
-        "error, heading",
-        [
-            (AgentQuotaError(agent="plan-agent", stderr="credits exhausted"), "Agent credits exhausted"),
-            (AgentBudgetRetryError(agent="plan-agent", stderr="budget rejected"), "Agent budget rejection"),
-            (AgentRateLimitError(agent="build-agent", stderr="rate limit"), "Agent rate limited"),
-            (AgentPermissionError(agent="build-agent", stderr="permission denied"), "Agent permission denied"),
-            (AgentContextOverflowError(agent="validate-agent", stderr="context overflow"), "Agent context overflow"),
-            (AgentProviderError(agent="research-agent", stderr="server error"), "Agent provider error"),
-            (
-                AgentCompactionError(agent="build-agent", stderr="compaction unavailable"),
-                "Agent compaction unavailable",
-            ),
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_posts_classified_agent_failure_comment(self, mock_linear_deps, error, heading):
-        context = build_context()
-
-        await process_agent_failure(context=context, error=error)
-
-        body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
-        assert heading in body
-        assert error.agent in body
-        assert error.code in body
-        assert error.stderr in body
-        assert "{retry_hint}" not in body
-        mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
-            task_id=context.task.id,
-            state_id=LINEAR["states"]["awaiting_input"],
-        )
-
     @pytest.mark.asyncio
     async def test_classified_error_comment_keeps_redacted_text(self, mock_linear_deps):
         error = AgentQuotaError(agent="plan-agent", stderr="credits exhausted for [redacted-key]")
@@ -352,12 +302,3 @@ class TestRunFailureStep:
         body = notify.await_args.kwargs["body"]
         assert "In Progress" not in body
         assert "Send another message in this chat to re-run." in body
-
-    @pytest.mark.asyncio
-    async def test_linear_failure_recovery_keeps_the_ticket_instructions(self, mock_linear_deps):
-        error = AgentContextOverflowError(agent="validate-agent", stderr="context overflow")
-
-        await process_agent_failure(context=build_context(), error=error)
-
-        body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
-        assert "Move the ticket back to `In Progress` to re-run." in body

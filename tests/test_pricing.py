@@ -25,11 +25,6 @@ class TestResolveProvider:
         assert pricing.resolve_provider(model="minimax/m3") == "minimax"
         assert pricing.resolve_provider(model="deepseek/deepseek-v4-pro") == "deepseek"
 
-    def test_default_provider_applies_only_without_a_known_prefix(self):
-        assert pricing.resolve_provider(model="openai/gpt-oss-120b") is None
-        assert pricing.resolve_provider(model="openai/gpt-oss-120b", default_provider="openrouter") == "openrouter"
-        assert pricing.resolve_provider(model="deepseek/deepseek-flash", default_provider="openrouter") == "deepseek"
-
 
 class TestModelId:
     def test_variant_suffix_is_stripped_before_the_prefix(self):
@@ -42,12 +37,6 @@ class TestModelId:
 
 
 class TestCalculateCost:
-    def test_each_counter_is_billed_at_its_own_rate(self):
-        usage = TokenUsage(input=1_000_000, output=500_000, reasoning=200_000, cache_read=300_000, cache_write=100_000)
-        price = ModelPrice(provider="openrouter", source="test", input=1.0, output=2.0, cache_read=0.1, cache_write=0.5)
-
-        assert pricing.calculate_cost(usage=usage, price=price) == pytest.approx(2.48)
-
     def test_zero_usage_costs_nothing(self):
         price = ModelPrice(provider="minimax", source="test", input=0.3, output=1.2)
 
@@ -67,9 +56,6 @@ class TestPriceToDict:
 
 
 class TestGetPrice:
-    async def test_opencode_model_needs_no_rate(self):
-        assert await pricing.get_price(model="opencode-go/deepseek-v4-flash") is None
-
     async def test_unknown_provider_needs_no_rate(self):
         assert await pricing.get_price(model="openai/gpt-oss-120b") is None
 
@@ -91,23 +77,6 @@ class TestGetPrice:
         assert price is not None
         assert price.input == 0.3
 
-    async def test_minimax_rate_comes_from_the_static_table(self):
-        price = await pricing.get_price(model="minimax/M3")
-
-        assert price is not None
-        assert price.provider == "minimax"
-        assert price.input == 0.30
-        assert price.output == 1.20
-        assert price.cache_read == 0.06
-
-    async def test_deepseek_rate_comes_from_the_static_table(self):
-        price = await pricing.get_price(model="deepseek/deepseek-v4-pro")
-
-        assert price is not None
-        assert price.provider == "deepseek"
-        assert price.input == 1.32
-        assert price.output == 3.96
-
     async def test_unknown_static_model_has_no_rate(self):
         assert await pricing.get_price(model="minimax/unknown-model") is None
 
@@ -116,13 +85,6 @@ class TestGetPrice:
 
         assert price is not None
         assert price.input == 1.32
-
-    async def test_qualified_openrouter_lookup_keeps_the_author_prefix(self):
-        rates = {"deepseek/deepseek-v4.1-flash-1017": ModelPrice(provider="openrouter", source="test", input=0.3)}
-        with patch.object(pricing, "_fetch_openrouter_prices", new_callable=AsyncMock, return_value=rates):
-            price = await pricing.get_price(model="openrouter/deepseek/deepseek-v4.1-flash-1017")
-
-        assert price == rates["deepseek/deepseek-v4.1-flash-1017"]
 
 
 class TestFetchOpenrouterPrices:

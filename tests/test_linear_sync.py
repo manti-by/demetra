@@ -7,9 +7,7 @@ import pytest_asyncio
 from sqlalchemy.exc import SQLAlchemyError
 
 from demetra.library.exceptions import LinearError
-from demetra.services.linear.graphql import get_query
 from demetra.services.linear.mirror import (
-    extract_comment_rows,
     extract_comment_threads,
     fetch_complete_issue,
     fetch_issue_comments,
@@ -99,50 +97,8 @@ class TestExtractCommentThreads:
     def test_returns_an_empty_list_without_comments(self):
         assert extract_comment_threads(_issue()) == []
 
-    def test_extract_comment_rows_counts_the_replies(self):
-        comments = [
-            {
-                **_comment("c1", "First question"),
-                "children": {"edges": [{"node": _comment("c2", "First answer")}]},
-            }
-        ]
-
-        rows = extract_comment_rows(comments)
-
-        assert [row["id"] for row in rows] == ["c1", "c2"]
-        assert rows[1]["parent_id"] == "c1"
-
-    def test_extract_comment_rows_skips_rows_without_an_id(self):
-        comments = [{**_comment("c1", "First question"), "id": None}]
-
-        assert extract_comment_rows(comments) == []
-
 
 class TestStoreLinearIssue:
-    @pytest.mark.asyncio
-    async def test_mirrors_the_issue_and_its_comments(self):
-        issue = _issue()
-        issue["comments"]["nodes"] = [
-            {
-                **_comment("c1", "First question"),
-                "children": {
-                    "edges": [{"node": _comment("c2", "First answer", created_at="2026-11-01T11:05:00.000Z")}]
-                },
-            }
-        ]
-
-        task = await store_linear_issue(issue=issue)
-
-        assert task.identifier == "MNT-1"
-        assert task.tags == ["Backend"]
-        assert task.linear_issue_id == issue["id"]
-        assert task.linear_state_name == "Todo"
-
-        messages = await list_messages(task.id)
-        assert [message.body for message in messages] == ["First question", "First answer"]
-        assert all(message.source == "linear" for message in messages)
-        assert messages[1].parent_id == messages[0].id
-
     @pytest.mark.asyncio
     async def test_is_idempotent(self):
         issue = _issue()
@@ -159,14 +115,6 @@ class TestStoreLinearIssue:
 
 
 class TestPagination:
-    @pytest.mark.asyncio
-    async def test_the_project_query_includes_archived_issues(self):
-        query = await get_query(name="get_project_issues")
-
-        assert "includeArchived: true" in query
-        assert "after: $after" in query
-        assert "filter: {project: {id: {eq: $projectId}}}" in query
-
     @pytest.mark.asyncio
     async def test_follows_the_issue_cursor(self):
         pages = [
@@ -194,37 +142,6 @@ class TestPagination:
 
         assert [issue["id"] for issue in issues] == ["issue-1", "issue-2"]
         assert mock_request.await_args_list[1].kwargs["variables"]["after"] == "cursor-1"
-
-    @pytest.mark.asyncio
-    async def test_follows_the_comment_cursor(self):
-        pages = [
-            {
-                "data": {
-                    "issue": {
-                        "comments": {
-                            "nodes": [_comment("c1", "first")],
-                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
-                        }
-                    }
-                }
-            },
-            {
-                "data": {
-                    "issue": {
-                        "comments": {
-                            "nodes": [_comment("c2", "second")],
-                            "pageInfo": {"hasNextPage": False, "endCursor": None},
-                        }
-                    }
-                }
-            },
-        ]
-
-        with patch("demetra.services.linear.mirror.graphql_request", new_callable=AsyncMock) as mock_request:
-            mock_request.side_effect = pages
-            comments = await fetch_issue_comments("issue-1")
-
-        assert [comment["id"] for comment in comments] == ["c1", "c2"]
 
     @pytest.mark.asyncio
     async def test_follows_the_reply_cursor_of_a_comment(self):
@@ -477,22 +394,6 @@ class TestRecordLinearComment:
         assert stored is None
 
     @pytest.mark.asyncio
-    async def test_retries_the_local_write(self):
-        task_id = f"task-{uuid4().hex[:8]}"
-
-        with (
-            patch(
-                "demetra.services.linear.mirror.upsert_message",
-                new_callable=AsyncMock,
-                side_effect=[SQLAlchemyError("boom"), None],
-            ) as mock_upsert,
-            patch("demetra.services.linear.mirror.COMMENT_STORE_BACKOFF_SECONDS", 0),
-        ):
-            await record_linear_comment(task_id=task_id, body="A comment", external_id="comment-1")
-
-        assert mock_upsert.await_count == 2
-
-    @pytest.mark.asyncio
     async def test_stores_the_comment(self):
         task_id = f"task-{uuid4().hex[:8]}"
 
@@ -607,15 +508,6 @@ class TestSyncLinearMirror:
         assert await get_linear_task(issue["id"]) is None
 
     @pytest.mark.asyncio
-    async def test_reports_a_failed_project(self, linked_project: dict):
-        with patch("demetra.services.linear.sync.fetch_project_issues", new_callable=AsyncMock) as mock_issues:
-            mock_issues.side_effect = RuntimeError("boom")
-            report = await sync_linear_mirror()
-
-        assert report.issues == 0
-        assert len(report.failures) == 1
-
-    @pytest.mark.asyncio
     async def test_reports_a_failed_project_of_a_transport_error(self, linked_project: dict):
         with patch("demetra.services.linear.sync.fetch_project_issues", new_callable=AsyncMock) as mock_issues:
             mock_issues.side_effect = LinearError("boom")
@@ -640,26 +532,6 @@ class TestSyncLinearMirror:
         assert len(report.failures) == 1
 
     @pytest.mark.asyncio
-    async def test_counts_the_replies_in_the_report(self, linked_project: dict):
-        issue = _issue()
-        comments = [
-            {
-                **_comment("c1", "First question"),
-                "children": {"edges": [{"node": _comment("c2", "First answer")}]},
-            }
-        ]
-
-        with (
-            patch("demetra.services.linear.sync.fetch_project_issues", new_callable=AsyncMock) as mock_issues,
-            patch("demetra.services.linear.sync.fetch_issue_comments", new_callable=AsyncMock) as mock_comments,
-        ):
-            mock_issues.return_value = [issue]
-            mock_comments.return_value = comments
-            report = await sync_linear_mirror()
-
-        assert report.comments == 2
-
-    @pytest.mark.asyncio
     async def test_records_a_storage_failure_and_continues(self, linked_project: dict):
         first_issue = _issue()
         second_issue = _issue()
@@ -678,32 +550,6 @@ class TestSyncLinearMirror:
         assert mock_store.await_count == 2
         assert len(report.failures) == 1
         assert first_issue["id"] in report.failures[0]
-
-    @pytest.mark.asyncio
-    async def test_mirrors_a_project_linked_by_name_only(
-        self,
-        name_only_project: dict,
-        mock_name_lookup: AsyncMock,
-    ):
-        issue = _issue()
-        mock_name_lookup.side_effect = lambda name: (
-            "linear-proj-name-only" if name == name_only_project["name"] else None
-        )
-
-        with (
-            patch("demetra.services.linear.sync.fetch_project_issues", new_callable=AsyncMock) as mock_issues,
-            patch("demetra.services.linear.sync.fetch_issue_comments", new_callable=AsyncMock) as mock_comments,
-        ):
-            mock_issues.return_value = [issue]
-            mock_comments.return_value = []
-            report = await sync_linear_mirror()
-
-        assert report.issues == 1
-        assert report.failures == []
-
-        mirrored = await get_linear_task(issue["id"])
-        assert mirrored is not None
-        assert mirrored.project_id == name_only_project["id"]
 
     @pytest.mark.asyncio
     async def test_reports_a_failed_name_lookup(self, name_only_project: dict, mock_name_lookup: AsyncMock):

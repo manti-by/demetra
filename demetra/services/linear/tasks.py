@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -215,6 +216,45 @@ async def get_issues_by_state(
 
         tasks.append(_build_linear_task(issue, project_id=project_id, user_id=user_id))
     return tasks
+
+
+async def get_issue_ids_by_state(*, state_name: str, updated_since: datetime | None = None) -> list[str]:
+    """Fetch the ids of the issues in one Linear workflow state.
+
+    Only the ids are read, so a large terminal column (Done) costs one small
+    page per 100 issues instead of the full issue payload with its comments.
+    ``updated_since`` narrows the read to issues changed since then: moving a
+    ticket into the state updates it, so an incremental poll still sees every
+    new arrival. Every page is walked with a cursor.
+
+    Args:
+        state_name: The workflow state name, e.g. ``"done"``.
+        updated_since: Only return issues updated at or after this time, or
+            None to read the whole state.
+
+    Returns:
+        list[str]: The Linear ids of the matching issues.
+    """
+    environment = SessionEnvironment(project_environment={}, user_environment={})
+    issue_filter: dict = {"state": {"id": {"eq": environment.linear_state(name=state_name)}}}
+    if updated_since is not None:
+        issue_filter["updatedAt"] = {"gte": updated_since.isoformat()}
+    query = await service.get_query(name="get_issue_ids")
+
+    issue_ids: list[str] = []
+    after: str | None = None
+    while True:
+        variables: dict = {"filter": issue_filter}
+        if after is not None:
+            variables["after"] = after
+        result = await service.graphql_request(query=query, variables=variables)
+        page = result.get("data", {}).get("issues", {})
+        issue_ids.extend(node["id"] for node in page.get("nodes", []))
+        page_info = page.get("pageInfo") or {}
+        after = page_info.get("endCursor")
+        if not page_info.get("hasNextPage") or not after:
+            break
+    return issue_ids
 
 
 async def get_todo_issues(project_name: str | None = None, *, user_id: str | None = None) -> list[LinearTask]:

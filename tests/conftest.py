@@ -331,17 +331,6 @@ def linear_graphql_response_success(linear_issue_id: str, linear_identifier: str
 
 
 @pytest.fixture
-def linear_graphql_response_failure() -> dict:
-    return {
-        "data": {
-            "issueCreate": {
-                "success": False,
-            }
-        }
-    }
-
-
-@pytest.fixture
 def llm_processed_data() -> dict:
     return {
         "title": fake.sentence(nb_words=4),
@@ -657,17 +646,6 @@ def mock_linked_projects():
 
 
 @pytest.fixture
-def graphql_update_failure_response() -> dict:
-    return {
-        "data": {
-            "issueUpdate": {
-                "success": False,
-            }
-        }
-    }
-
-
-@pytest.fixture
 def graphql_comment_success_response() -> dict:
     return {
         "data": {
@@ -729,16 +707,6 @@ def graphql_create_ticket_no_issue_response() -> dict:
             }
         }
     }
-
-
-@pytest.fixture
-def graphql_get_issue_by_id_response(linear_task_data_demetra: dict) -> dict:
-    return {"data": {"issue": linear_task_data_demetra}}
-
-
-@pytest.fixture
-def graphql_get_issue_by_id_response_with_labels(linear_task_data_with_labels: dict) -> dict:
-    return {"data": {"issue": linear_task_data_with_labels}}
 
 
 @pytest.fixture

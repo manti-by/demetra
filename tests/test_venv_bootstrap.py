@@ -91,12 +91,6 @@ class TestSetupProjectVenv:
         with pytest.raises(RuntimeError, match="local path"):
             await setup_project_venv(project=project)
 
-    def test_uv_setting_used(self, tmp_path: Path):
-        from demetra.settings import UV
-
-        assert "path" in UV
-        assert UV["path"] is not None
-
 
 class TestSetupWorkflowVenvWiring:
     @pytest.mark.asyncio

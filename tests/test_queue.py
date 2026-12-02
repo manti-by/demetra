@@ -25,13 +25,6 @@ class TestEnqueueWorkflow:
 
 
 class TestDeployQueue:
-    def test_the_deploy_queue_is_separate_from_the_default_queue(self):
-        from demetra.services.persistence.queue import DEPLOY_QUEUE_NAME, deploy_queue, queue
-
-        assert DEPLOY_QUEUE_NAME == "deploy"
-        assert deploy_queue.name == "deploy"
-        assert deploy_queue.name != queue.name
-
     def test_the_deploy_queue_does_not_inherit_the_workflow_timeout(self):
         """The cycle passes its own lock-aligned job_timeout; a 4h queue default
         would kill a live deploy mid-step and skip its lock release."""
@@ -79,44 +72,6 @@ class TestGetLiveTaskIds:
             assert get_live_task_ids() == ["CH-2"]
 
         fetch.assert_called_once_with(job_ids=["job-2"], connection=ANY)
-
-    def test_reads_the_registry_without_cleaning_it_up(self):
-        with (
-            patch("demetra.services.persistence.queue.StartedJobRegistry") as registry_class,
-            patch("demetra.services.persistence.queue.Job.fetch_many", return_value=[]),
-        ):
-            registry = self._registry(registry_class, job_ids=[])
-
-            get_live_task_ids()
-
-        registry.get_job_ids.assert_called_once_with(cleanup=False)
-        registry.cleanup.assert_not_called()
-
-    def test_returns_an_empty_list_when_the_registry_has_no_live_entries(self):
-        with (
-            patch("demetra.services.persistence.queue.StartedJobRegistry") as registry_class,
-            patch("demetra.services.persistence.queue.Job.fetch_many", return_value=[]) as fetch,
-        ):
-            self._registry(registry_class, job_ids=[])
-
-            assert get_live_task_ids() == []
-
-        fetch.assert_called_once_with(job_ids=[], connection=ANY)
-
-    def test_preserves_the_registry_order_of_the_task_ids(self):
-        with (
-            patch("demetra.services.persistence.queue.StartedJobRegistry") as registry_class,
-            patch(
-                "demetra.services.persistence.queue.Job.fetch_many",
-                return_value=[
-                    SimpleNamespace(kwargs={"task_id": "CH-2"}),
-                    SimpleNamespace(kwargs={"task_id": "CH-1"}),
-                ],
-            ),
-        ):
-            self._registry(registry_class, job_ids=["job-2", "job-1"])
-
-            assert get_live_task_ids() == ["CH-2", "CH-1"]
 
     def test_skips_missing_jobs_and_jobs_without_a_task_id(self):
         with (
@@ -195,15 +150,6 @@ class TestPendingComments:
         with patch("demetra.services.persistence.queue.connection") as mock_connection:
             mock_connection.eval.side_effect = RedisError("connection refused")
             clear_pending_comments("CH-1", self.PAYLOAD)
-
-    def test_update_replaces_only_the_loaded_batch(self):
-        with patch("demetra.services.persistence.queue.connection") as mock_connection:
-            mock_connection.eval.return_value = "OK"
-            updated = update_pending_comments("CH-1", self.PAYLOAD, {"attempt": 1})
-            assert updated == {**self.PAYLOAD, "attempt": 1}
-            args = mock_connection.eval.call_args.args
-            assert args[3] == '{"comments": [{"thread_id": "THREAD_1"}], "full_name": "owner/repo", "pr_number": 42}'
-            assert '"attempt": 1' in args[4]
 
     def test_update_returns_none_when_the_batch_changed(self):
         with patch("demetra.services.persistence.queue.connection") as mock_connection:

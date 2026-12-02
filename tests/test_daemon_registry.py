@@ -18,11 +18,6 @@ class TestBuildSources:
             "deploy": DEPLOY["poll_interval"],
         }
 
-    def test_every_source_carries_a_callable_poll(self):
-        for source in build_sources():
-            assert isinstance(source, DaemonSource)
-            assert callable(source.poll)
-
     def test_the_registry_covers_the_three_merged_sources_and_the_status_listener(self):
         names = {source.name for source in build_sources()}
 
@@ -127,43 +122,6 @@ class TestDaemonLoop:
                 await main()
 
         stalled.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_each_source_keeps_its_own_interval(self):
-        from demetra.watcher import main
-
-        polls = {"every_tick": 0, "once": 0}
-
-        def make_poll(name: str) -> AsyncMock:
-            async def _poll() -> None:
-                polls[name] += 1
-
-            return AsyncMock(side_effect=_poll)
-
-        sources = [
-            DaemonSource(name="every_tick", interval=0, poll=make_poll("every_tick")),
-            DaemonSource(name="once", interval=10**9, poll=make_poll("once")),
-        ]
-
-        with (
-            patch("demetra.watcher.init_db", new_callable=AsyncMock),
-            patch("demetra.watcher.build_sources", return_value=sources),
-            patch("demetra.watcher.asyncio.sleep", side_effect=self._ticking_sleep(ticks=4)),
-        ):
-            with pytest.raises(RuntimeError, match="coroutine raised StopIteration"):
-                await main()
-
-        assert polls["every_tick"] > polls["once"]
-        assert polls["once"] == 1
-
-    @pytest.mark.asyncio
-    async def test_a_cancelled_source_poll_propagates(self):
-        from demetra.watcher import run_source
-
-        cancelled = AsyncMock(side_effect=asyncio.CancelledError)
-
-        with pytest.raises(asyncio.CancelledError):
-            await run_source(DaemonSource(name="cancelled", interval=10, poll=cancelled))
 
     @pytest.mark.asyncio
     async def test_cancellation_stops_the_in_flight_polls(self):

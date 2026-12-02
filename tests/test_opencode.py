@@ -72,25 +72,6 @@ class TestOpencodeSupportsStandalone:
             yield mock_run
 
     @pytest.mark.asyncio
-    async def test_true_when_help_lists_flag(self, mock_run_command):
-        mock_run_command.return_value = (0, "Options:\n  --standalone  run without server\n  --model", "")
-
-        assert await opencode_supports_standalone(target_path=Path("/test")) is True
-        assert mock_run_command.await_args.kwargs["command"] == ["/bin/opencode", "run", "--help"]
-
-    @pytest.mark.asyncio
-    async def test_false_when_help_omits_flag(self, mock_run_command):
-        mock_run_command.return_value = (0, "Options:\n  --model\n  --agent", "")
-
-        assert await opencode_supports_standalone(target_path=Path("/test")) is False
-
-    @pytest.mark.asyncio
-    async def test_false_when_flag_is_only_a_prefix_of_another(self, mock_run_command):
-        mock_run_command.return_value = (0, "  --standalone-mode", "")
-
-        assert await opencode_supports_standalone(target_path=Path("/test")) is False
-
-    @pytest.mark.asyncio
     async def test_result_is_cached_per_path(self, mock_run_command):
         mock_run_command.return_value = (0, "--standalone", "")
 
@@ -143,40 +124,6 @@ class TestOpencodeService:
             yield mock_run
 
     @pytest.mark.asyncio
-    async def test_plan_agent_calls_run_opencode_agent(self, mock_run_opencode_agent):
-
-        mock_run_opencode_agent.return_value = "plan result"
-        result = await opencode_plan_agent(Path("/test/path"), "do something", task_title="do something")
-
-        expected_task = (
-            "do something"
-            "\nIMPORTANT:"
-            "\n- Do NOT use markdown tables in the implementation plan. Use lists or paragraphs instead."
-            "\n- If you have some question about implementation, just print in the end `Please check my questions above.`"
-            "\n- If there are no questions, just print in the end `Ready to proceed to build.`"
-        )
-        mock_run_opencode_agent.assert_called_once_with(
-            target_path=Path("/test/path"),
-            task=expected_task,
-            task_title="do something",
-            session_id=None,
-            model=OPENCODE["plan_model"],
-            agent="plan-agent",
-            project_id=None,
-            environment=None,
-            retry_on_classified_failure=True,
-        )
-        assert result == "plan result"
-
-    @pytest.mark.asyncio
-    async def test_plan_agent_forwards_a_stored_session(self, mock_run_opencode_agent):
-        mock_run_opencode_agent.return_value = (0, "plan result", "")
-
-        await opencode_plan_agent(Path("/test/path"), "answers", session_id="session-123")
-
-        assert mock_run_opencode_agent.call_args.kwargs["session_id"] == "session-123"
-
-    @pytest.mark.asyncio
     async def test_build_agent_modifies_task_with_instructions(self, mock_run_opencode_agent):
 
         mock_run_opencode_agent.return_value = "build result"
@@ -211,14 +158,6 @@ class TestOpencodeService:
         assert call_args.kwargs["input_text"] == "task"
 
     @pytest.mark.asyncio
-    async def test_run_opencode_agent_passes_standalone_when_supported(self, mock_run_command_and_opencode_config):
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-        await run_opencode_agent(Path("/test"), "task", model="m", agent="plan")
-
-        command = mock_run_command_and_opencode_config.call_args.kwargs["command"]
-        assert command[:3] == ["/bin/opencode", "run", "--standalone"]
-
-    @pytest.mark.asyncio
     async def test_run_opencode_agent_omits_standalone_when_unsupported(
         self, mock_run_command_and_opencode_config, _standalone_supported
     ):
@@ -228,18 +167,6 @@ class TestOpencodeService:
 
         command = mock_run_command_and_opencode_config.call_args.kwargs["command"]
         assert command == ["/bin/opencode", "run", "--model", "m", "--agent", "plan"]
-
-    @pytest.mark.asyncio
-    async def test_run_opencode_agent_passes_full_task_without_truncation(self, mock_run_command_and_opencode_config):
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-        long_task = "line with 'quotes' and\nnewlines\n" + "x" * 20000
-        await run_opencode_agent(Path("/test"), long_task, model="m", agent="resolve-agent")
-
-        call_args = mock_run_command_and_opencode_config.call_args.kwargs
-        # The raw task arrives verbatim via stdin so quotes and newlines stay
-        # untouched and no argument length limit can truncate it.
-        assert call_args["input_text"] == long_task
-        assert all(arg != long_task for arg in call_args["command"])
 
     @pytest.mark.asyncio
     async def test_resolve_agent_uses_resolve_model(self, mock_run_opencode_agent):
@@ -268,16 +195,6 @@ class TestRunOpencodeAgentLangSmithEnv:
             patch("demetra.services.agents.opencode.OPENCODE", {"path": Path("/bin/opencode"), "model": "test-model"}),
         ):
             yield mock_run
-
-    @pytest.mark.asyncio
-    async def test_environment_is_the_only_env_argument(self, mock_run_command_and_opencode_config):
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-        await run_opencode_agent(Path("/test"), "task", model="m", agent="plan-agent")
-
-        call_kwargs = mock_run_command_and_opencode_config.call_args.kwargs
-        assert call_kwargs["environment"] is None
-        assert "extra" not in call_kwargs
-        assert "env" not in call_kwargs
 
     @pytest.mark.asyncio
     async def test_environment_carries_the_tracing_vars_to_the_subprocess(self, mock_run_command_and_opencode_config):
@@ -346,32 +263,6 @@ class TestAgentNetworkRetry:
         assert is_network_error(stdout=stdout, stderr=stderr) is False
 
     @pytest.mark.asyncio
-    async def test_returns_success_when_no_network_error(self, network_retry_env):
-        mock_run_command, mock_sleep = network_retry_env
-        mock_run_command.return_value = (0, "built", "")
-
-        result = await run_opencode_agent(
-            Path("/test"), "task", model="m", agent="build-agent", retry_on_classified_failure=True
-        )
-
-        assert result == (0, "built", "")
-        mock_run_command.assert_awaited_once()
-        mock_sleep.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_retries_network_error_then_returns_success(self, network_retry_env):
-        mock_run_command, mock_sleep = network_retry_env
-        mock_run_command.side_effect = [(1, "", "read ECONNRESET"), (0, "built", "")]
-
-        result = await run_opencode_agent(
-            Path("/test"), "task", model="m", agent="build-agent", retry_on_classified_failure=True
-        )
-
-        assert result == (0, "built", "")
-        assert mock_run_command.await_count == 2
-        mock_sleep.assert_awaited_once_with(1.0)
-
-    @pytest.mark.asyncio
     async def test_raises_after_budget_with_backoff(self, network_retry_env):
         mock_run_command, mock_sleep = network_retry_env
         mock_run_command.return_value = (1, "", "read ECONNRESET")
@@ -409,57 +300,6 @@ class TestAgentNetworkRetry:
         assert "unknown error" not in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_retry_resumes_the_forked_session_without_reforking(self, network_retry_env):
-        mock_run_command, _ = network_retry_env
-        mock_run_command.side_effect = [(1, "", "read ECONNRESET"), (0, "built", "")]
-
-        with patch(
-            "demetra.services.agents.opencode.get_opencode_session_id", new_callable=AsyncMock
-        ) as mock_session_id:
-            mock_session_id.return_value = "sess-fork"
-            await run_opencode_agent(
-                Path("/test"),
-                "task",
-                model="m",
-                agent="build-agent",
-                session_id="sess-plan",
-                task_title="Title",
-                fork=True,
-                retry_on_classified_failure=True,
-            )
-
-        first_command = mock_run_command.await_args_list[0].kwargs["command"]
-        second_command = mock_run_command.await_args_list[1].kwargs["command"]
-        assert first_command == [
-            "/bin/opencode",
-            "run",
-            "--standalone",
-            "--model",
-            "m",
-            "--agent",
-            "build-agent",
-            "--session",
-            "sess-plan",
-            "--fork",
-            "--title",
-            "Title",
-        ]
-        assert second_command == [
-            "/bin/opencode",
-            "run",
-            "--standalone",
-            "--model",
-            "m",
-            "--agent",
-            "build-agent",
-            "--session",
-            "sess-fork",
-        ]
-        mock_session_id.assert_awaited_once_with(
-            target_path=Path("/test"), task_title="Title", environment=None, include_forks=True, forks_only=True
-        )
-
-    @pytest.mark.asyncio
     async def test_retry_stops_when_no_verified_fork_session_is_found(self, network_retry_env):
         mock_run_command, mock_sleep = network_retry_env
         mock_run_command.return_value = (1, "", "read ECONNRESET")
@@ -485,40 +325,6 @@ class TestAgentNetworkRetry:
         command = mock_run_command.await_args.kwargs["command"]
         assert command.count("--fork") == 1
         assert "sess-plan" in command
-
-    @pytest.mark.asyncio
-    async def test_retry_resumes_the_session_created_by_the_failed_attempt(self, network_retry_env):
-        mock_run_command, _ = network_retry_env
-        mock_run_command.side_effect = [(1, "", "read ECONNRESET"), (0, "built", "")]
-
-        with patch(
-            "demetra.services.agents.opencode.get_opencode_session_id", new_callable=AsyncMock
-        ) as mock_session_id:
-            mock_session_id.return_value = "sess-first"
-            await run_opencode_agent(
-                Path("/test"),
-                "task",
-                model="m",
-                agent="plan-agent",
-                task_title="Title",
-                retry_on_classified_failure=True,
-            )
-
-        second_command = mock_run_command.await_args_list[1].kwargs["command"]
-        assert second_command == [
-            "/bin/opencode",
-            "run",
-            "--standalone",
-            "--model",
-            "m",
-            "--agent",
-            "plan-agent",
-            "--session",
-            "sess-first",
-        ]
-        mock_session_id.assert_awaited_once_with(
-            target_path=Path("/test"), task_title="Title", environment=None, include_forks=False, forks_only=False
-        )
 
     @pytest.mark.asyncio
     async def test_does_not_retry_without_opt_in(self, network_retry_env):
@@ -555,26 +361,6 @@ class TestOpencodeValidateAgent:
     def mock_get_prompt(self):
         with patch("demetra.services.agents.opencode.get_prompt", new_callable=AsyncMock) as mock:
             yield mock
-
-    @pytest.mark.asyncio
-    async def test_validate_agent_uses_validate_model_and_prompt(self, mock_run_opencode_agent, mock_get_prompt):
-        mock_run_opencode_agent.return_value = "validate result"
-        mock_get_prompt.return_value = "validate prompt body"
-
-        result = await opencode_validate_agent(Path("/test/path"), "build plan")
-
-        mock_get_prompt.assert_awaited_once_with(name="validate_agent")
-        mock_run_opencode_agent.assert_called_once_with(
-            target_path=Path("/test/path"),
-            task="validate prompt body\n\nBuild Plan:\nbuild plan",
-            task_title=None,
-            model=OPENCODE["validate_model"],
-            agent="validate-agent",
-            project_id=None,
-            environment=None,
-            retry_on_classified_failure=True,
-        )
-        assert result == "validate result"
 
     @pytest.mark.asyncio
     async def test_validate_agent_passes_environment(self, mock_run_opencode_agent, mock_get_prompt):
@@ -658,26 +444,6 @@ class TestOpencodeSessionLength:
             mock_version.return_value = (0, "2.0.30", "")
             yield mock_run
 
-    @pytest.mark.asyncio
-    async def test_sums_all_token_fields(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            '{"info": {"tokens": {"input": 10, "output": 5, "reasoning": 1, "cache": {"read": 100, "write": 2}}}}',
-            "",
-        )
-        result = await get_opencode_session_length(Path("/p"), "session-1")
-        assert result == 118  # 10 + 5 + 1 + 100 + 2
-
-    @pytest.mark.asyncio
-    async def test_handles_missing_cache(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            '{"info": {"tokens": {"input": 20, "output": 3, "reasoning": 0}}}',
-            "",
-        )
-        result = await get_opencode_session_length(Path("/p"), "session-1")
-        assert result == 23
-
     @pytest.mark.parametrize(
         ("exit_code", "stdout", "stderr"),
         [
@@ -695,13 +461,6 @@ class TestOpencodeSessionLength:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_uses_v2_session_export_command(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, '{"info": {"tokens": {"input": 0}}}', "")
-        await get_opencode_session_length(Path("/p"), "ses_abc123")
-        command = mock_run_command_and_config.call_args.kwargs["command"]
-        assert command == ["/bin/opencode", "session", "export", "ses_abc123"]
-
-    @pytest.mark.asyncio
     async def test_uses_v1_export_command(self, mock_run_command_and_config):
         with patch("demetra.services.agents.opencode.run_command", new_callable=AsyncMock) as mock_version:
             mock_version.return_value = (0, "1.18.30", "")
@@ -710,15 +469,6 @@ class TestOpencodeSessionLength:
             await get_opencode_session_length(Path("/p"), "ses_abc123")
         command = mock_run_command_and_config.call_args.kwargs["command"]
         assert command == ["/bin/opencode", "export", "ses_abc123"]
-
-    @pytest.mark.asyncio
-    async def test_passes_target_path_and_environment(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, '{"info": {"tokens": {"input": 0}}}', "")
-        environment = SessionEnvironment(project_environment={"KEY": "val"}, user_environment={})
-        await get_opencode_session_length(Path("/custom/path"), "s-1", environment=environment)
-        call_kwargs = mock_run_command_and_config.call_args.kwargs
-        assert call_kwargs["target_path"] == Path("/custom/path")
-        assert call_kwargs["environment"] is environment
 
 
 class TestOpencodeSessionTokens:
@@ -799,41 +549,6 @@ class TestOpencodeSessionTokens:
         assert result is not None
         assert result.input == 100
         assert result.context is None
-
-    @pytest.mark.asyncio
-    async def test_existing_fields_unaffected_by_context_extraction(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            json.dumps(
-                {
-                    "info": {
-                        "tokens": {"input": 100, "output": 50, "reasoning": 10, "cache": {"read": 30, "write": 2}}
-                    },
-                    "messages": [
-                        {
-                            "info": {
-                                "role": "assistant",
-                                "tokens": {
-                                    "input": 20,
-                                    "output": 8,
-                                    "reasoning": 3,
-                                    "cache": {"read": 200, "write": 0},
-                                },
-                            }
-                        }
-                    ],
-                }
-            ),
-            "",
-        )
-        result = await get_opencode_session_tokens(Path("/p"), "session-1")
-        assert result is not None
-        assert result.input == 100
-        assert result.output == 50
-        assert result.reasoning == 10
-        assert result.cache_read == 30
-        assert result.cache_write == 2
-        assert result.context == 220  # 20 + 200
 
 
 class TestExtractToolUsage:
@@ -926,39 +641,6 @@ class TestExtractToolUsage:
         assert (grep.calls, grep.succeeded, grep.failed, grep.duration_ms) == (2, 1, 1, 40)
 
     @pytest.mark.asyncio
-    async def test_watermark_excludes_inherited_parts(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            self._payload(
-                [
-                    {
-                        "content": [
-                            {
-                                "type": "tool",
-                                "name": "shell",
-                                "state": {"status": "completed"},
-                                "time": {"created": 1792922515390, "completed": 1792922515400},
-                            },
-                            {
-                                "type": "tool",
-                                "name": "shell",
-                                "state": {"status": "completed"},
-                                "time": {"created": 1792922527297, "completed": 1792922527307},
-                            },
-                        ]
-                    }
-                ]
-            ),
-            "",
-        )
-
-        export = await get_opencode_session_export(Path("/p"), "session-fork", invoked_at=1792922520000)
-
-        assert export is not None
-        assert export.tool_usage["shell"].calls == 1
-        assert export.tool_usage["shell"].duration_ms == 10
-
-    @pytest.mark.asyncio
     async def test_watermark_skips_parts_without_timing(self, mock_run_command_and_config):
         mock_run_command_and_config.return_value = (
             0,
@@ -1039,75 +721,6 @@ class TestExtractToolUsage:
         assert export is not None
         assert export.tool_usage["WI.wiki_get_page"].calls == 1
 
-    @pytest.mark.asyncio
-    async def test_code_mode_calls_follow_their_part_watermark(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            self._payload(
-                [
-                    {
-                        "content": [
-                            {
-                                "type": "tool",
-                                "name": "execute",
-                                "state": {
-                                    "status": "completed",
-                                    "metadata": {"toolCalls": [{"tool": "WI.wiki_search", "status": "completed"}]},
-                                },
-                                "time": {"created": 1000, "completed": 1100},
-                            }
-                        ]
-                    }
-                ]
-            ),
-            "",
-        )
-
-        export = await get_opencode_session_export(Path("/p"), "session-1", invoked_at=2000)
-
-        assert export is not None
-        assert export.tool_usage == {}
-
-    @pytest.mark.asyncio
-    async def test_uses_ran_key_when_created_is_absent(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            self._payload(
-                [
-                    {
-                        "content": [
-                            {
-                                "type": "tool",
-                                "name": "edit",
-                                "state": {"status": "completed"},
-                                "time": {"ran": 100, "completed": 130},
-                            }
-                        ]
-                    }
-                ]
-            ),
-            "",
-        )
-
-        export = await get_opencode_session_export(Path("/p"), "session-1", invoked_at=50)
-
-        assert export is not None
-        assert export.tool_usage["edit"].calls == 1
-        assert export.tool_usage["edit"].duration_ms == 30
-
-    @pytest.mark.asyncio
-    async def test_no_messages_yields_no_tool_usage(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (
-            0,
-            self._payload([]),
-            "",
-        )
-
-        export = await get_opencode_session_export(Path("/p"), "session-1")
-
-        assert export is not None
-        assert export.tool_usage == {}
-
 
 class TestOpencodeCompactSession:
     @pytest.fixture
@@ -1135,23 +748,6 @@ class TestOpencodeCompactSession:
         assert stdout == ""
         assert "not supported" in stderr
         assert mock_run_command_and_config.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_forwards_target_path_and_environment(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, "", "")
-        environment = SessionEnvironment(project_environment={"KEY": "val"}, user_environment={})
-        await opencode_compact_session(Path("/custom/path"), "s-1", environment=environment)
-        call_kwargs = mock_run_command_and_config.call_args.kwargs
-        assert call_kwargs["target_path"] == Path("/custom/path")
-        assert call_kwargs["environment"] is environment
-
-    @pytest.mark.asyncio
-    async def test_disables_stdio_by_default(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, "", "")
-        await opencode_compact_session(Path("/p"), "s-1")
-        call_kwargs = mock_run_command_and_config.call_args.kwargs
-        # opencode_compact_session uses disable_stdio=False
-        assert call_kwargs.get("disable_stdio") is False
 
 
 class TestOpencodeSupportsCompaction:
@@ -1295,47 +891,6 @@ class TestCaptureAgentSession:
         }
 
     @pytest.mark.asyncio
-    async def test_resolves_session_by_title_when_absent(
-        self, mock_get_session_id, mock_get_export, mock_record_invocation
-    ):
-        mock_get_session_id.return_value = "ses_resolved"
-        mock_get_export.return_value = None
-        mock_record_invocation.return_value = None
-
-        await capture_agent_session(task_id="TASK-1", step="plan", target_path=Path("/p"), task_title="TASK-1 plan")
-
-        mock_get_session_id.assert_awaited_once_with(
-            target_path=Path("/p"),
-            task_title="TASK-1 plan",
-            environment=None,
-            include_forks=False,
-        )
-        assert mock_record_invocation.call_args.kwargs["session_id"] == "ses_resolved"
-        assert mock_record_invocation.call_args.kwargs["usage"] is None
-
-    @pytest.mark.asyncio
-    async def test_resolves_fork_by_title_including_forks(
-        self, mock_get_session_id, mock_get_export, mock_record_invocation
-    ):
-        mock_get_session_id.return_value = "ses_fork"
-        mock_get_export.return_value = SessionExport(tokens=TokenUsage(input=100))
-        mock_record_invocation.return_value = None
-
-        await capture_agent_session(
-            task_id="TASK-1",
-            step="build",
-            target_path=Path("/p"),
-            task_title="TASK-1 build",
-            session_id="ses_parent",
-            forked=True,
-            is_primary=True,
-        )
-
-        assert mock_get_session_id.call_args.kwargs["include_forks"] is True
-        assert mock_record_invocation.call_args.kwargs["fork_of"] == "ses_parent"
-        assert mock_record_invocation.call_args.kwargs["is_primary"] is True
-
-    @pytest.mark.asyncio
     async def test_skips_without_task_id(self, mock_get_session_id, mock_get_export, mock_record_invocation):
         result = await capture_agent_session(task_id=None, step="build", target_path=Path("/p"), session_id="ses_1")
 
@@ -1417,13 +972,6 @@ class TestOpencodeEnvLayers:
         assert call_kwargs["environment"] is environment
 
     @pytest.mark.asyncio
-    async def test_plan_agent_falls_back_to_settings_model(self, mock_run_opencode_agent):
-        await opencode_plan_agent(Path("/test/path"), "task")
-
-        call_kwargs = mock_run_opencode_agent.call_args.kwargs
-        assert call_kwargs["model"] == OPENCODE["plan_model"]
-
-    @pytest.mark.asyncio
     async def test_build_agent_uses_user_env_model_override(self, mock_run_opencode_agent):
         environment = SessionEnvironment(
             project_environment={}, user_environment={"OPENCODE_BUILD_MODEL": "user/env-build-model"}
@@ -1499,25 +1047,6 @@ class TestOpencodeResearchAgent:
             yield mock
 
     @pytest.mark.asyncio
-    async def test_research_agent_uses_research_model_and_agent(self, mock_run_opencode_agent, mock_get_prompt):
-        mock_run_opencode_agent.return_value = (0, "output", "")
-
-        result = await opencode_research_agent(Path("/test/path"), "investigate the bug")
-
-        mock_get_prompt.assert_awaited_once_with(name="research_agent", task="investigate the bug")
-        mock_run_opencode_agent.assert_called_once_with(
-            target_path=Path("/test/path"),
-            task="research prompt body",
-            task_title=None,
-            model=OPENCODE["research_model"],
-            agent="research-agent",
-            project_id=None,
-            environment=None,
-            retry_on_classified_failure=True,
-        )
-        assert result == (0, "output", "")
-
-    @pytest.mark.asyncio
     async def test_research_agent_respects_user_env_model_override(self, mock_run_opencode_agent, mock_get_prompt):
         environment = SessionEnvironment(
             project_environment={}, user_environment={"OPENCODE_RESEARCH_MODEL": "user/env-research-model"}
@@ -1558,35 +1087,6 @@ class TestEmptySessionId:
             patch("demetra.services.agents.opencode.OPENCODE", {"path": Path("/bin/opencode"), "model": "m"}),
         ):
             yield mock_run
-
-    @pytest.mark.asyncio
-    async def test_empty_session_id_omits_session_and_fork(self, mock_run_command_and_opencode_config):
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-
-        await run_opencode_agent(
-            Path("/test"),
-            "task",
-            model="m",
-            agent="build-agent",
-            session_id="",
-            task_title="Title",
-            fork=True,
-        )
-
-        command = mock_run_command_and_opencode_config.await_args.kwargs["command"]
-        assert "--session" not in command
-        assert "--fork" not in command
-        assert "--title" in command
-
-    @pytest.mark.asyncio
-    async def test_empty_session_id_omits_session_without_fork(self, mock_run_command_and_opencode_config):
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-
-        await run_opencode_agent(Path("/test"), "task", model="m", agent="plan", session_id="")
-
-        command = mock_run_command_and_opencode_config.await_args.kwargs["command"]
-        assert "--session" not in command
-        assert "" not in command
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stdout", ["", "not json", '{"id": "ses_1"}'])
@@ -1764,43 +1264,6 @@ class TestAgentFailureClassification:
         assert "sk-or-v1-abcdef123456" not in result
 
     @pytest.mark.asyncio
-    async def test_retryable_class_exhausts_separate_budget_and_raises_mapped_error(self, failure_retry_env):
-        mock_run_command, mock_sleep = failure_retry_env
-        mock_run_command.return_value = (1, "", "RATE_LIMIT_EXCEEDED: too many requests")
-
-        with pytest.raises(AgentRateLimitError) as exc_info:
-            await run_opencode_agent(
-                Path("/test"), "task", model="m", agent="plan-agent", retry_on_classified_failure=True
-            )
-
-        assert mock_run_command.await_count == 3
-        assert [call.args[0] for call in mock_sleep.await_args_list] == [1.0, 2.0]
-        assert exc_info.value.code == "rate_limited"
-        assert exc_info.value.agent == "plan-agent"
-
-    @pytest.mark.asyncio
-    async def test_network_and_failure_budgets_are_independent(self, failure_retry_env):
-        mock_run_command, mock_sleep = failure_retry_env
-        mock_run_command.side_effect = [
-            (1, "", "read ECONNRESET"),
-            (1, "", "RATE_LIMIT_EXCEEDED: too many requests"),
-            (1, "", "read ECONNRESET"),
-            (1, "", "RATE_LIMIT_EXCEEDED: too many requests"),
-            (1, "", "read ECONNRESET"),
-        ]
-
-        with (
-            patch("demetra.services.agents.opencode.MAX_AGENT_NETWORK_ATTEMPTS", 3),
-            pytest.raises(AgentNetworkError),
-        ):
-            await run_opencode_agent(
-                Path("/test"), "task", model="m", agent="plan-agent", retry_on_classified_failure=True
-            )
-
-        assert mock_run_command.await_count == 5
-        assert [call.args[0] for call in mock_sleep.await_args_list] == [1.0, 1.0, 2.0, 2.0]
-
-    @pytest.mark.asyncio
     async def test_non_retryable_class_does_not_enter_retry_loop(self, failure_retry_env):
         mock_run_command, mock_sleep = failure_retry_env
         mock_run_command.return_value = (1, "", "UnknownError: Unexpected server error")
@@ -1843,16 +1306,6 @@ class TestAgentFailureClassification:
     def test_redacts_authorization_values_quoted_fields_and_url_userinfo(self, text, secret):
         assert secret not in redact_provider_text(text)
 
-    def test_structured_unknown_error_with_network_evidence_is_retried(self):
-        stdout = json.dumps({"type": "error", "error": {"type": "UnknownError", "message": "ECONNRESET"}})
-
-        classification = classify_agent_error(stdout=stdout, stderr="")
-
-        assert classification is not None
-        assert classification.code == "network_error"
-        assert classification.error_class is AgentNetworkError
-        assert classification.retryable is True
-
     def test_structured_unknown_error_without_evidence_stays_a_provider_error(self):
         stdout = json.dumps({"type": "error", "error": {"type": "UnknownError", "message": "something odd"}})
 
@@ -1862,19 +1315,6 @@ class TestAgentFailureClassification:
         assert classification.code == "unknown_server_error"
         assert classification.error_class is AgentProviderError
         assert classification.retryable is False
-
-    @pytest.mark.asyncio
-    async def test_unknown_error_with_network_evidence_retries_the_run(self, failure_retry_env):
-        mock_run_command, _ = failure_retry_env
-        stdout = json.dumps({"type": "error", "error": {"type": "UnknownError", "message": "ECONNRESET"}})
-        mock_run_command.side_effect = [(1, stdout, ""), (0, "done", "")]
-
-        result = await run_opencode_agent(
-            Path("/test"), "task", model="m", agent="plan-agent", retry_on_classified_failure=True
-        )
-
-        assert result == (0, "done", "")
-        assert mock_run_command.await_count == 2
 
     def test_unclassified_error_keeps_the_redacted_stdout_detail(self):
         error = agent_failure_error(

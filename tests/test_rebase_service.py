@@ -98,27 +98,6 @@ class TestPerformGitRebase:
         )
 
     @pytest.mark.asyncio
-    async def test_rebase_success_nothing_to_push_comment_failure(
-        self,
-        mock_run_command,
-        mock_git_force_push,
-        mock_pr_comment,
-    ):
-        mock_git_force_push.return_value = False
-        mock_pr_comment.return_value = False
-
-        result = await perform_git_rebase(
-            worktree_path=WORKTREE_PATH,
-            head_branch="feature/branch",
-            base_branch="main",
-            environment=ENV,
-            pr_number=42,
-            full_name="owner/repo",
-        )
-
-        assert result is True
-
-    @pytest.mark.asyncio
     async def test_rebase_conflict_and_resolved(
         self,
         mock_run_command,

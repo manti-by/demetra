@@ -389,6 +389,13 @@ describe('SessionStateFlow', () => {
     expect(screen.getByLabelText('Feedback from lint and test')).toHaveAttribute('data-state', 'passed');
   });
 
+  it('stops the loop animation once the session is merged', () => {
+    render(<SessionStateFlow step="merged" feedbackLoops={{ review: 2, test: 1 }} />);
+
+    expect(screen.getByLabelText('Feedback from review')).toHaveAttribute('data-state', 'passed');
+    expect(screen.getByLabelText('Feedback from lint and test')).toHaveAttribute('data-state', 'passed');
+  });
+
   it('blinks a persisted loop while the workflow is still running', () => {
     render(<SessionStateFlow step="validate" feedbackLoops={{ review: 1, test: 0 }} />);
 

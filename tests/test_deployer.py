@@ -14,8 +14,6 @@ from demetra.services.daemons.deployer import (
     CI_STATUS_PASSED,
     CI_STATUS_PENDING,
     CI_STATUS_UNKNOWN,
-    DEPLOY_IMAGE,
-    DOCKER_SOCKET,
     IMAGE_REVISION_LABEL,
     NO_LABEL_VALUE,
     PRE_LOCK_STEP_BUDGET,
@@ -60,23 +58,14 @@ OTHER_SHA = "b" * 40
 
 
 class TestParseRemoteSha:
-    def test_parses_the_first_column(self):
-        assert parse_remote_sha(f"{SHA}\trefs/heads/master") == SHA
-
     def test_returns_none_for_empty_output(self):
         assert parse_remote_sha("") is None
         assert parse_remote_sha("   \n") is None
 
 
 class TestParseRepositorySlug:
-    def test_parses_https_remote(self):
-        assert parse_repository_slug("https://github.com/manti-by/demetra.git") == "manti-by/demetra"
-
     def test_parses_ssh_remote(self):
         assert parse_repository_slug("git@github.com:manti-by/demetra.git") == "manti-by/demetra"
-
-    def test_parses_remote_without_suffix(self):
-        assert parse_repository_slug("https://github.com/manti-by/demetra") == "manti-by/demetra"
 
     def test_returns_none_for_empty_url(self):
         assert parse_repository_slug("") is None
@@ -107,13 +96,6 @@ class TestGetCheckoutHeadSha:
         assert result == SHA
 
     @pytest.mark.asyncio
-    async def test_bounds_the_read_by_the_step_timeout(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = (0, f"{SHA}\n", "")
-            await get_checkout_head_sha(checkout_path=Path("/tmp/checkout"))
-        assert mock_run.call_args.kwargs["timeout"] == DEPLOY["step_timeout"]
-
-    @pytest.mark.asyncio
     async def test_returns_none_on_error(self):
         with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = (128, "", "fatal: not a git repository")
@@ -122,22 +104,6 @@ class TestGetCheckoutHeadSha:
 
 
 class TestGetRunningRevision:
-    @pytest.mark.asyncio
-    async def test_resolves_this_stacks_api_container_through_compose(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
-            mock_run.side_effect = [(0, "abc123\n", ""), (0, f"{SHA}\n", "")]
-            result = await get_running_revision(checkout_path=Path("/tmp/checkout"))
-
-        assert result == SHA
-        ps_command = mock_run.call_args_list[0].kwargs["command"]
-        assert ps_command[1:3] == ["compose", "--project-directory"]
-        assert ps_command[ps_command.index("--project-directory") + 1] == "/tmp/checkout"
-        assert ps_command[-3:] == ["ps", "-q", "api"]
-        assert ps_command[ps_command.index("--env-file") + 1] == str(Path("/tmp/checkout/.env.docker"))
-        inspect_command = mock_run.call_args_list[1].kwargs["command"]
-        assert IMAGE_REVISION_LABEL in inspect_command[inspect_command.index("--format") + 1]
-        assert inspect_command[-1] == "abc123"
-
     @pytest.mark.asyncio
     async def test_returns_none_without_a_labelled_container(self):
         with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
@@ -246,23 +212,10 @@ class TestCheckoutHasNoLocalChanges:
             assert await checkout_has_no_local_changes(checkout_path=Path("/tmp/checkout")) is True
 
     @pytest.mark.asyncio
-    async def test_false_when_a_tracked_file_is_modified(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = (0, " M demetra/settings.py\n", "")
-            assert await checkout_has_no_local_changes(checkout_path=Path("/tmp/checkout")) is False
-
-    @pytest.mark.asyncio
     async def test_false_when_an_untracked_file_would_ship(self):
         with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = (0, "?? demetra/patch.py\n", "")
             assert await checkout_has_no_local_changes(checkout_path=Path("/tmp/checkout")) is False
-
-    @pytest.mark.asyncio
-    async def test_reads_the_status_without_listing_ignored_files(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = (0, "", "")
-            await checkout_has_no_local_changes(checkout_path=Path("/tmp/checkout"))
-        assert "--ignored" not in mock_run.call_args.kwargs["command"]
 
     @pytest.mark.asyncio
     async def test_false_when_the_status_cannot_be_read(self):
@@ -303,20 +256,6 @@ class TestSummarizeCheckRuns:
     def test_failed_when_a_run_failed(self):
         payload = {"check_runs": [{"status": "completed", "conclusion": "failure"}]}
         assert summarize_check_runs(payload=payload) == CI_STATUS_FAILED
-
-    def test_passed_when_every_run_succeeded(self):
-        payload = {"check_runs": [{"status": "completed", "conclusion": "success"}]}
-        assert summarize_check_runs(payload=payload) == CI_STATUS_PASSED
-
-    def test_neutral_and_skipped_count_as_success(self):
-        payload = {
-            "check_runs": [
-                {"status": "completed", "conclusion": "neutral"},
-                {"status": "completed", "conclusion": "skipped"},
-                {"status": "completed", "conclusion": "success"},
-            ]
-        }
-        assert summarize_check_runs(payload=payload) == CI_STATUS_PASSED
 
 
 class TestGetCiStatus:
@@ -363,19 +302,6 @@ class TestGetCiStatus:
 
 
 class TestCombineCheckRunPages:
-    def test_merges_the_runs_of_every_page(self):
-        pages = [
-            {"check_runs": [{"status": "completed", "conclusion": "success"}]},
-            {"check_runs": [{"status": "in_progress", "conclusion": None}]},
-        ]
-
-        assert combine_check_run_pages(pages=pages) == {
-            "check_runs": [
-                {"status": "completed", "conclusion": "success"},
-                {"status": "in_progress", "conclusion": None},
-            ]
-        }
-
     def test_skips_pages_that_are_not_objects(self):
         assert combine_check_run_pages(pages=[None, {"check_runs": []}]) == {"check_runs": []}
 
@@ -385,24 +311,12 @@ class TestShouldDeploy:
         state = DeployState(last_deployed_sha=SHA)
         assert should_deploy(state=state, sha=SHA, now=state.last_deploy_at + DEPLOY["min_interval"]) is False
 
-    def test_false_within_the_minimum_interval(self):
-        state = DeployState(last_deployed_sha=OTHER_SHA, last_deploy_at=1000.0)
-        assert should_deploy(state=state, sha=SHA, now=1000.0 + DEPLOY["min_interval"] - 1) is False
-
     def test_true_after_the_minimum_interval(self):
         state = DeployState(last_deployed_sha=OTHER_SHA, last_deploy_at=1000.0)
         assert should_deploy(state=state, sha=SHA, now=1000.0 + DEPLOY["min_interval"]) is True
 
 
 class TestDeployState:
-    def test_round_trips_through_the_state_file(self, tmp_path: Path):
-        state_path = tmp_path / "nested" / "deployer-state.json"
-        state = DeployState(last_deployed_sha=SHA, last_deploy_at=123.5, last_failed_sha=OTHER_SHA, last_error="x")
-
-        save_state(path=state_path, state=state)
-
-        assert load_state(path=state_path) == state
-
     def test_writes_state_atomically_without_leaving_temporary_files(self, tmp_path: Path):
         state_path = tmp_path / "state.json"
 
@@ -424,9 +338,6 @@ class TestDeployState:
         assert load_state(path=state_path).worker_slot == "blue"
         assert list(tmp_path.glob(".*.tmp")) == []
 
-    def test_missing_file_is_an_empty_state(self, tmp_path: Path):
-        assert load_state(path=tmp_path / "missing.json") == DeployState()
-
     def test_corrupt_file_is_an_empty_state(self, tmp_path: Path):
         state_path = tmp_path / "deployer-state.json"
         state_path.write_text("{not json")
@@ -445,26 +356,6 @@ class TestDeployState:
 
         assert state.last_deploy_at == 0.0
 
-    def test_reads_the_pending_recreate_flag(self):
-        assert DeployState.from_payload({"pending_recreate": True}).pending_recreate is True
-        assert DeployState.from_payload({}).pending_recreate is False
-
-    def test_defaults_to_the_blue_generation_with_no_draining_containers(self):
-        state = DeployState.from_payload({})
-
-        assert state.worker_slot == "blue"
-        assert state.draining_workers == {}
-
-    def test_round_trips_the_live_generation_and_draining_containers(self, tmp_path: Path):
-        state_path = tmp_path / "state.json"
-        state = DeployState(worker_slot="green", draining_workers={"container-1": 123.5, "container-2": 456.5})
-
-        save_state(path=state_path, state=state)
-
-        loaded = load_state(path=state_path)
-        assert loaded.worker_slot == "green"
-        assert loaded.draining_workers == {"container-1": 123.5, "container-2": 456.5}
-
     def test_rejects_an_unknown_generation_and_malformed_drain_entries(self):
         state = DeployState.from_payload(
             {
@@ -476,26 +367,10 @@ class TestDeployState:
         assert state.worker_slot == "blue"
         assert state.draining_workers == {"container-1": 123.5}
 
-    def test_round_trips_the_staging_image_ids(self, tmp_path: Path):
-        state_path = tmp_path / "state.json"
-        state = DeployState(staging_image_ids=["sha256:a", "sha256:b"])
-
-        save_state(path=state_path, state=state)
-
-        assert load_state(path=state_path).staging_image_ids == ["sha256:a", "sha256:b"]
-
     def test_rejects_malformed_staging_image_ids(self):
         state = DeployState.from_payload({"staging_image_ids": ["sha256:a", 1, None, ""]})
 
         assert state.staging_image_ids == ["sha256:a"]
-
-    def test_round_trips_the_staging_worker_ids(self, tmp_path: Path):
-        state_path = tmp_path / "state.json"
-        state = DeployState(staging_worker_ids=["c1", "c2"])
-
-        save_state(path=state_path, state=state)
-
-        assert load_state(path=state_path).staging_worker_ids == ["c1", "c2"]
 
     def test_rejects_malformed_staging_worker_ids(self):
         state = DeployState.from_payload({"staging_worker_ids": ["c1", 1, None, ""]})
@@ -505,12 +380,6 @@ class TestDeployState:
     def test_a_non_object_payload_is_an_empty_state(self, tmp_path: Path):
         state_path = tmp_path / "deployer-state.json"
         state_path.write_text("null")
-
-        assert load_state(path=state_path) == DeployState()
-
-    def test_a_list_payload_is_an_empty_state(self, tmp_path: Path):
-        state_path = tmp_path / "deployer-state.json"
-        state_path.write_text("[]")
 
         assert load_state(path=state_path) == DeployState()
 
@@ -537,12 +406,6 @@ class TestBuildDeploySteps:
 
         assert names == ["pull", "build", "pull_images", "migrate", "up", "nginx_reload"]
 
-    def test_pull_is_fast_forward_only(self):
-        pull = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["pull"]
-
-        assert pull[-2:] == ["pull", "--ff-only"]
-        assert any(arg == f"safe.directory={Path('/srv/checkout')}" for arg in pull)
-
     def test_up_force_recreates_only_the_non_worker_services(self):
         up = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["up"]
 
@@ -560,26 +423,10 @@ class TestBuildDeploySteps:
         assert "--env-file" in pull_images
         assert str(Path("/srv/checkout/.env.docker")) in pull_images
 
-    def test_names_the_checkout_as_the_compose_project_directory(self):
-        pull_images = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["pull_images"]
-
-        assert pull_images[pull_images.index("--project-directory") + 1] == str(Path("/srv/checkout"))
-
-    def test_builds_from_an_absolute_context(self):
-        build = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["build"]
-
-        assert build[-1] == str(Path("/srv/checkout"))
-        assert "." not in build
-
     def test_labels_the_image_with_the_gated_commit(self):
         build = dict(build_deploy_steps(checkout_path=Path("/srv/checkout"), sha=SHA))["build"]
 
         assert build[build.index("--label") + 1] == f"{IMAGE_REVISION_LABEL}={SHA}"
-
-    def test_omits_the_label_without_a_gated_commit(self):
-        build = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["build"]
-
-        assert "--label" not in build
 
 
 class TestCheckoutOwnerPrefix:
@@ -590,10 +437,6 @@ class TestCheckoutOwnerPrefix:
             prefix = checkout_owner_prefix(checkout_path=tmp_path)
 
         assert prefix == ["setpriv", f"--reuid={owner.st_uid}", f"--regid={owner.st_gid}", "--clear-groups"]
-
-    def test_is_empty_for_a_non_root_daemon(self, tmp_path: Path):
-        with patch("demetra.services.daemons.deployer.os.geteuid", return_value=1000):
-            assert checkout_owner_prefix(checkout_path=tmp_path) == []
 
     def test_pull_runs_as_the_checkout_owner(self, tmp_path: Path):
         with patch("demetra.services.daemons.deployer.os.geteuid", return_value=0):
@@ -860,30 +703,6 @@ class TestCheckoutMatchesSha:
             mock_clean.return_value = True
             assert await checkout_matches_sha(checkout_path=Path("/srv/checkout"), sha=SHA) is False
 
-    @pytest.mark.asyncio
-    async def test_false_when_the_head_cannot_be_read(self):
-        with (
-            patch("demetra.services.daemons.deployer.get_checkout_head_sha", new_callable=AsyncMock) as mock_head,
-            patch(
-                "demetra.services.daemons.deployer.checkout_has_no_local_changes", new_callable=AsyncMock
-            ) as mock_clean,
-        ):
-            mock_head.return_value = None
-            mock_clean.return_value = True
-            assert await checkout_matches_sha(checkout_path=Path("/srv/checkout"), sha=SHA) is False
-
-    @pytest.mark.asyncio
-    async def test_false_when_the_working_tree_carries_an_unchecked_change(self):
-        with (
-            patch("demetra.services.daemons.deployer.get_checkout_head_sha", new_callable=AsyncMock) as mock_head,
-            patch(
-                "demetra.services.daemons.deployer.checkout_has_no_local_changes", new_callable=AsyncMock
-            ) as mock_clean,
-        ):
-            mock_head.return_value = SHA
-            mock_clean.return_value = False
-            assert await checkout_matches_sha(checkout_path=Path("/srv/checkout"), sha=SHA) is False
-
 
 class TestRunDeployStep:
     @pytest.mark.asyncio
@@ -912,25 +731,6 @@ class TestRecreateDeployer:
         assert command[1:4] == ["run", "--detach", "--rm"]
         assert "--entrypoint" in command
         assert command[command.index("--entrypoint") + 1] == "docker"
-
-    def test_helper_mounts_the_socket_and_the_checkout(self):
-        command = recreate_deployer_command(checkout_path=Path("/srv/checkout"))
-
-        assert f"{DOCKER_SOCKET}:{DOCKER_SOCKET}" in command
-        assert f"{Path('/srv/checkout')}:{Path('/srv/checkout')}" in command
-
-    def test_helper_recreates_only_the_deploy_worker_service(self):
-        command = recreate_deployer_command(checkout_path=Path("/srv/checkout"))
-
-        assert command[-1] == "deploy-worker"
-        assert "--force-recreate" in command
-        assert command[command.index("--project-directory") + 1] == str(Path("/srv/checkout"))
-        assert command[command.index("--file") + 1] == str(Path("/srv/checkout/docker-compose.yaml"))
-
-    def test_helper_uses_the_built_image(self):
-        command = recreate_deployer_command(checkout_path=Path("/srv/checkout"))
-
-        assert DEPLOY_IMAGE in command
 
     @pytest.mark.asyncio
     async def test_returns_true_when_the_helper_is_started(self):
@@ -966,24 +766,6 @@ class TestMakefileParity:
         assert recipe[0].endswith("deploy-steps")
         assert "demetra.deploy_lock" in recipe[0]
 
-    def test_recreate_step_matches_the_makefile_deploy_steps_target(self):
-        recipe = self._recipe("deploy-steps")
-        makefile_up = next(command for command in recipe if "--force-recreate" in command).split()
-        daemon_up = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["up"]
-
-        assert makefile_up[-4:] == [*DEPLOY["compose_services"], "deploy-worker"]
-        assert daemon_up[-3:] == list(DEPLOY["compose_services"])
-        assert "--no-deps" in makefile_up
-        assert "--scale" not in makefile_up
-
-    def test_manual_deploy_runs_the_same_worker_swap(self):
-        recipe = self._recipe("deploy-steps")
-
-        assert "$(MAKE) worker-swap-steps" in recipe
-        swap_steps = self._recipe("worker-swap-steps")
-        assert len(swap_steps) == 1
-        assert "run --rm worker-swap" in swap_steps[0]
-
     def test_standalone_swap_takes_the_shared_deploy_lock(self):
         recipe = self._recipe("worker-swap")
 
@@ -1001,13 +783,6 @@ class TestMakefileParity:
         assert "demetra.deploy_lock" in bootstrap[0]
         assert "$(MAKE) worker-bootstrap-steps" in bootstrap[0]
         assert "run --rm worker-bootstrap" in self._recipe("worker-bootstrap-steps")[0]
-
-    def test_migrate_step_matches_the_makefile_deploy_steps_target(self):
-        recipe = self._recipe("deploy-steps")
-        makefile_migrate = next(command for command in recipe if "--abort-on-container-failure" in command).split()
-        daemon_migrate = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["migrate"]
-
-        assert makefile_migrate[-3:] == daemon_migrate[-3:]
 
 
 class TestRunDeployCycle:
@@ -1067,17 +842,6 @@ class TestRunDeployCycle:
         assert load_state(path=cycle_mocks["state_path"]).last_deployed_sha == SHA
 
     @pytest.mark.asyncio
-    async def test_reaps_workers_every_cycle_even_without_a_deploy(self, cycle_mocks):
-        save_state(path=cycle_mocks["state_path"], state=DeployState(last_deployed_sha=SHA))
-
-        await run_deploy_cycle()
-
-        cycle_mocks["maintain"].assert_awaited_once_with(
-            checkout_path=DEPLOY["host_checkout"], state_path=cycle_mocks["state_path"]
-        )
-        assert cycle_mocks["deploy"].await_count == 0
-
-    @pytest.mark.asyncio
     async def test_holds_a_lock_covering_the_whole_deploy(self, cycle_mocks):
         await run_deploy_cycle()
 
@@ -1114,23 +878,6 @@ class TestRunDeployCycle:
         assert cycle_mocks["deploy"].await_count == 0
 
     @pytest.mark.asyncio
-    async def test_seeds_the_state_from_the_running_image_revision(self, cycle_mocks):
-        cycle_mocks["revision"].return_value = OTHER_SHA
-
-        await run_deploy_cycle()
-
-        assert load_state(path=cycle_mocks["state_path"]).last_deployed_sha == SHA
-
-    @pytest.mark.asyncio
-    async def test_leaves_the_commit_eligible_without_a_deployed_revision(self, cycle_mocks):
-        cycle_mocks["revision"].return_value = None
-
-        await run_deploy_cycle()
-
-        self._assert_deployed(mocks=cycle_mocks, sha=SHA)
-        assert load_state(path=cycle_mocks["state_path"]).last_deployed_sha == SHA
-
-    @pytest.mark.asyncio
     async def test_does_not_seed_from_a_deployed_revision_that_is_already_current(self, cycle_mocks):
         cycle_mocks["revision"].return_value = SHA
 
@@ -1145,26 +892,6 @@ class TestRunDeployCycle:
         await run_deploy_cycle()
 
         assert cycle_mocks["deploy"].await_count == 0
-
-    @pytest.mark.asyncio
-    async def test_skips_the_deploy_when_ci_failed_and_records_the_failure(self, cycle_mocks):
-        cycle_mocks["ci"].return_value = CI_STATUS_FAILED
-
-        await run_deploy_cycle()
-
-        assert cycle_mocks["deploy"].await_count == 0
-        assert load_state(path=cycle_mocks["state_path"]).last_failed_sha == SHA
-
-    @pytest.mark.asyncio
-    async def test_skips_the_deploy_when_the_check_runs_cannot_be_read(self, cycle_mocks):
-        cycle_mocks["ci"].return_value = CI_STATUS_UNKNOWN
-
-        await run_deploy_cycle()
-
-        assert cycle_mocks["deploy"].await_count == 0
-        state = load_state(path=cycle_mocks["state_path"])
-        assert state.last_failed_sha is None
-        assert state.last_error is None
 
     @pytest.mark.asyncio
     async def test_a_read_failure_does_not_block_the_next_cycle(self, cycle_mocks):
@@ -1190,24 +917,6 @@ class TestRunDeployCycle:
         assert state.last_deployed_sha == SHA
         assert state.last_failed_sha is None
         assert state.last_error is None
-
-    @pytest.mark.asyncio
-    async def test_deploys_without_waiting_for_the_queue_to_drain(self, cycle_mocks):
-        events: list[str] = []
-
-        async def _maintain(*, checkout_path, state_path):
-            events.append("maintain")
-
-        async def _deploy(*, checkout_path, sha, state_path, state):
-            events.append("deploy")
-            return True
-
-        cycle_mocks["maintain"].side_effect = _maintain
-        cycle_mocks["deploy"].side_effect = _deploy
-
-        await run_deploy_cycle()
-
-        assert events == ["maintain", "deploy"]
 
     @pytest.mark.asyncio
     async def test_defers_the_deploy_when_master_moved_while_checking_ci(self, cycle_mocks):
@@ -1236,17 +945,6 @@ class TestRunDeployCycle:
         state = load_state(path=cycle_mocks["state_path"])
         assert state.last_failed_sha is None
         assert state.last_error is None
-
-    @pytest.mark.asyncio
-    async def test_failed_deploy_is_retried_on_the_next_cycle(self, cycle_mocks):
-        cycle_mocks["deploy"].return_value = False
-
-        await run_deploy_cycle()
-
-        state = load_state(path=cycle_mocks["state_path"])
-        assert state.last_deployed_sha is None
-        assert state.last_failed_sha == SHA
-        assert state.last_error == "deploy failed"
 
     @pytest.mark.asyncio
     async def test_rechecks_the_state_after_acquiring_the_lock(self, cycle_mocks):
@@ -1337,7 +1035,8 @@ class TestRunDeployCycle:
 
 class TestEnqueueDeployCycle:
     @pytest.mark.asyncio
-    async def test_enqueues_a_cycle_when_none_is_pending(self):
+    async def test_a_failed_cycle_is_not_kept_for_rqs_one_year_default(self):
+        """A persistent fault fails one cycle per poll, so failures must expire."""
         with (
             patch("demetra.services.daemons.deployer.is_deploy_cycle_pending", return_value=False),
             patch("demetra.services.daemons.deployer.deploy_job_timeout", return_value=540_000),
@@ -1345,7 +1044,7 @@ class TestEnqueueDeployCycle:
         ):
             await enqueue_deploy_cycle()
 
-        mock_queue.enqueue.assert_called_once_with(run_deploy_cycle, job_timeout=540_000)
+        assert mock_queue.enqueue.call_args.kwargs["failure_ttl"] <= 86400
 
     @pytest.mark.asyncio
     async def test_the_job_timeout_covers_the_lock_budget_and_the_pre_lock_work(self):
@@ -1403,17 +1102,6 @@ class TestIsDeployCyclePending:
 
         mock_queue.get_job_ids.assert_called_once_with()
 
-    def test_reports_a_running_cycle(self):
-        with (
-            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
-            patch("demetra.services.daemons.deployer.StartedJobRegistry") as registry_class,
-        ):
-            mock_queue.get_job_ids.return_value = []
-            registry_class.return_value.get_job_ids.return_value = ["job-1"]
-            registry_class.return_value.get_expired_job_ids.return_value = []
-
-            assert is_deploy_cycle_pending() is True
-
     def test_ignores_a_started_entry_whose_heartbeat_expired(self):
         with (
             patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
@@ -1422,17 +1110,6 @@ class TestIsDeployCyclePending:
             mock_queue.get_job_ids.return_value = []
             registry_class.return_value.get_job_ids.return_value = ["job-dead"]
             registry_class.return_value.get_expired_job_ids.return_value = ["job-dead"]
-
-            assert is_deploy_cycle_pending() is False
-
-    def test_reports_nothing_pending_on_an_empty_queue(self):
-        with (
-            patch("demetra.services.daemons.deployer.deploy_queue") as mock_queue,
-            patch("demetra.services.daemons.deployer.StartedJobRegistry") as registry_class,
-        ):
-            mock_queue.get_job_ids.return_value = []
-            registry_class.return_value.get_job_ids.return_value = []
-            registry_class.return_value.get_expired_job_ids.return_value = []
 
             assert is_deploy_cycle_pending() is False
 

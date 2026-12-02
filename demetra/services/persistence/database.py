@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1665,42 +1665,49 @@ async def record_session_step(
     )
 
 
-async def update_session_step_with_history(*, task_id: str, step: str) -> None:
+async def update_session_step_with_history(*, task_id: str, step: str, from_steps: Collection[str]) -> bool:
     """Move a session to a step and record its history row in one transaction.
 
     Used by the Linear status listener when a ticket reaches Done: that
     transition is written once and a session already at ``merged`` is skipped
     by every later poll, so a step that committed without its history row
     would never be repaired and the session view would show no merge event.
-    Writing both in one transaction makes the pair all-or-nothing instead.
+    Both statements run inside ``get_transaction``, since the engine's
+    ``AUTOCOMMIT`` isolation would otherwise commit each one on its own.
+
+    The update only applies while the session is still in one of
+    ``from_steps``, so a step another writer moved after the caller read it is
+    never overwritten. A history row is recorded for every transition that
+    applied, so a session that is re-run and reaches the step again gets a
+    fresh row instead of reusing the first run's.
 
     Args:
         task_id: The Linear task identifier.
         step: The new step value.
+        from_steps: The steps the session must currently be in to move.
+
+    Returns:
+        bool: True when the session moved and its history row was recorded.
     """
     now = datetime.now(UTC)
-    async with get_connection() as connection:
+    async with get_transaction() as connection:
+        result = await connection.execute(
+            sessions.update()
+            .where((sessions.c.task_id == task_id) & sessions.c.step.in_(list(from_steps)))
+            .values(step=step, updated_at=now)
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            return False
         await connection.execute(
-            sessions.update().where(sessions.c.task_id == task_id).values(step=step, updated_at=now)
-        )
-        existing = await connection.execute(
-            select(session_history.c.id).where(
-                (session_history.c.task_id == task_id)
-                & (session_history.c.step == step)
-                & (session_history.c.kind == "step")
+            insert(session_history).values(
+                id=str(uuid4()),
+                task_id=task_id,
+                kind="step",
+                step=step,
+                created_at=now,
             )
         )
-        if existing.fetchone() is None:
-            await connection.execute(
-                insert(session_history).values(
-                    id=str(uuid4()),
-                    task_id=task_id,
-                    kind="step",
-                    step=step,
-                    created_at=now,
-                )
-            )
-        await connection.commit()
+    return True
 
 
 async def record_llm_call(

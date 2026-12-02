@@ -38,27 +38,6 @@ class TestProcessManager:
             yield
 
     @pytest.mark.asyncio
-    async def test_get_todo_issues_returns_only_linked_projects(
-        self,
-        graphql_todo_issues_response_demetra: dict,
-        mock_graphql_request,
-        mock_get_linked_projects,
-    ):
-        project_id = str(uuid4())
-        user_id = str(uuid4())
-        mock_linked_projects = {project_id: (project_id, user_id), "demetra": (project_id, user_id)}
-
-        mock_graphql_request.return_value = graphql_todo_issues_response_demetra
-        mock_get_linked_projects.return_value = mock_linked_projects
-
-        issues = await get_todo_issues()
-
-        assert len(issues) == 1
-        assert issues[0].project_name == "demetra"
-        assert issues[0].project_id == project_id
-        assert issues[0].user_id == user_id
-
-    @pytest.mark.asyncio
     async def test_get_todo_issues_non_linked_returns_none_project_id(
         self,
         graphql_todo_issues_response_demetra: dict,

@@ -155,7 +155,7 @@ async def live_stream(
         line_limit: The most bytes a single line may buffer before the stream
             is abandoned; defaults to ``SUBPROCESS_LINE_LIMIT``.
     """
-    async for line in iter_stream_lines(stream, line_limit=line_limit):
+    async for line in iter_stream_lines(stream=stream, line_limit=line_limit):
         decoded = ansi_strip(line.decode())
         if result is not None:
             result.append(decoded)
@@ -175,7 +175,7 @@ async def log_stream(stream: asyncio.StreamReader, logger_callable: Callable, li
         line_limit: The most bytes a single line may buffer before the stream
             is abandoned; defaults to ``SUBPROCESS_LINE_LIMIT``.
     """
-    async for line in iter_stream_lines(stream, line_limit=line_limit):
+    async for line in iter_stream_lines(stream=stream, line_limit=line_limit):
         logger_callable(line.decode())
 
 

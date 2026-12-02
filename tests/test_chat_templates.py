@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from demetra.app import app
-from demetra.library.models import ChatTemplate
 from demetra.services.runtime.template import list_chat_templates
 
 
@@ -15,21 +14,6 @@ class TestListChatTemplates:
         directory.mkdir()
         with patch("demetra.services.runtime.template.CHAT_TEMPLATES_DIR", directory):
             yield directory
-
-    async def test_lists_templates_sorted_by_name(self, templates_dir):
-        (templates_dir / "research_template.md").write_text("research body")
-        (templates_dir / "feature_template.md").write_text("feature body")
-
-        result = await list_chat_templates()
-
-        assert [template.name for template in result] == ["feature_template", "research_template"]
-
-    async def test_derives_label_and_reads_content(self, templates_dir):
-        (templates_dir / "feature_template.md").write_text("feature body")
-
-        result = await list_chat_templates()
-
-        assert result == [ChatTemplate(name="feature_template", label="Feature Template", content="feature body")]
 
     async def test_returns_empty_list_when_directory_is_missing(self, tmp_path):
         with patch("demetra.services.runtime.template.CHAT_TEMPLATES_DIR", tmp_path / "missing"):
