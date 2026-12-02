@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: deploy deploy-steps deploy-major deploy-major-steps check-no-compose-project stack-deploy-steps wait-for-postgres one-shots-steps react-build-steps deployer-stack-steps deploy-ui deploy-ui-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-build docs check check-compose check-stack check-migrations
+.PHONY: deploy deploy-steps deploy-major deploy-major-steps bootstrap-lock-infra bootstrap-fresh-host check-no-compose-project stack-infra-steps stack-deploy-steps wait-for-consumers-stopped wait-for-postgres wait-for-redis wait-for-api one-shots-steps react-build-steps deployer-stack-steps deploy-ui deploy-ui-steps react docker-test docker-up docker-down docker-logs docker-ps docker-migrate docker-clean docker-build docs check check-compose check-stack check-migrations
 
 # Production runs on a single-node Docker Swarm. `docker-compose.yaml` stays for
 # local development and `make docker-test`; `docker-stack.yaml` and
@@ -16,6 +16,7 @@ DEPLOY_IMAGE := mantiby/demetra:latest
 DEPLOY_ENV_FILE := .env.docker
 REACT_IMAGE := oven/bun:1
 REACT_API_URL := https://demetra.manti.by
+BOOTSTRAP_LOCK_FILE ?= /tmp/demetra-swarm-bootstrap.lock
 # Keep the worker's stop grace above the queue job timeout, or a rolling update
 # force-kills a workflow RQ is still draining. The daemon derives the same value
 # from SUBPROCESS_TIMEOUT; Make cannot source `.env.docker` (values may contain
@@ -23,6 +24,8 @@ REACT_API_URL := https://demetra.manti.by
 WORKER_STOP_GRACE_MARGIN := 60
 WORKER_STOP_GRACE_PERIOD ?= $(shell timeout=$$(sed -n 's/^SUBPROCESS_TIMEOUT=\([0-9]\+\)[[:space:]]*$$/\1/p' .env.docker 2>/dev/null | tail -1); echo "$${timeout:-14400}" | awk -v margin=$(WORKER_STOP_GRACE_MARGIN) '{print $$1 + margin "s"}')
 export WORKER_STOP_GRACE_PERIOD
+APP_REPLICAS ?= 1
+WORKER_REPLICAS ?= 4
 UPDATE_PARALLELISM ?= 1
 UPDATE_ORDER ?= start-first
 BUILD_IMAGE := docker build --platform linux/amd64 --tag $(DEPLOY_IMAGE) --tag mantiby/demetra:$$(git rev-parse HEAD) --label org.opencontainers.image.revision=$$(git rev-parse HEAD) .
@@ -52,8 +55,9 @@ run-mgallery-auto:
 # Patch deploy, the same sequence the deploy daemon runs. Migrations run before
 # the stack update: they are the expand half of an expand/contract change, so
 # the new code always finds the schema it expects. The workers roll one replica
-# at a time (`deploy.update_config`), so a running workflow is drained instead
-# of killed. Anything that is not backward compatible is `make deploy-major`.
+# at a time (`deploy.update_config`), so a running workflow is drained within
+# the stop grace period. Anything that is not backward compatible is
+# `make deploy-major`.
 deploy:
 	uv run python -m demetra.deploy_lock -- $(MAKE) deploy-steps
 
@@ -70,48 +74,110 @@ deploy-steps:
 
 # Manual major update: recreate every app task at once instead of rolling, for
 # changes a patch deploy cannot express (a contract migration, a breaking
-# dependency, a manual data fix). A brief outage is expected. The stack is
-# applied before the migration here because a fresh host has no overlay network
-# yet, so the one-shots can only reach postgres once the stack created it.
+# dependency, a manual data fix). On a fresh Swarm host where the stack does
+# not exist yet, `bootstrap-lock-infra` serializes creation of the overlay
+# network and Redis via a host lockfile before `demetra.deploy_lock` acquires
+# the mandatory Redis deploy lock. Inside `deploy-major-steps`, application
+# consumers stay stopped while migrations run against Postgres, and the new
+# application tasks start only after migration completes.
 deploy-major:
+	$(MAKE) bootstrap-lock-infra
 	uv run python -m demetra.deploy_lock -- $(MAKE) deploy-major-steps
 
 deploy-major-steps:
 	$(MAKE) check-no-compose-project
 	git pull --ff-only
 	$(BUILD_IMAGE)
-	$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first
+	$(MAKE) stack-infra-steps
 	$(MAKE) wait-for-postgres
 	$(MAKE) one-shots-steps
+	$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first
 	$(MAKE) react-build-steps
 	$(MAKE) deployer-stack-steps
 	sudo service nginx reload
+
+
+# Bootstrap only on a fresh Swarm host where no services in the stack exist yet.
+# Once the stack exists, this target is a no-op so `demetra.deploy_lock` keeps
+# Redis locking mandatory and fails closed if Redis is unreachable or held.
+bootstrap-lock-infra:
+	@set -euo pipefail; \
+	services="$$(docker service ls -q --filter label=com.docker.stack.namespace=$(STACK_NAME))"; \
+	if [ -n "$$services" ]; then \
+		exit 0; \
+	fi; \
+	uv run python -c 'import fcntl, subprocess, sys; lock = open(sys.argv[1], "w"); fcntl.flock(lock, fcntl.LOCK_EX); sys.exit(subprocess.call(sys.argv[2:]))' \
+		"$(BOOTSTRAP_LOCK_FILE)" $(MAKE) bootstrap-fresh-host
+
+bootstrap-fresh-host:
+	@set -euo pipefail; \
+	services="$$(docker service ls -q --filter label=com.docker.stack.namespace=$(STACK_NAME))"; \
+	if [ -n "$$services" ]; then \
+		$(MAKE) wait-for-redis; \
+		exit 0; \
+	fi; \
+	$(MAKE) check-no-compose-project; \
+	$(MAKE) stack-infra-steps; \
+	$(MAKE) wait-for-redis
 
 
 # The first Swarm deploy replaces the old Compose project. Both publish the same
 # ports, so the stack's services would fail to bind while the Compose containers
 # are still up. Fail with an actionable message instead.
 check-no-compose-project:
-	@if [ -n "$$(docker ps -q --filter label=com.docker.compose.project=$(STACK_NAME))" ]; then \
+	@set -euo pipefail; \
+	if [ -n "$$(docker ps -q --filter label=com.docker.compose.project=$(STACK_NAME))" ]; then \
 		echo "the old Compose project is still running; run 'make docker-down' first" >&2; \
 		exit 1; \
 	fi
 
 
+# Deploy only infrastructure (`postgres`, `redis`, overlay network and volumes)
+# with all application consumer services scaled to 0, and wait until any running
+# consumer containers have stopped before migrations run.
+stack-infra-steps:
+	set -o pipefail; DEPLOY_APP_REPLICAS=0 DEPLOY_WORKER_REPLICAS=0 DEPLOY_UPDATE_PARALLELISM=0 DEPLOY_UPDATE_ORDER=stop-first \
+		DEMETRA_IMAGE=$(DEPLOY_IMAGE) docker stack config -c docker-stack.yaml \
+		| docker stack deploy -c - --resolve-image never --prune $(STACK_NAME)
+	$(MAKE) wait-for-consumers-stopped
+
+
 # Render the stack file (expanding `env_file` and variables, which
-# `docker stack deploy` does not do) and apply it. `--prune` retires services
-# dropped from the file. The update mode is interpolated so the same file can
-# roll a patch or replace everything at once for a major upgrade.
+# `docker stack deploy` does not do), apply it, and verify the API finishes its
+# rollout on the requested commit without rolling back.
 stack-deploy-steps:
-	DEPLOY_UPDATE_PARALLELISM=$(UPDATE_PARALLELISM) DEPLOY_UPDATE_ORDER=$(UPDATE_ORDER) \
+	set -o pipefail; DEPLOY_APP_REPLICAS=$(APP_REPLICAS) DEPLOY_WORKER_REPLICAS=$(WORKER_REPLICAS) \
+		DEPLOY_UPDATE_PARALLELISM=$(UPDATE_PARALLELISM) DEPLOY_UPDATE_ORDER=$(UPDATE_ORDER) \
 		DEMETRA_IMAGE=mantiby/demetra:$$(git rev-parse HEAD) docker stack config -c docker-stack.yaml \
 		| docker stack deploy -c - --resolve-image never --prune $(STACK_NAME)
+	$(MAKE) wait-for-api
+
+
+wait-for-consumers-stopped:
+	@set -euo pipefail; \
+	grace_seconds="$${WORKER_STOP_GRACE_PERIOD%s}"; \
+	deadline=$$(( $$(date +%s) + $${grace_seconds:-14460} + 30 )); \
+	while true; do \
+		running=""; \
+		for service in api worker watcher listener rq-dashboard; do \
+			running="$$running$$(docker ps -q --filter label=com.docker.swarm.service.name=$(STACK_NAME)_$$service)"; \
+		done; \
+		if [ -z "$$running" ]; then \
+			exit 0; \
+		fi; \
+		if [ "$$(date +%s)" -ge "$$deadline" ]; then \
+			echo "application services did not stop before migration" >&2; \
+			exit 1; \
+		fi; \
+		sleep 2; \
+	done
 
 
 # Wait for a healthy postgres task before the migration one-shot needs it. A
 # running container is not enough: it may still be starting its listener.
 wait-for-postgres:
-	@for attempt in $$(seq 1 90); do \
+	@set -euo pipefail; \
+	for attempt in $$(seq 1 90); do \
 		if [ -n "$$(docker ps -q --filter health=healthy --filter label=com.docker.swarm.service.name=$(STACK_NAME)_postgres)" ]; then \
 			exit 0; \
 		fi; \
@@ -121,11 +187,52 @@ wait-for-postgres:
 	exit 1
 
 
+wait-for-redis:
+	@set -euo pipefail; \
+	for attempt in $$(seq 1 60); do \
+		if [ -n "$$(docker ps -q --filter health=healthy --filter label=com.docker.swarm.service.name=$(STACK_NAME)_redis)" ]; then \
+			exit 0; \
+		fi; \
+		sleep 2; \
+	done; \
+	echo "redis did not start" >&2; \
+	exit 1
+
+
+# Bounded API convergence check: wait for the Swarm rollout of `demetra_api` to
+# complete on HEAD and fail fast if Swarm rolls back or pauses. Draining worker
+# tasks are intentionally not awaited here.
+wait-for-api:
+	@set -euo pipefail; \
+	sha="$$(git rev-parse HEAD)"; \
+	for attempt in $$(seq 1 60); do \
+		state="$$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{else}}none{{end}}' $(STACK_NAME)_api)"; \
+		case "$$state" in \
+			paused|rollback_started|rollback_paused|rollback_completed) \
+				echo "api rollout failed with state $$state" >&2; \
+				exit 1; \
+				;; \
+			completed|none) \
+				containers="$$(docker ps -q --filter label=com.docker.swarm.service.name=$(STACK_NAME)_api)"; \
+				if [ -n "$$containers" ]; then \
+					revisions="$$(docker inspect --format '{{if .Config.Labels}}{{with index .Config.Labels "org.opencontainers.image.revision"}}{{.}}{{else}}<no value>{{end}}{{else}}<no value>{{end}}' $$containers)"; \
+					if [ -n "$$revisions" ] && [ -z "$$(printf '%s\n' "$$revisions" | awk -v sha="$$sha" '$$0 != sha { print }')" ]; then \
+						exit 0; \
+					fi; \
+				fi; \
+				;; \
+		esac; \
+		sleep 5; \
+	done; \
+	echo "api did not converge on $$sha" >&2; \
+	exit 1
+
+
 # One-shot jobs, run on the stack's overlay network so they resolve postgres
 # and redis by service name.
 one-shots-steps:
 	docker run --rm --network $(STACK_NETWORK) --env-file $(DEPLOY_ENV_FILE) \
-		--volume $(CURDIR):/srv/demetra/src $(DEPLOY_IMAGE) alembic upgrade head
+		--volume $(CURDIR):/srv/demetra/src mantiby/demetra:$$(git rev-parse HEAD) alembic upgrade head
 
 react-build-steps:
 	docker run --rm --workdir /srv/demetra/src --volume $(CURDIR)/react:/srv/demetra/src \
@@ -134,7 +241,7 @@ react-build-steps:
 
 # The deploy daemon lives in its own stack so updating the app never kills it.
 deployer-stack-steps:
-	DEMETRA_IMAGE=mantiby/demetra:$$(git rev-parse HEAD) docker stack config -c docker-stack-deployer.yaml \
+	set -o pipefail; DEMETRA_IMAGE=mantiby/demetra:$$(git rev-parse HEAD) docker stack config -c docker-stack-deployer.yaml \
 		| docker stack deploy -c - --resolve-image never $(DEPLOYER_STACK_NAME)
 
 

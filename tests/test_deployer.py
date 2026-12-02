@@ -419,12 +419,12 @@ class TestBuildDeploySteps:
         assert any(arg == f"safe.directory={Path('/srv/checkout')}" for arg in pull)
 
     def test_migrates_on_the_stack_network_with_the_checkout_env_file(self):
-        migrate = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["migrate"]
+        migrate = dict(build_deploy_steps(checkout_path=Path("/srv/checkout"), sha=SHA))["migrate"]
 
         assert migrate[1:3] == ["run", "--rm"]
         assert migrate[migrate.index("--network") + 1] == stack_network()
         assert migrate[migrate.index("--env-file") + 1] == str(Path("/srv/checkout/.env.docker"))
-        assert migrate[-3:] == ["alembic", "upgrade", "head"]
+        assert migrate[-4:] == [image_tag(sha=SHA), "alembic", "upgrade", "head"]
 
     def test_stack_step_applies_the_rendered_file_with_prune(self):
         stack = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["stack"]
@@ -778,7 +778,8 @@ class TestRecreateDeployer:
     def test_starts_a_detached_helper_so_the_self_kill_cannot_abort_it(self):
         command = recreate_deployer_command(checkout_path=Path("/srv/checkout"), image=image_tag(sha=SHA))
 
-        assert command[1:4] == ["run", "--detach", "--rm"]
+        assert command[1:3] == ["run", "--detach"]
+        assert "--rm" not in command
         assert command[command.index("--entrypoint") + 1] == "sh"
 
     def test_helper_mounts_the_socket_and_the_checkout(self):
@@ -799,18 +800,45 @@ class TestRecreateDeployer:
     def test_helper_uses_the_built_commit_image(self):
         command = recreate_deployer_command(checkout_path=Path("/srv/checkout"), image=image_tag(sha=SHA))
 
-        assert DEPLOY_IMAGE in command
+        assert image_tag(sha=SHA) in command
+        assert DEPLOY_IMAGE not in command
         assert f"DEMETRA_IMAGE={image_tag(sha=SHA)}" in command
 
     @pytest.mark.asyncio
-    async def test_returns_true_when_the_helper_is_started(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = (0, "helper-id", "")
-            assert await recreate_deployer(checkout_path=Path("/srv/checkout"), image=DEPLOY_IMAGE) is True
+    async def test_returns_true_only_when_helper_stack_command_succeeds(self):
+        with (
+            patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run,
+            patch(
+                "demetra.services.daemons.deployer.wait_for_helper_container",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_wait,
+        ):
+            mock_run.return_value = (0, "helper-id\n", "")
+            assert await recreate_deployer(checkout_path=Path("/srv/checkout"), image=image_tag(sha=SHA)) is True
+
+        mock_wait.assert_awaited_once_with(checkout_path=Path("/srv/checkout"), container_id="helper-id")
 
     @pytest.mark.asyncio
-    async def test_logs_and_returns_false_when_the_helper_fails(self):
-        with patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run:
+    async def test_returns_false_when_helper_stack_command_fails_after_launch(self):
+        with (
+            patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run,
+            patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_swarm,
+            patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_logs,
+        ):
+            mock_run.return_value = (0, "helper-id\n", "")
+            mock_swarm.side_effect = [(True, "1"), (True, "helper-id")]
+            mock_logs.return_value = (0, "", "stack deploy failed")
+            assert await recreate_deployer(checkout_path=Path("/srv/checkout"), image=image_tag(sha=SHA)) is False
+
+    @pytest.mark.asyncio
+    async def test_logs_and_returns_false_when_the_helper_fails_to_launch(self):
+        with (
+            patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_run,
+        ):
             mock_run.return_value = (1, "", "Cannot connect to the Docker daemon")
             assert await recreate_deployer(checkout_path=Path("/srv/checkout"), image=DEPLOY_IMAGE) is False
 
@@ -849,12 +877,19 @@ class TestMakefileParity:
         assert recipe[0].endswith("deploy-steps")
         assert "demetra.deploy_lock" in recipe[0]
 
-    def test_major_deploy_recipe_runs_under_the_shared_deploy_lock(self):
+    def test_major_deploy_bootstraps_fresh_host_then_takes_the_shared_deploy_lock(self):
         recipe = self._recipe("deploy-major")
+        bootstrap = " ".join(self._recipe("bootstrap-lock-infra"))
+        fresh_host = " ".join(self._recipe("bootstrap-fresh-host"))
 
-        assert len(recipe) == 1
-        assert "demetra.deploy_lock" in recipe[0]
-        assert recipe[0].endswith("deploy-major-steps")
+        assert len(recipe) == 2
+        assert recipe[0] == "$(MAKE) bootstrap-lock-infra"
+        assert "demetra.deploy_lock" in recipe[1]
+        assert recipe[1].endswith("deploy-major-steps")
+        assert "com.docker.stack.namespace=demetra" in bootstrap
+        assert "fcntl.flock" in bootstrap
+        assert "stack-infra-steps" in fresh_host
+        assert "wait-for-redis" in fresh_host
 
     def test_patch_deploy_migrates_before_rolling_the_stack(self):
         recipe = self._recipe("deploy-steps")
@@ -870,12 +905,20 @@ class TestMakefileParity:
 
         assert "--label org.opencontainers.image.revision=$$(git rev-parse HEAD)" in build
 
-    def test_major_deploy_bootstraps_the_stack_before_migrating(self):
+    def test_major_deploy_stops_consumers_while_migrating_and_starts_app_afterwards(self):
         recipe = self._recipe("deploy-major-steps")
+        infra = " ".join(self._recipe("stack-infra-steps"))
+        consumers_stopped = " ".join(self._recipe("wait-for-consumers-stopped"))
 
-        assert recipe.index("$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first") < recipe.index(
-            "$(MAKE) one-shots-steps"
-        )
+        infra_index = recipe.index("$(MAKE) stack-infra-steps")
+        migrate_index = recipe.index("$(MAKE) one-shots-steps")
+        app_start_index = recipe.index("$(MAKE) stack-deploy-steps UPDATE_PARALLELISM=0 UPDATE_ORDER=stop-first")
+
+        assert infra_index < migrate_index < app_start_index
+        assert "DEPLOY_APP_REPLICAS=0" in infra
+        assert "DEPLOY_WORKER_REPLICAS=0" in infra
+        assert "wait-for-consumers-stopped" in infra
+        assert "for service in api worker watcher listener rq-dashboard" in consumers_stopped
         assert "$(MAKE) react-build-steps" in recipe
 
     def test_major_deploy_refuses_to_run_next_to_the_old_compose_project(self):
@@ -900,23 +943,30 @@ class TestMakefileParity:
         assert "SUBPROCESS_TIMEOUT" in makefile
         assert "stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}" in stack
 
-    def test_stack_step_matches_the_makefile_stack_deploy_target(self):
+    def test_stack_step_matches_the_makefile_stack_deploy_target_and_verifies_api_rollout(self):
         recipe = " ".join(self._recipe("stack-deploy-steps"))
+        wait_api = " ".join(self._recipe("wait-for-api"))
         daemon_stack = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["stack"]
 
         assert "docker stack config -c docker-stack.yaml" in recipe
         assert "docker stack deploy -c - --resolve-image never --prune demetra" in recipe
         assert "DEPLOY_UPDATE_PARALLELISM=1" in recipe
         assert "DEPLOY_UPDATE_ORDER=start-first" in recipe
+        assert "wait-for-api" in recipe
+        assert ".UpdateStatus.State" in wait_api
+        assert "rollback_completed" in wait_api
+        assert "demetra_api" in wait_api
+        assert "demetra_worker" not in wait_api
         assert daemon_stack[-1] == "demetra"
         assert "--prune" in daemon_stack
 
     def test_migrate_step_matches_the_makefile_one_shot(self):
         recipe = " ".join(self._recipe("one-shots-steps"))
-        daemon_migrate = dict(build_deploy_steps(checkout_path=Path("/srv/checkout")))["migrate"]
+        daemon_migrate = dict(build_deploy_steps(checkout_path=Path("/srv/checkout"), sha=SHA))["migrate"]
 
         assert "docker run --rm --network demetra_default" in recipe
         assert "--env-file .env.docker" in recipe
+        assert "mantiby/demetra:$(git rev-parse HEAD)" in recipe
         assert " ".join(daemon_migrate[-3:]) in recipe
 
     def test_no_force_recreate_target_remains(self):
@@ -953,6 +1003,12 @@ class TestRunDeployCycle:
             patch("demetra.services.daemons.deployer.get_ci_status", new_callable=AsyncMock) as mock_ci,
             patch("demetra.services.daemons.deployer.run_deploy", new_callable=AsyncMock) as mock_deploy,
             patch("demetra.services.daemons.deployer.recreate_deployer", new_callable=AsyncMock) as mock_recreate,
+            patch("demetra.services.daemons.deployer.list_revisions", new_callable=AsyncMock) as mock_list_revisions,
+            patch(
+                "demetra.services.daemons.deployer.wait_for_revision",
+                new_callable=AsyncMock,
+            ) as mock_wait_revision,
+            patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
             patch("demetra.services.daemons.deployer.requeue_abandoned_jobs", return_value=[]) as mock_requeue,
             patch("demetra.services.daemons.deployer.connection") as mock_connection,
         ):
@@ -962,6 +1018,8 @@ class TestRunDeployCycle:
             mock_ci.return_value = CI_STATUS_PASSED
             mock_deploy.return_value = True
             mock_recreate.return_value = True
+            mock_list_revisions.return_value = []
+            mock_wait_revision.return_value = True
             mock_connection.lock.return_value = lock
             yield {
                 "remote": mock_remote,
@@ -969,6 +1027,8 @@ class TestRunDeployCycle:
                 "ci": mock_ci,
                 "deploy": mock_deploy,
                 "recreate": mock_recreate,
+                "list_revisions": mock_list_revisions,
+                "wait_revision": mock_wait_revision,
                 "requeue": mock_requeue,
                 "lock": lock,
                 "connection": mock_connection,
@@ -1189,7 +1249,7 @@ class TestRunDeployCycle:
         assert load_state(path=cycle_mocks["state_path"]).pending_recreate is False
 
     @pytest.mark.asyncio
-    async def test_clears_the_pending_recreate_before_dispatching_the_helper(self, cycle_mocks):
+    async def test_keeps_pending_recreate_persisted_while_helper_runs(self, cycle_mocks):
         seen: list[bool] = []
 
         def _check_state(*, checkout_path, image):
@@ -1200,7 +1260,8 @@ class TestRunDeployCycle:
 
         await run_deploy_cycle()
 
-        assert seen == [False]
+        assert seen == [True]
+        assert load_state(path=cycle_mocks["state_path"]).pending_recreate is False
 
     @pytest.mark.asyncio
     async def test_keeps_the_recreate_pending_when_the_helper_fails(self, cycle_mocks):
@@ -1211,6 +1272,50 @@ class TestRunDeployCycle:
         state = load_state(path=cycle_mocks["state_path"])
         assert state.pending_recreate is True
         assert state.last_deployed_sha == SHA
+
+    @pytest.mark.asyncio
+    async def test_keeps_retry_available_when_helper_stack_command_fails_after_launch(self, cycle_mocks):
+        with (
+            patch("demetra.services.daemons.deployer.recreate_deployer", wraps=recreate_deployer) as spy_recreate,
+            patch("demetra.services.daemons.deployer.run_command", new_callable=AsyncMock) as mock_launch,
+            patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_swarm,
+            patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_logs,
+        ):
+            mock_launch.return_value = (0, "helper-id\n", "")
+            mock_swarm.side_effect = [
+                (True, "1"),
+                (True, "helper-id"),
+                (True, "0"),
+                (True, "helper-id"),
+            ]
+            mock_logs.return_value = (0, "", "docker stack deploy failed")
+
+            await run_deploy_cycle()
+
+            failed_state = load_state(path=cycle_mocks["state_path"])
+            assert failed_state.last_deployed_sha == SHA
+            assert failed_state.pending_recreate is True
+            assert spy_recreate.await_count == 1
+
+            await run_deploy_cycle()
+
+            recovered_state = load_state(path=cycle_mocks["state_path"])
+            assert recovered_state.pending_recreate is False
+            assert spy_recreate.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_clears_pending_recreate_when_replacement_daemon_already_runs_deployed_sha(self, cycle_mocks):
+        save_state(
+            path=cycle_mocks["state_path"],
+            state=DeployState(last_deployed_sha=SHA, pending_recreate=True),
+        )
+        cycle_mocks["list_revisions"].return_value = [SHA]
+        cycle_mocks["wait_revision"].return_value = True
+
+        await run_deploy_cycle()
+
+        cycle_mocks["recreate"].assert_not_awaited()
+        assert load_state(path=cycle_mocks["state_path"]).pending_recreate is False
 
     @pytest.mark.asyncio
     async def test_retries_a_pending_recreate_without_a_new_deploy(self, cycle_mocks):

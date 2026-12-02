@@ -80,7 +80,7 @@ x-demetra-app: &demetra-app
   networks:
     - default
   deploy:
-    replicas: 1
+    replicas: ${DEPLOY_APP_REPLICAS:-1}
     restart_policy:
       <<: *demetra-restart
     update_config:
@@ -163,7 +163,8 @@ services:
     # (SUBPROCESS_TIMEOUT, four hours by default). RQ finishes the current job
     # on SIGTERM before exiting, so the grace covers a workflow still running
     # when its task is retired. A workflow that outlives it is force-killed by
-    # Swarm; the deploy daemon requeues its abandoned job on the next poll.
+    # Swarm, and once its started-job registry entry expires RQ requeues it if
+    # retries remain.
     # The deploy derives this from SUBPROCESS_TIMEOUT plus a minute, so raising
     # the timeout also raises the grace; keep `.env.docker` in step for
     # `docker compose`.
@@ -172,7 +173,7 @@ services:
       <<: *demetra-env
       LOG_PATH: /var/log/demetra/worker.log
     deploy:
-      replicas: 4
+      replicas: ${DEPLOY_WORKER_REPLICAS:-4}
       restart_policy:
         <<: *demetra-restart
       update_config:

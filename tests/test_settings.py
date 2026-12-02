@@ -306,6 +306,7 @@ class TestSettings:
                 "SSH_AUTH_SOCK",
                 "SSH_AGENT_PID",
                 "GIT_SSH_COMMAND",
+                "DOCKER_HOST",
                 "http_proxy",
                 "https_proxy",
                 "HTTP_PROXY",

@@ -19,6 +19,7 @@ the running tasks untouched.
 
 import asyncio
 import logging
+import os
 import shlex
 from pathlib import Path
 
@@ -35,17 +36,33 @@ DEPLOYER_STACK_NAME = "demetra-deployer"
 DEPLOYER_STACK_FILE = "docker-stack-deployer.yaml"
 
 API_SERVICE = "api"
+DEPLOYER_SERVICE = "deployer"
 POSTGRES_SERVICE = "postgres"
 REDIS_SERVICE = "redis"
 
 DEPLOY_IMAGE = "mantiby/demetra:latest"
 REACT_IMAGE = "oven/bun:1"
 IMAGE_REVISION_LABEL = "org.opencontainers.image.revision"
+HELPER_LABEL = "demetra.deployer.helper=true"
 IMAGE_TAG_ENV = "DEMETRA_IMAGE"
 HOST_CHECKOUT_ENV = "DEPLOY_HOST_CHECKOUT"
 WORKER_STOP_GRACE_ENV = "WORKER_STOP_GRACE_PERIOD"
+UPDATE_PARALLELISM_ENV = "DEPLOY_UPDATE_PARALLELISM"
+UPDATE_ORDER_ENV = "DEPLOY_UPDATE_ORDER"
+DEFAULT_UPDATE_PARALLELISM = "1"
+DEFAULT_UPDATE_ORDER = "start-first"
 WORKER_STOP_GRACE_MARGIN = 60
 NO_LABEL_VALUE = "<no value>"
+UPDATE_STATE_NONE = "none"
+UPDATE_STATE_COMPLETED = "completed"
+FAILED_UPDATE_STATES: frozenset[str] = frozenset(
+    {
+        "paused",
+        "rollback_started",
+        "rollback_paused",
+        "rollback_completed",
+    }
+)
 DOCKER_SOCKET = "/var/run/docker.sock"
 REACT_API_URL = "https://demetra.manti.by"
 
@@ -88,26 +105,48 @@ def stack_network() -> str:
     return f"{STACK_NAME}_default"
 
 
-def render_environment(checkout_path: Path, image: str) -> SessionEnvironment:
+def render_environment(
+    checkout_path: Path,
+    image: str,
+    *,
+    update_parallelism: str | None = None,
+    update_order: str | None = None,
+) -> SessionEnvironment:
     """Wrap the stack render variables in a subprocess environment.
 
     ``docker stack config`` expands ``${}`` from its own environment only, so
-    the commit tag, the host checkout and the worker grace — values the stack
-    file cannot hard-code — have to be exported for the render.
+    the commit tag, the host checkout, the worker grace and the update rollout
+    settings have to be exported for the render. Existing configured values for
+    ``DEPLOY_UPDATE_PARALLELISM`` and ``DEPLOY_UPDATE_ORDER`` are reused so a
+    major-deploy override is preserved when rendering through ``run_command``.
 
     Args:
         checkout_path: The host checkout the stack bind-mounts.
         image: The image reference the stack file should interpolate.
+        update_parallelism: Optional explicit ``DEPLOY_UPDATE_PARALLELISM``.
+        update_order: Optional explicit ``DEPLOY_UPDATE_ORDER``.
 
     Returns:
         SessionEnvironment: The environment carrying the render variables.
     """
+    parallelism = (
+        update_parallelism
+        if update_parallelism is not None
+        else (os.environ.get(UPDATE_PARALLELISM_ENV, "").strip() or DEFAULT_UPDATE_PARALLELISM)
+    )
+    order = (
+        update_order
+        if update_order is not None
+        else (os.environ.get(UPDATE_ORDER_ENV, "").strip() or DEFAULT_UPDATE_ORDER)
+    )
     return SessionEnvironment(
         project_environment={},
         user_environment={
             IMAGE_TAG_ENV: image,
             HOST_CHECKOUT_ENV: str(checkout_path),
             WORKER_STOP_GRACE_ENV: f"{SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_MARGIN}s",
+            UPDATE_PARALLELISM_ENV: parallelism,
+            UPDATE_ORDER_ENV: order,
         },
     )
 
@@ -182,7 +221,7 @@ def deployer_stack_deploy_command() -> list[str]:
     )
 
 
-def migrate_command(checkout_path: Path) -> list[str]:
+def migrate_command(checkout_path: Path, image: str = DEPLOY_IMAGE) -> list[str]:
     """Build the one-shot migration command run on the stack network.
 
     Migrations stay expand/contract and backward compatible so an automated
@@ -191,6 +230,7 @@ def migrate_command(checkout_path: Path) -> list[str]:
 
     Args:
         checkout_path: The host checkout that holds the env file and sources.
+        image: The built image reference to run migrations from.
 
     Returns:
         list[str]: The ``docker run`` migration command.
@@ -204,7 +244,7 @@ def migrate_command(checkout_path: Path) -> list[str]:
         f"{checkout}/.env.docker",
         "--volume",
         f"{checkout}:/srv/demetra/src",
-        DEPLOY_IMAGE,
+        image,
         "alembic",
         "upgrade",
         "head",
@@ -266,25 +306,29 @@ def nginx_reload_command() -> list[str]:
 def deployer_update_command(checkout_path: Path, image: str) -> list[str]:
     """Build the detached helper that re-deploys the deployer stack.
 
-    The helper runs from the freshly built image on the host daemon, outside
-    both stacks, so replacing the deployer task cannot abort the update. It
-    renders the deployer stack file itself, keeping the env-file expansion in
-    one place.
+    The helper runs from the freshly built per-commit image on the host daemon,
+    outside both stacks, so replacing the deployer task cannot abort the
+    update. ``--rm`` is omitted so the caller can ``docker wait`` the helper
+    container without racing auto-removal; exited helpers are cleaned up via
+    ``HELPER_LABEL``.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
-        image: The image reference the deployer should run.
+        image: The image reference the deployer and helper should run.
 
     Returns:
         list[str]: The ``docker run`` helper command.
     """
     checkout = str(checkout_path)
     script = (
-        f"docker stack config --compose-file {DEPLOYER_STACK_FILE} "
+        f'rendered="$(docker stack config --compose-file {DEPLOYER_STACK_FILE})" '
+        f"&& printf '%s\\n' \"$rendered\" "
         f"| docker stack deploy --compose-file - --resolve-image never {DEPLOYER_STACK_NAME}"
     )
     return [
-        *docker_command("run", "--detach", "--rm"),
+        *docker_command("run", "--detach"),
+        "--label",
+        HELPER_LABEL,
         "--user",
         "0",
         "--entrypoint",
@@ -299,30 +343,87 @@ def deployer_update_command(checkout_path: Path, image: str) -> list[str]:
         f"{checkout}:{checkout}",
         "--workdir",
         checkout,
-        DEPLOY_IMAGE,
+        image,
         "-c",
         script,
     ]
 
 
-def service_label(service: str) -> str:
+def exited_helper_containers_command() -> list[str]:
+    """Build the command that lists exited deployer-update helper containers.
+
+    Returns:
+        list[str]: The ``docker ps`` command.
+    """
+    return docker_command(
+        "ps",
+        "--all",
+        "--quiet",
+        "--filter",
+        f"label={HELPER_LABEL}",
+        "--filter",
+        "status=exited",
+    )
+
+
+def wait_container_command(container_id: str) -> list[str]:
+    """Build the ``docker wait`` command for a detached helper container.
+
+    Args:
+        container_id: The container id returned by ``docker run --detach``.
+
+    Returns:
+        list[str]: The ``docker wait`` command.
+    """
+    return docker_command("wait", container_id)
+
+
+def container_logs_command(container_id: str) -> list[str]:
+    """Build the ``docker logs`` command for a helper container.
+
+    Args:
+        container_id: The container id to inspect.
+
+    Returns:
+        list[str]: The ``docker logs`` command.
+    """
+    return docker_command("logs", container_id)
+
+
+def remove_containers_command(container_ids: list[str]) -> list[str]:
+    """Build the ``docker rm --force`` command for helper containers.
+
+    Args:
+        container_ids: The container ids to remove.
+
+    Returns:
+        list[str]: The ``docker rm`` command.
+    """
+    return docker_command("rm", "--force", *container_ids)
+
+
+def service_label(service: str, *, stack_name: str = STACK_NAME) -> str:
     """Return the Swarm service name for a stack service.
 
     Args:
         service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
 
     Returns:
         str: The stack-prefixed service name.
     """
-    return f"{STACK_NAME}_{service}"
+    return f"{stack_name}_{service}"
 
 
-def running_service_containers_command(service: str, *, healthy: bool = False) -> list[str]:
+def running_service_containers_command(
+    service: str, *, healthy: bool = False, stack_name: str = STACK_NAME
+) -> list[str]:
     """Build the command that lists a Swarm service's running containers.
 
     Args:
         service: The service name as written in the stack file.
         healthy: Only match containers whose healthcheck reports healthy.
+        stack_name: The Swarm stack namespace owning the service.
 
     Returns:
         list[str]: The ``docker ps`` command.
@@ -331,7 +432,7 @@ def running_service_containers_command(service: str, *, healthy: bool = False) -
         "ps",
         "--quiet",
         "--filter",
-        f"label=com.docker.swarm.service.name={service_label(service=service)}",
+        f"label=com.docker.swarm.service.name={service_label(service=service, stack_name=stack_name)}",
     )
     if healthy:
         return [*command, "--filter", "health=healthy"]
@@ -341,17 +442,45 @@ def running_service_containers_command(service: str, *, healthy: bool = False) -
 def inspect_revisions_command(container_ids: list[str]) -> list[str]:
     """Build the command that reads the image revision label of containers.
 
+    Emits ``NO_LABEL_VALUE`` directly from the Go template whenever the label
+    map or ``IMAGE_REVISION_LABEL`` is absent or empty, so every container
+    produces a non-empty line that survives whitespace trimming.
+
     Args:
         container_ids: The containers to inspect.
 
     Returns:
         list[str]: The ``docker inspect`` command.
     """
+    template = (
+        f"{{{{if .Config.Labels}}}}"
+        f'{{{{with index .Config.Labels "{IMAGE_REVISION_LABEL}"}}}}{{{{.}}}}{{{{else}}}}{NO_LABEL_VALUE}{{{{end}}}}'
+        f"{{{{else}}}}{NO_LABEL_VALUE}{{{{end}}}}"
+    )
     return docker_command(
         "inspect",
         "--format",
-        f'{{{{index .Config.Labels "{IMAGE_REVISION_LABEL}"}}}}',
+        template,
         *container_ids,
+    )
+
+
+def service_update_state_command(service: str, *, stack_name: str = STACK_NAME) -> list[str]:
+    """Build the command that inspects a Swarm service's rollout state.
+
+    Args:
+        service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
+
+    Returns:
+        list[str]: The ``docker service inspect`` command.
+    """
+    return docker_command(
+        "service",
+        "inspect",
+        "--format",
+        f"{{{{if .UpdateStatus}}}}{{{{.UpdateStatus.State}}}}{{{{else}}}}{UPDATE_STATE_NONE}{{{{end}}}}",
+        service_label(service=service, stack_name=stack_name),
     )
 
 
@@ -391,6 +520,74 @@ async def run_swarm_command(
         logger.error(f"Swarm command failed with exit code {exit_code}: {output[-LOG_TAIL_CHARS:]}")
         return False, ""
     return True, stdout.strip()
+
+
+async def prune_deployer_helpers(checkout_path: Path) -> None:
+    """Remove any exited deployer-update helper containers left by an earlier run.
+
+    Args:
+        checkout_path: The host checkout that holds the stack file and env.
+    """
+    succeeded, output = await run_swarm_command(
+        checkout_path=checkout_path,
+        command=exited_helper_containers_command(),
+    )
+    if not succeeded:
+        return
+    container_ids = output.split()
+    if container_ids:
+        await run_swarm_command(
+            checkout_path=checkout_path,
+            command=remove_containers_command(container_ids=container_ids),
+        )
+
+
+async def wait_for_helper_container(checkout_path: Path, container_id: str) -> bool:
+    """Wait for a detached deployer-update helper container and verify zero exit.
+
+    Logs the helper's captured output when its stack command fails, and removes
+    the exited container afterwards.
+
+    Args:
+        checkout_path: The host checkout that holds the stack file and env.
+        container_id: The container id returned by ``docker run --detach``.
+
+    Returns:
+        bool: True when the helper container exited with code 0.
+    """
+    succeeded, output = await run_swarm_command(
+        checkout_path=checkout_path,
+        command=wait_container_command(container_id=container_id),
+    )
+    first_line = output.splitlines()[0].strip() if succeeded and output.strip() else ""
+    try:
+        helper_exit_code = int(first_line) if first_line else -1
+    except ValueError:
+        helper_exit_code = -1
+
+    if not succeeded or helper_exit_code != 0:
+        try:
+            _, log_stdout, log_stderr = await run_command(
+                command=container_logs_command(container_id=container_id),
+                target_path=checkout_path,
+                disable_stdio=True,
+                timeout=DEPLOY["step_timeout"],
+            )
+            details = (log_stderr.strip() or log_stdout.strip())[-LOG_TAIL_CHARS:]
+        except OSError as e:
+            details = str(e)
+        logger.error(f"Deployer helper {container_id} failed with exit code {helper_exit_code}: {details}")
+        await run_swarm_command(
+            checkout_path=checkout_path,
+            command=remove_containers_command(container_ids=[container_id]),
+        )
+        return False
+
+    await run_swarm_command(
+        checkout_path=checkout_path,
+        command=remove_containers_command(container_ids=[container_id]),
+    )
+    return True
 
 
 async def render_stack_config(checkout_path: Path, image: str) -> str | None:
@@ -446,38 +643,46 @@ async def run_one_shot(checkout_path: Path, command: list[str]) -> bool:
     return succeeded
 
 
-async def list_running_containers(checkout_path: Path, service: str, *, healthy: bool = False) -> list[str] | None:
+async def list_running_containers(
+    checkout_path: Path,
+    service: str,
+    *,
+    healthy: bool = False,
+    stack_name: str = STACK_NAME,
+) -> list[str] | None:
     """List the running containers of a Swarm service.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
         service: The service name as written in the stack file.
         healthy: Only list containers whose healthcheck reports healthy.
+        stack_name: The Swarm stack namespace owning the service.
 
     Returns:
         list[str] | None: The container ids, or None when the query failed.
     """
     succeeded, output = await run_swarm_command(
         checkout_path=checkout_path,
-        command=running_service_containers_command(service=service, healthy=healthy),
+        command=running_service_containers_command(service=service, healthy=healthy, stack_name=stack_name),
     )
     return output.split() if succeeded else None
 
 
-async def list_revisions(checkout_path: Path, service: str) -> list[str] | None:
+async def list_revisions(checkout_path: Path, service: str, *, stack_name: str = STACK_NAME) -> list[str] | None:
     """Read the image revision labels of a service's running containers.
 
-    An empty label is normalised to ``<no value>`` so a container built without
-    a revision never looks like a successful deploy.
+    An empty or missing label is normalised to ``<no value>`` so a container
+    built without a revision never looks like a successful deploy.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
         service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
 
     Returns:
         list[str] | None: The revision labels, or None when the query failed.
     """
-    container_ids = await list_running_containers(checkout_path=checkout_path, service=service)
+    container_ids = await list_running_containers(checkout_path=checkout_path, service=service, stack_name=stack_name)
     if container_ids is None:
         return None
     if not container_ids:
@@ -491,31 +696,67 @@ async def list_revisions(checkout_path: Path, service: str) -> list[str] | None:
     return [revision or NO_LABEL_VALUE for revision in output.splitlines()]
 
 
-async def wait_for_revision(
-    checkout_path: Path, *, service: str, sha: str, timeout: int = REVISION_WAIT_TIMEOUT
-) -> bool:
-    """Wait until every running container of a service carries the gated commit.
+async def get_service_update_state(checkout_path: Path, service: str, *, stack_name: str = STACK_NAME) -> str | None:
+    """Read a Swarm service's ``UpdateStatus.State`` (or ``"none"`` on creation).
 
-    ``docker stack deploy`` detaches, so the rolling update keeps converging in
-    the background. The api is stateless and cheap to gate on; the workers roll
-    independently and may drain a workflow for hours, so they are not awaited.
+    Args:
+        checkout_path: The host checkout that holds the stack file and env.
+        service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
+
+    Returns:
+        str | None: The rollout state string, or None when inspection failed.
+    """
+    succeeded, output = await run_swarm_command(
+        checkout_path=checkout_path,
+        command=service_update_state_command(service=service, stack_name=stack_name),
+    )
+    return output or None if succeeded else None
+
+
+async def wait_for_revision(
+    checkout_path: Path,
+    *,
+    service: str,
+    sha: str,
+    timeout: int = REVISION_WAIT_TIMEOUT,
+    stack_name: str = STACK_NAME,
+) -> bool:
+    """Wait until a service's rollout finishes and every running container carries ``sha``.
+
+    ``docker stack deploy`` detaches while Swarm runs the update and its
+    ``monitor`` window in the background. Returning as soon as a container
+    starts would miss a crash inside the monitor window that triggers
+    ``failure_action: rollback``, so convergence requires both a finished
+    rollout (``completed`` or ``none`` for a freshly created service) and all
+    running containers carrying ``sha``. Any paused or rollback state fails
+    immediately so the caller can retry.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
         service: The service name as written in the stack file.
         sha: The commit the deploy built and expects to run.
         timeout: The maximum wait in seconds.
+        stack_name: The Swarm stack namespace owning the service.
 
     Returns:
-        bool: True when every running container reports ``sha``.
+        bool: True when the rollout completed on ``sha`` without rolling back.
     """
     deadline = asyncio.get_running_loop().time() + timeout
+    target = service_label(service=service, stack_name=stack_name)
     while True:
-        revisions = await list_revisions(checkout_path=checkout_path, service=service)
-        if revisions and all(revision == sha for revision in revisions):
-            return True
+        update_state = await get_service_update_state(
+            checkout_path=checkout_path, service=service, stack_name=stack_name
+        )
+        if update_state in FAILED_UPDATE_STATES:
+            logger.error(f"{target} rollout failed with state '{update_state}'")
+            return False
+        if update_state in (UPDATE_STATE_COMPLETED, UPDATE_STATE_NONE):
+            revisions = await list_revisions(checkout_path=checkout_path, service=service, stack_name=stack_name)
+            if revisions and all(revision == sha for revision in revisions):
+                return True
         if asyncio.get_running_loop().time() >= deadline:
-            logger.error(f"{service_label(service=service)} did not converge on {sha} in {timeout}s")
+            logger.error(f"{target} did not converge on {sha} in {timeout}s")
             return False
         await asyncio.sleep(REVISION_POLL_INTERVAL)
 

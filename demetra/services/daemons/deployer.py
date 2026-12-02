@@ -19,6 +19,8 @@ from demetra.services.daemons.deploy_support import default_state_path, load_sta
 from demetra.services.daemons.swarm import (
     API_SERVICE,
     DEPLOY_IMAGE,
+    DEPLOYER_SERVICE,
+    DEPLOYER_STACK_NAME,
     IMAGE_REVISION_LABEL,
     NO_LABEL_VALUE,
     POSTGRES_SERVICE,
@@ -29,8 +31,10 @@ from demetra.services.daemons.swarm import (
     list_revisions,
     migrate_command,
     nginx_reload_command,
+    prune_deployer_helpers,
     react_build_command,
     stack_deploy_command,
+    wait_for_helper_container,
     wait_for_revision,
     wait_for_service,
 )
@@ -224,13 +228,14 @@ def build_deploy_steps(checkout_path: Path, sha: str | None = None) -> list[tupl
     git = str(DEPLOY["git_path"])
     checkout = str(checkout_path)
     owner = checkout_owner_prefix(checkout_path=checkout_path)
+    image = image_tag(sha=sha) if sha else DEPLOY_IMAGE
     build = [docker, "build", "--platform", "linux/amd64", "--tag", DEPLOY_IMAGE]
     if sha:
-        build += ["--tag", image_tag(sha=sha), "--label", f"{IMAGE_REVISION_LABEL}={sha}"]
+        build += ["--tag", image, "--label", f"{IMAGE_REVISION_LABEL}={sha}"]
     steps = [
         (PULL_STEP, [*owner, git, "-c", f"safe.directory={checkout_path}", "pull", "--ff-only"]),
         (BUILD_STEP, [*build, checkout]),
-        (MIGRATE_STEP, migrate_command(checkout_path=checkout_path)),
+        (MIGRATE_STEP, migrate_command(checkout_path=checkout_path, image=image)),
         (STACK_STEP, stack_deploy_command()),
         (REACT_BUILD_STEP, react_build_command(checkout_path=checkout_path)),
     ]
@@ -323,6 +328,12 @@ def clear_ci_failure(state: DeployState, *, sha: str) -> None:
     if state.last_failed_sha == sha:
         state.last_failed_sha = None
         state.last_error = None
+
+
+def set_pending_recreate(state: DeployState, *, sha: str | None, pending: bool) -> None:
+    """Update ``pending_recreate`` while ``last_deployed_sha`` still matches."""
+    if state.last_deployed_sha == sha:
+        state.pending_recreate = pending
 
 
 async def get_remote_master_sha(checkout_path: Path) -> str | None:
@@ -569,43 +580,54 @@ def recreate_deployer_command(checkout_path: Path, image: str) -> list[str]:
 
 
 async def recreate_deployer(checkout_path: Path, image: str) -> bool:
-    """Re-deploy the deployer stack so it runs the image just built.
+    """Re-deploy the deployer stack and verify the helper's stack command succeeds.
 
     Without this the daemon keeps executing the code baked into the image its
     own task was created from, so every fix to the daemon would need a manual
-    ``make deploy`` and the running task would drift from master. A failure is
-    logged and does not invalidate the deploy that already succeeded.
+    ``make deploy`` and the running task would drift from master. Launching the
+    detached helper alone does not prove the stack command succeeded, so the
+    helper container is awaited via ``docker wait`` before reporting success.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
         image: The image reference the deployer should run.
 
     Returns:
-        bool: True when the helper container was started.
+        bool: True when the helper container's stack command exited with code 0.
     """
+    await prune_deployer_helpers(checkout_path=checkout_path)
     command = recreate_deployer_command(checkout_path=checkout_path, image=image)
     logger.info(f"Re-deploying the deployer stack with the new image: {' '.join(command)}")
-    exit_code, stdout, stderr = await run_command(
-        command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
-    )
-    if exit_code != 0:
-        output = stderr.strip() or stdout.strip()
+    try:
+        exit_code, stdout, stderr = await run_command(
+            command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
+        )
+    except OSError as e:
+        logger.error(f"Failed to launch the deployer stack helper: {e}")
+        return False
+    container_id = stdout.strip()
+    if exit_code != 0 or not container_id:
+        output = stderr.strip() or container_id
         logger.error(f"Failed to re-deploy the deployer stack: {output[-LOG_TAIL_CHARS:]}")
         return False
-    logger.info("Deployer stack update dispatched")
+    if not await wait_for_helper_container(checkout_path=checkout_path, container_id=container_id):
+        logger.error("Deployer stack helper command failed")
+        return False
+    logger.info("Deployer stack update completed")
     return True
 
 
 async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) -> None:
-    """Recreate the deployer, keeping the request pending until it is dispatched.
+    """Recreate the deployer while keeping ``pending_recreate`` set until confirmed.
 
-    The flag is cleared before the helper starts because a successful dispatch
-    replaces this task, so a flag cleared afterwards would be persisted only
-    sometimes and the next daemon would update itself again, forever. A helper
-    that cannot be started restores the flag, and the next poll retries the
-    update on its own instead of waiting for another commit. The whole
-    read-modify-write runs under the deploy lock, so a concurrent deploy's
-    state is never overwritten by this flag update.
+    ``pending_recreate`` stays persisted across helper launch and rollout so a
+    helper whose ``docker stack deploy`` fails after ``docker run --detach``
+    (or rolls back) is retried on the next poll. When Swarm kills this task
+    mid-update to start the replacement task, the replacement wakes up already
+    running ``last_deployed_sha``, confirms its rollout completed, and clears
+    ``pending_recreate`` without dispatching a second helper. The deploy lock
+    is released before replacing the task so ``SIGTERM`` cannot strand the
+    lease in Redis.
 
     Args:
         state_path: The JSON state file path.
@@ -617,16 +639,63 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
         return
     try:
         state = load_state(path=state_path)
-        state.pending_recreate = False
-        save_state(path=state_path, state=state)
-        image = image_tag(sha=state.last_deployed_sha) if state.last_deployed_sha else DEPLOY_IMAGE
-        if await recreate_deployer(checkout_path=checkout_path, image=image):
+        if not state.pending_recreate:
             return
-        state.pending_recreate = True
+        target_sha = state.last_deployed_sha
+        image = image_tag(sha=target_sha) if target_sha else DEPLOY_IMAGE
         save_state(path=state_path, state=state)
-        logger.error("Deployer stack update failed, retrying on the next poll")
     finally:
         lock.release()
+
+    if target_sha:
+        revisions = await list_revisions(
+            checkout_path=checkout_path, service=DEPLOYER_SERVICE, stack_name=DEPLOYER_STACK_NAME
+        )
+        if revisions and all(revision == target_sha for revision in revisions):
+            if await wait_for_revision(
+                checkout_path=checkout_path,
+                service=DEPLOYER_SERVICE,
+                sha=target_sha,
+                stack_name=DEPLOYER_STACK_NAME,
+            ):
+                await prune_deployer_helpers(checkout_path=checkout_path)
+                update_deploy_state(
+                    checkout_path=checkout_path,
+                    state_path=state_path,
+                    update=partial(set_pending_recreate, sha=target_sha, pending=False),
+                )
+                logger.info(f"Confirmed deployer stack update on {target_sha}")
+                return
+
+    logger.info("Dispatching deployer stack update")
+    if not await recreate_deployer(checkout_path=checkout_path, image=image):
+        update_deploy_state(
+            checkout_path=checkout_path,
+            state_path=state_path,
+            update=partial(set_pending_recreate, sha=target_sha, pending=True),
+        )
+        logger.error("Deployer stack update failed, retrying on the next poll")
+        return
+
+    if target_sha and not await wait_for_revision(
+        checkout_path=checkout_path,
+        service=DEPLOYER_SERVICE,
+        sha=target_sha,
+        stack_name=DEPLOYER_STACK_NAME,
+    ):
+        update_deploy_state(
+            checkout_path=checkout_path,
+            state_path=state_path,
+            update=partial(set_pending_recreate, sha=target_sha, pending=True),
+        )
+        logger.error("Deployer stack did not converge on the new image, retrying on the next poll")
+        return
+
+    update_deploy_state(
+        checkout_path=checkout_path,
+        state_path=state_path,
+        update=partial(set_pending_recreate, sha=target_sha, pending=False),
+    )
 
 
 async def run_deploy(checkout_path: Path, sha: str) -> bool:
@@ -710,8 +779,8 @@ async def run_deploy_cycle() -> None:
         logger.info(f"Recovered {len(requeued)} abandoned job(s)")
 
     if state.pending_recreate:
-        logger.info("Retrying the deferred deployer stack update")
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
+        state = load_state(path=state_path)
 
     sha = await get_remote_master_sha(checkout_path=checkout_path)
     if not sha:

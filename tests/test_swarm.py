@@ -8,13 +8,17 @@ from demetra.services.daemons.swarm import (
     API_SERVICE,
     DEPLOY_IMAGE,
     DEPLOYER_STACK_NAME,
+    HELPER_LABEL,
     IMAGE_REVISION_LABEL,
     NO_LABEL_VALUE,
     STACK_NAME,
+    UPDATE_STATE_COMPLETED,
+    UPDATE_STATE_NONE,
     deploy_stack,
     deployer_stack_config_command,
     deployer_stack_deploy_command,
     deployer_update_command,
+    get_service_update_state,
     image_tag,
     inspect_revisions_command,
     list_revisions,
@@ -28,12 +32,15 @@ from demetra.services.daemons.swarm import (
     run_swarm_command,
     running_service_containers_command,
     service_label,
+    service_update_state_command,
     stack_config_command,
     stack_deploy_command,
     stack_network,
+    wait_for_helper_container,
     wait_for_revision,
     wait_for_service,
 )
+from demetra.services.runtime.subprocess import build_subprocess_env
 from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT
 
 
@@ -87,11 +94,15 @@ class TestStackCommands:
 
 
 class TestRenderEnvironment:
-    def test_exports_the_commit_image_and_host_checkout(self):
+    def test_exports_the_commit_image_and_host_checkout(self, monkeypatch):
+        monkeypatch.delenv("DEPLOY_UPDATE_PARALLELISM", raising=False)
+        monkeypatch.delenv("DEPLOY_UPDATE_ORDER", raising=False)
         environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
 
         assert environment.user_environment["DEMETRA_IMAGE"] == "mantiby/demetra:abc"
         assert environment.user_environment["DEPLOY_HOST_CHECKOUT"] == str(CHECKOUT)
+        assert environment.user_environment["DEPLOY_UPDATE_PARALLELISM"] == "1"
+        assert environment.user_environment["DEPLOY_UPDATE_ORDER"] == "start-first"
 
     def test_keeps_the_worker_grace_above_the_queue_job_timeout(self):
         environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
@@ -100,16 +111,46 @@ class TestRenderEnvironment:
 
         assert grace == f"{SUBPROCESS_TIMEOUT + 60}s"
 
+    def test_reuses_configured_update_parallelism_and_order(self, monkeypatch):
+        monkeypatch.setenv("DEPLOY_UPDATE_PARALLELISM", "0")
+        monkeypatch.setenv("DEPLOY_UPDATE_ORDER", "stop-first")
+
+        environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
+
+        assert environment.user_environment["DEPLOY_UPDATE_PARALLELISM"] == "0"
+        assert environment.user_environment["DEPLOY_UPDATE_ORDER"] == "stop-first"
+
+    def test_subprocess_env_forwards_render_vars_and_retains_docker_host(self, monkeypatch):
+        monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin")
+        monkeypatch.setenv("HOME", "/home/demetra")
+        monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+        monkeypatch.setenv("DEPLOY_UPDATE_PARALLELISM", "0")
+        monkeypatch.setenv("DEPLOY_UPDATE_ORDER", "stop-first")
+
+        merged = build_subprocess_env(
+            environment=render_environment(checkout_path=CHECKOUT, image=image_tag(sha=SHA)),
+            target_path=CHECKOUT,
+        )
+
+        assert merged["DEMETRA_IMAGE"] == image_tag(sha=SHA)
+        assert merged["DEPLOY_HOST_CHECKOUT"] == str(CHECKOUT)
+        assert merged["WORKER_STOP_GRACE_PERIOD"] == f"{SUBPROCESS_TIMEOUT + 60}s"
+        assert merged["DEPLOY_UPDATE_PARALLELISM"] == "0"
+        assert merged["DEPLOY_UPDATE_ORDER"] == "stop-first"
+        assert merged["PATH"] == "/usr/local/bin:/usr/bin"
+        assert merged["HOME"] == "/home/demetra"
+        assert merged["DOCKER_HOST"] == "unix:///var/run/docker.sock"
+
 
 class TestOneShotCommands:
-    def test_migration_joins_the_stack_network(self):
-        command = migrate_command(checkout_path=CHECKOUT)
+    def test_migration_joins_the_stack_network_and_uses_the_built_image(self):
+        command = migrate_command(checkout_path=CHECKOUT, image=image_tag(sha=SHA))
 
         assert command[1:3] == ["run", "--rm"]
         assert command[command.index("--network") + 1] == stack_network()
         assert command[command.index("--env-file") + 1] == f"{CHECKOUT}/.env.docker"
         assert command[command.index("--volume") + 1] == f"{CHECKOUT}:/srv/demetra/src"
-        assert command[-3:] == ["alembic", "upgrade", "head"]
+        assert command[-4:] == [image_tag(sha=SHA), "alembic", "upgrade", "head"]
 
     def test_react_build_mounts_only_the_react_sources(self):
         command = react_build_command(checkout_path=CHECKOUT)
@@ -135,14 +176,17 @@ class TestOneShotCommands:
 
 
 class TestDeployerUpdateCommand:
-    def test_runs_detached_from_the_new_image(self):
+    def test_runs_detached_from_the_new_commit_image_without_auto_remove(self):
         command = deployer_update_command(checkout_path=CHECKOUT, image=image_tag(sha=SHA))
 
-        assert command[1:4] == ["run", "--detach", "--rm"]
+        assert command[1:3] == ["run", "--detach"]
+        assert "--rm" not in command
+        assert command[command.index("--label") + 1] == HELPER_LABEL
         assert command[command.index("--entrypoint") + 1] == "sh"
         assert f"DEMETRA_IMAGE={image_tag(sha=SHA)}" in command
         assert f"DEPLOY_HOST_CHECKOUT={CHECKOUT}" in command
-        assert DEPLOY_IMAGE in command
+        assert image_tag(sha=SHA) in command
+        assert DEPLOY_IMAGE not in command
 
     def test_mounts_the_socket_and_the_checkout(self):
         command = deployer_update_command(checkout_path=CHECKOUT, image=image_tag(sha=SHA))
@@ -162,6 +206,7 @@ class TestDeployerUpdateCommand:
 class TestServiceCommands:
     def test_labels_the_service_with_the_stack_prefix(self):
         assert service_label(service="api") == "demetra_api"
+        assert service_label(service="deployer", stack_name=DEPLOYER_STACK_NAME) == "demetra-deployer_deployer"
 
     def test_lists_running_containers_by_service_label(self):
         command = running_service_containers_command(service=API_SERVICE)
@@ -176,11 +221,20 @@ class TestServiceCommands:
         assert command[command.index("health=healthy") - 1] == "--filter"
         assert "label=com.docker.swarm.service.name=demetra_postgres" in command
 
-    def test_reads_the_image_revision_label(self):
+    def test_reads_the_image_revision_label_with_no_label_fallback(self):
         command = inspect_revisions_command(container_ids=["c1", "c2"])
+        template = command[command.index("--format") + 1]
 
-        assert IMAGE_REVISION_LABEL in command[command.index("--format") + 1]
+        assert IMAGE_REVISION_LABEL in template
+        assert NO_LABEL_VALUE in template
         assert command[-2:] == ["c1", "c2"]
+
+    def test_reads_the_service_update_state(self):
+        command = service_update_state_command(service=API_SERVICE)
+
+        assert command[1:3] == ["service", "inspect"]
+        assert ".UpdateStatus.State" in command[command.index("--format") + 1]
+        assert command[-1] == "demetra_api"
 
 
 class TestRunSwarmCommand:
@@ -215,6 +269,31 @@ class TestRunSwarmCommand:
         with patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = OSError("No such file or directory")
             assert await run_swarm_command(checkout_path=CHECKOUT, command=["docker"]) == (False, "")
+
+
+class TestWaitForHelperContainer:
+    @pytest.mark.asyncio
+    async def test_returns_true_and_removes_the_container_on_zero_exit(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_swarm:
+            mock_swarm.side_effect = [(True, "0"), (True, "helper-id")]
+            assert await wait_for_helper_container(checkout_path=CHECKOUT, container_id="helper-id") is True
+
+        assert mock_swarm.await_count == 2
+        assert mock_swarm.await_args_list[0].kwargs["command"][-2:] == ["wait", "helper-id"]
+        assert mock_swarm.await_args_list[1].kwargs["command"][-3:] == ["rm", "--force", "helper-id"]
+
+    @pytest.mark.asyncio
+    async def test_returns_false_logs_output_and_removes_the_container_on_non_zero_exit(self):
+        with (
+            patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_swarm,
+            patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_run,
+        ):
+            mock_swarm.side_effect = [(True, "1"), (True, "helper-id")]
+            mock_run.return_value = (0, "", "invalid stack config")
+            assert await wait_for_helper_container(checkout_path=CHECKOUT, container_id="helper-id") is False
+
+        mock_run.assert_awaited_once()
+        assert mock_swarm.await_args_list[1].kwargs["command"][-3:] == ["rm", "--force", "helper-id"]
 
 
 class TestRenderStackConfig:
@@ -285,16 +364,29 @@ class TestListRevisions:
             assert await list_revisions(checkout_path=CHECKOUT, service=API_SERVICE) == [SHA, SHA]
 
     @pytest.mark.asyncio
-    async def test_normalises_an_empty_label(self):
+    async def test_preserves_unlabeled_containers_after_stdout_trimming(self):
+        with (
+            patch(
+                "demetra.services.daemons.swarm.list_running_containers",
+                new_callable=AsyncMock,
+                return_value=["c1", "c2"],
+            ),
+            patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_run,
+        ):
+            mock_run.return_value = (0, f"{NO_LABEL_VALUE}\n{SHA}\n", "")
+            assert await list_revisions(checkout_path=CHECKOUT, service=API_SERVICE) == [NO_LABEL_VALUE, SHA]
+
+    @pytest.mark.asyncio
+    async def test_preserves_single_unlabeled_container(self):
         with (
             patch(
                 "demetra.services.daemons.swarm.list_running_containers",
                 new_callable=AsyncMock,
                 return_value=["c1"],
             ),
-            patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run,
+            patch("demetra.services.daemons.swarm.run_command", new_callable=AsyncMock) as mock_run,
         ):
-            mock_run.return_value = (True, "\n")
+            mock_run.return_value = (0, f"{NO_LABEL_VALUE}\n", "")
             assert await list_revisions(checkout_path=CHECKOUT, service=API_SERVICE) == [NO_LABEL_VALUE]
 
     @pytest.mark.asyncio
@@ -335,19 +427,86 @@ class TestListRunningContainers:
             assert await list_running_containers(checkout_path=CHECKOUT, service=API_SERVICE) is None
 
 
+class TestGetServiceUpdateState:
+    @pytest.mark.asyncio
+    async def test_returns_the_inspected_state(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (True, "completed")
+            assert await get_service_update_state(checkout_path=CHECKOUT, service=API_SERVICE) == "completed"
+
+    @pytest.mark.asyncio
+    async def test_returns_none_on_error(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (False, "")
+            assert await get_service_update_state(checkout_path=CHECKOUT, service=API_SERVICE) is None
+
+
 class TestWaitForRevision:
     @pytest.mark.asyncio
-    async def test_true_once_every_container_carries_the_commit(self):
-        with patch(
-            "demetra.services.daemons.swarm.list_revisions",
-            new_callable=AsyncMock,
-            side_effect=[[SHA, "b" * 40], [SHA, SHA]],
+    async def test_waits_for_rollout_completion_before_succeeding(self):
+        with (
+            patch(
+                "demetra.services.daemons.swarm.get_service_update_state",
+                new_callable=AsyncMock,
+                side_effect=["updating", UPDATE_STATE_COMPLETED],
+            ),
+            patch(
+                "demetra.services.daemons.swarm.list_revisions",
+                new_callable=AsyncMock,
+                return_value=[SHA],
+            ) as mock_revisions,
+            patch("demetra.services.daemons.swarm.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
         ):
             assert await wait_for_revision(checkout_path=CHECKOUT, service=API_SERVICE, sha=SHA) is True
+
+        mock_sleep.assert_awaited_once()
+        mock_revisions.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_accepts_newly_created_service_without_update_status(self):
+        with (
+            patch(
+                "demetra.services.daemons.swarm.get_service_update_state",
+                new_callable=AsyncMock,
+                return_value=UPDATE_STATE_NONE,
+            ),
+            patch(
+                "demetra.services.daemons.swarm.list_revisions",
+                new_callable=AsyncMock,
+                side_effect=[[SHA, "b" * 40], [SHA, SHA]],
+            ),
+            patch("demetra.services.daemons.swarm.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            assert await wait_for_revision(checkout_path=CHECKOUT, service=API_SERVICE, sha=SHA) is True
+
+    @pytest.mark.parametrize(
+        "rollback_state",
+        ["rollback_started", "rollback_completed", "rollback_paused", "paused"],
+    )
+    @pytest.mark.asyncio
+    async def test_fails_immediately_when_swarm_rolls_back(self, rollback_state):
+        with (
+            patch(
+                "demetra.services.daemons.swarm.get_service_update_state",
+                new_callable=AsyncMock,
+                return_value=rollback_state,
+            ),
+            patch("demetra.services.daemons.swarm.list_revisions", new_callable=AsyncMock) as mock_revisions,
+            patch("demetra.services.daemons.swarm.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+        ):
+            assert await wait_for_revision(checkout_path=CHECKOUT, service=API_SERVICE, sha=SHA, timeout=300) is False
+
+        mock_revisions.assert_not_awaited()
+        mock_sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_false_when_the_commit_never_lands(self):
         with (
+            patch(
+                "demetra.services.daemons.swarm.get_service_update_state",
+                new_callable=AsyncMock,
+                return_value=UPDATE_STATE_COMPLETED,
+            ),
             patch(
                 "demetra.services.daemons.swarm.list_revisions",
                 new_callable=AsyncMock,
@@ -428,9 +587,11 @@ class TestProductionStackFile:
         assert "order: ${DEPLOY_UPDATE_ORDER:-start-first}" in text
 
     def test_the_worker_uses_the_rolling_update_and_four_replicas(self):
-        worker = _stack()["services"]["worker"]
+        stack = _stack()
+        worker = stack["services"]["worker"]
 
-        assert worker["deploy"]["replicas"] == 4
+        assert stack["x-demetra-app"]["deploy"]["replicas"] == "${DEPLOY_APP_REPLICAS:-1}"
+        assert worker["deploy"]["replicas"] == "${DEPLOY_WORKER_REPLICAS:-4}"
         assert "${DEPLOY_UPDATE_ORDER:-start-first}" in STACK_PATH.read_text()
 
     def test_the_image_is_interpolated_per_commit(self):
