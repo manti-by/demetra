@@ -27,6 +27,7 @@ StepType = Literal[
     "failed",
     "awaiting_input",
     "researched",
+    "merged",
 ]
 
 
@@ -351,6 +352,18 @@ def finite_timestamp(value: object) -> float:
     except (TypeError, ValueError):
         return 0.0
     return timestamp if math.isfinite(timestamp) else 0.0
+
+
+@dataclass
+class DonePollCursor:
+    """Where the Linear Done poll resumes its incremental read.
+
+    ``updated_since`` is None until a poll succeeds, so the first poll after a
+    watcher start reads the whole Done column once and reconciles anything
+    missed while it was down; later polls only read the issues updated since.
+    """
+
+    updated_since: datetime | None = None
 
 
 @dataclass

@@ -1,12 +1,15 @@
 version: "3.8"
 
-# The deploy daemon runs as its own single-service Swarm stack.
+# The deploy worker runs as its own single-service Swarm stack.
 #
-# Keeping it out of `docker-stack.yaml` is what lets the daemon update the app
-# stack without killing itself: a rolling update of `demetra` never touches the
-# task of `demetra-deployer`. After a successful app deploy the daemon re-applies
-# this file through a detached helper container, so its own replacement cannot
-# abort the deploy that started it.
+# The watcher in `docker-stack.yaml` polls origin/master and enqueues a deploy
+# cycle on the `deploy` queue; this RQ worker is the only consumer of that
+# queue and runs the cycle. Keeping it out of `docker-stack.yaml` is what lets
+# a cycle update the app stack without killing itself: a rolling update of
+# `demetra` never touches the task of `demetra-deployer`. After a successful app
+# deploy the cycle re-applies this file through a detached helper container, so
+# its own replacement cannot abort the deploy that started it; the next cycle,
+# run by the replacement task, confirms the rollout.
 #
 # `docker stack deploy` ignores `env_file` and `.env` substitution, so the
 # deploy renders this file through `docker stack config` first. Bind mounts
@@ -17,17 +20,17 @@ services:
   deployer:
     image: "${DEMETRA_IMAGE:-mantiby/demetra:latest}"
     # The image entrypoint chowns the app home and then drops privileges with
-    # setpriv, which the daemon must not do: it needs root for the host docker
-    # socket and for running `git pull` as the checkout owner. Overriding the
-    # entrypoint outright also skips the opencode provider derivation, which
+    # setpriv, which the deploy worker must not do: it needs root for the host
+    # docker socket and for running `git pull` as the checkout owner. Overriding
+    # the entrypoint outright also skips the opencode provider derivation, which
     # only the agent-running services need.
-    entrypoint: ["python", "-m", "demetra.deployer"]
+    entrypoint: ["python", "-m", "demetra.worker", "--queues", "deploy"]
     user: root
     working_dir: /opt/demetra/src
     env_file: .env.docker
     environment:
       HOME: /home/demetra
-      LOG_PATH: /var/log/demetra/deployer.log
+      LOG_PATH: /var/log/demetra/deploy-worker.log
       DEPLOY_HOST_CHECKOUT: ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}
       DOCKER_PATH: /usr/local/bin/docker
     volumes:

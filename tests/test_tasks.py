@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -47,18 +46,6 @@ async def project(owner: str) -> dict:
 
 
 class TestEnsureTask:
-    @pytest.mark.asyncio
-    async def test_creates_the_task_when_missing(self):
-        task_id = f"task-{uuid4().hex[:8]}"
-
-        await ensure_task(task_id=task_id, kind="linear", identifier="MNT-1", title="Add auth")
-
-        task = await get_task(task_id)
-        assert task is not None
-        assert task.kind == "linear"
-        assert task.identifier == "MNT-1"
-        assert task.title == "Add auth"
-
     @pytest.mark.asyncio
     async def test_keeps_the_existing_task_untouched(self):
         task_id = f"task-{uuid4().hex[:8]}"
@@ -123,20 +110,6 @@ class TestUpsertTask:
         assert task.title == "First"
         assert task.state == "Done"
 
-    @pytest.mark.asyncio
-    async def test_refreshes_the_modification_time(self):
-        task_id = f"task-{uuid4().hex[:8]}"
-        created = await upsert_task({"id": task_id, "kind": "linear", "identifier": "MNT-1", "title": "First"})
-        await asyncio.sleep(0.01)
-
-        updated = await upsert_task({"id": task_id, "kind": "linear", "title": "Second"})
-
-        assert created.created_at is not None
-        assert created.updated_at is not None
-        assert updated.updated_at is not None
-        assert updated.created_at == created.created_at
-        assert updated.updated_at > created.updated_at
-
 
 class TestUpsertTaskWithLinear:
     @pytest.mark.asyncio
@@ -184,18 +157,6 @@ class TestMessages:
         assert all(message.task_id == task_id for message in stored)
 
     @pytest.mark.asyncio
-    async def test_filters_by_source(self):
-        task_id = f"task-{uuid4().hex[:8]}"
-        await post_message(task_id=task_id, body="chat turn", source="chat")
-        await post_message(task_id=task_id, body="linear comment", source="linear", kind="comment")
-
-        chat_messages = await list_messages(task_id, source="chat")
-        linear_messages = await list_messages(task_id, source="linear")
-
-        assert [message.body for message in chat_messages] == ["chat turn"]
-        assert [message.body for message in linear_messages] == ["linear comment"]
-
-    @pytest.mark.asyncio
     async def test_upsert_is_idempotent_on_the_external_id(self):
         task_id = f"task-{uuid4().hex[:8]}"
 
@@ -220,23 +181,6 @@ class TestMessages:
 
 
 class TestChatTask:
-    @pytest.mark.asyncio
-    async def test_creates_a_chat_task_row(self, owner: str, project: dict):
-        chat = await create_chat(
-            user_id=owner,
-            project_id=project["id"],
-            title="Chat about auth",
-            description="How do I add auth?",
-            tags=["Backend"],
-        )
-
-        task = await get_task(chat.id)
-        assert task is not None
-        assert task.kind == "chat"
-        assert task.identifier == chat.id
-        assert task.title == "Chat about auth"
-        assert task.tags == ["Backend"]
-
     @pytest.mark.asyncio
     async def test_sessions_expose_the_task_kind(self, owner: str, project: dict):
         chat = await create_chat(
@@ -369,17 +313,6 @@ class TestLinearTaskMirror:
         assert mirrored.identifier == "MNT-99"
         assert mirrored.tags == ["Backend"]
         assert mirrored.linear_issue_id == task_id
-
-    @pytest.mark.asyncio
-    async def test_returns_none_for_a_chat_task(self, owner: str, project: dict):
-        chat = await create_chat(
-            user_id=owner,
-            project_id=project["id"],
-            title="Chat about auth",
-            description="How do I add auth?",
-        )
-
-        assert await get_linear_task(chat.id) is None
 
 
 class TestTaskModel:

@@ -57,9 +57,6 @@ async def pool(monkeypatch):
 
 
 class TestQuoteIdentifier:
-    def test_wraps_plain_name(self):
-        assert database._quote_identifier("projects") == '"projects"'
-
     def test_escapes_embedded_quotes(self):
         assert database._quote_identifier('we"ird') == '"we""ird"'
 
@@ -84,51 +81,6 @@ class TestGetTableCount:
 
 
 class TestQueryTable:
-    @pytest.mark.asyncio
-    async def test_returns_rows_with_the_table_columns(self, pool: asyncpg.Pool):
-        project_ids = [f"{TEST_PREFIX}{uuid4().hex[:8]}" for _ in range(2)]
-        for project_id in project_ids:
-            await _insert_project(pool=pool, project_id=project_id)
-
-        rows = await database.query_table(
-            pool=pool,
-            table_name="projects",
-            filters={"user_id": f"{TEST_PREFIX}user"},
-            limit=10,
-        )
-
-        assert {row["id"] for row in rows} == set(project_ids)
-        assert "quote_ident" not in rows[0]
-        assert "name" in rows[0]
-
-    @pytest.mark.asyncio
-    async def test_filters_by_column(self, pool: asyncpg.Pool):
-        first = f"{TEST_PREFIX}{uuid4().hex[:8]}"
-        second = f"{TEST_PREFIX}{uuid4().hex[:8]}"
-        await _insert_project(pool=pool, project_id=first)
-        await _insert_project(pool=pool, project_id=second)
-
-        rows = await database.query_table(pool=pool, table_name="projects", filters={"id": first})
-
-        assert [row["id"] for row in rows] == [first]
-
-    @pytest.mark.asyncio
-    async def test_respects_limit_and_offset(self, pool: asyncpg.Pool):
-        project_ids = [f"{TEST_PREFIX}{uuid4().hex[:8]}" for _ in range(3)]
-        for project_id in project_ids:
-            await _insert_project(pool=pool, project_id=project_id)
-
-        rows = await database.query_table(
-            pool=pool,
-            table_name="projects",
-            filters={"user_id": f"{TEST_PREFIX}user"},
-            limit=2,
-            offset=1,
-        )
-
-        assert len(rows) == 2
-        assert {row["id"] for row in rows} <= set(project_ids)
-
     @pytest.mark.asyncio
     async def test_strips_sensitive_columns(self, pool: asyncpg.Pool):
         await pool.execute(

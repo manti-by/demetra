@@ -153,6 +153,9 @@ stack-deploy-steps:
 	$(MAKE) wait-for-api
 
 
+# `listener` is no longer in the stack (its polls run in `watcher`), but it
+# stays in the list so the first major update after the merge also waits for
+# the task `--prune` is retiring before the migration runs.
 wait-for-consumers-stopped:
 	@set -euo pipefail; \
 	grace_seconds="$${WORKER_STOP_GRACE_PERIOD%s}"; \
@@ -313,9 +316,6 @@ worker:
 watcher:
 	uv run -m demetra.watcher
 
-deployer:
-	uv run -m demetra.deployer
-
 react:
 	cd react && bun run dev --host
 
@@ -340,11 +340,14 @@ docker-test:
 
 # Local development stack. Production runs on a single-node Swarm and is
 # deployed with `make deploy`; this target only drives `docker-compose.yaml`.
-# The deploy daemon is left out: it now drives the production Swarm stacks and
-# is started from `docker-stack-deployer.yaml`, so running it here would roll a
-# `demetra` stack from the local checkout.
+# The deploy worker is left out: it runs the deploy cycles for the production
+# Swarm stacks and is started from `docker-stack-deployer.yaml`, so running it
+# here would roll a `demetra` stack from the local checkout. The watcher still
+# enqueues at most one deploy cycle, which waits unconsumed. `--remove-orphans`
+# drops containers of retired services (`listener`, `deployer`, the blue/green
+# worker generations).
 docker-up:
-	docker compose --env-file .env.docker up --detach api worker watcher listener rq-dashboard
+	docker compose --env-file .env.docker up --detach --remove-orphans api worker watcher rq-dashboard
 
 docker-down:
 	docker compose --env-file .env.docker down

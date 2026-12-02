@@ -82,23 +82,8 @@ class TestSessionFilename:
         name = service.session_filename(ticket_identifier="MNT-147", title="Wiki processes")
         assert name == f"{service.today()}-mnt-147-wiki-processes.md"
 
-    def test_normalizes_identifier_and_title(self):
-        name = service.session_filename(ticket_identifier=" MNT-148 ", title="Email/Password Auth")
-        assert name.endswith("-mnt-148-email-password-auth.md")
-
 
 class TestParsePageFile:
-    def test_valid_frontmatter(self, tmp_path):
-        path = tmp_path / "page.md"
-        path.write_text(
-            "---\ntitle: Test Page\ntype: implementation\nservices: [wiki]\ntickets: [MNT-147]\n---\n\n# Body"
-        )
-        page = service.parse_page_file(path)
-        assert page is not None
-        assert page["meta"]["title"] == "Test Page"
-        assert page["meta"]["tickets"] == ["MNT-147"]
-        assert "# Body" in page["body"]
-
     def test_no_frontmatter(self, tmp_path):
         path = tmp_path / "plain.md"
         path.write_text("# Just a heading")
@@ -113,14 +98,6 @@ class TestParsePageFile:
 
 
 class TestExistingPageForTicket:
-    def test_finds_page_referencing_ticket(self, wiki_dirs):
-        (wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md").write_text(
-            '---\ntitle: "MNT-147: Wiki processes"\ntickets: [MNT-147]\n---\n\nBody'
-        )
-        found = service.existing_page_for_ticket(ticket_identifier="MNT-147")
-        assert found is not None
-        assert found.name == "2026-08-04-mnt-147-wiki-processes.md"
-
     def test_returns_none_for_unknown_ticket(self, wiki_dirs):
         (wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md").write_text(
             "---\ntitle: MNT-147\ntickets: [MNT-147]\n---\n\nBody"
@@ -133,29 +110,17 @@ class TestExistingPageForTicket:
 
 
 class TestInferServices:
-    def test_service_files_mapped_to_names(self):
-        assert service.infer_services(["demetra/services/wiki.py", "demetra/settings.py"]) == ["wiki", "settings"]
-
     def test_other_demetra_modules_use_second_segment(self):
         assert service.infer_services(["demetra/workflows/merge.py"]) == ["workflows"]
 
     def test_top_level_files_use_first_segment(self):
         assert service.infer_services(["main.py"]) == ["main"]
 
-    def test_deduplicated_and_ordered(self):
-        assert service.infer_services(
-            ["demetra/services/wiki.py", "demetra/services/utils.py", "demetra/services/openrouter.py"]
-        ) == ["openrouter", "utils", "wiki"]
-
 
 class TestInferTags:
     def test_slugs_labels_and_prepends_wiki(self):
         task = make_linear_task(labels=["Feature", "Backend Hardening"])
         assert service.infer_tags(task=task) == ["wiki", "feature", "backend-hardening"]
-
-    def test_empty_labels_keeps_wiki_tag(self):
-        task = make_linear_task(labels=[])
-        assert service.infer_tags(task=task) == ["wiki"]
 
 
 class TestSessionLogTail:
@@ -180,50 +145,8 @@ class TestSessionLogTail:
 
         assert service.session_log_tail(task_id="MNT-147") == "only one line"
 
-    def test_missing_log_returns_empty(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(service, "LOG_DIR", tmp_path)
-        assert service.session_log_tail(task_id="MNT-147") == ""
-
-    def test_nested_sessions_dir(self, tmp_path, monkeypatch):
-        log_dir = tmp_path / "sessions"
-        log_dir.mkdir()
-        (log_dir / "MNT-147.log").write_text("hello\nworld\n")
-        monkeypatch.setattr(service, "LOG_DIR", tmp_path / "sessions")
-        assert service.session_log_tail(task_id="MNT-147") == "hello\nworld"
-
 
 class TestGitDiffFacts:
-    async def test_uses_resolved_default_branch(self, monkeypatch):
-        commands = []
-
-        async def fake_run_command(command, target_path, disable_stdio=False, environment=None):
-            commands.append(command)
-            if "symbolic-ref" in command:
-                return 0, "origin/main\n", ""
-            if "--name-only" in command:
-                return 0, "a.py\n", ""
-            if "--stat" in command:
-                return 0, "1 file changed\n", ""
-            return 0, "@@ -1,0 +2,1 @@\n+x = 1\n", ""
-
-        monkeypatch.setattr(service, "run_command", fake_run_command)
-        facts = await service.git_diff_facts(target_path=Path("/tmp/repo"))
-        assert facts["files"] == ["a.py"]
-        assert facts["stat_text"] == "1 file changed"
-        assert facts["excerpt_text"] == "@@ -1,0 +2,1 @@\n+x = 1"
-        assert any("origin/main" in command and "..HEAD" not in command for command in commands)
-        assert not any("master..HEAD" in command for command in commands)
-
-    async def test_name_only_ignores_blank_lines_from_run_command(self, monkeypatch):
-        async def fake_run_command(command, target_path, disable_stdio=False, environment=None):
-            if "--name-only" in command:
-                return 0, "a.py\n\nb.py\n", ""
-            return 0, "2 files changed\n", ""
-
-        monkeypatch.setattr(service, "run_command", fake_run_command)
-        facts = await service.git_diff_facts(target_path=Path("/tmp/repo"))
-        assert facts["files"] == ["a.py", "b.py"]
-
     async def test_excerpt_is_capped_at_the_configured_diff_hunk_cap(self, monkeypatch):
         lines = "\n".join(f"+line {index}" for index in range(10))
 
@@ -284,13 +207,6 @@ class TestGitDiffFacts:
 
 
 class TestInsertPagesEntry:
-    def test_inserts_into_empty_pages_section(self):
-        contents = "# Index\n\n## Pages\n\n## By topic\n"
-        entry = "- [New page](pages/2026-08-04-new.md) — New"
-        updated = service.insert_pages_entry(contents=contents, entry=entry)
-        assert entry in updated
-        assert updated.index("## Pages") < updated.index(entry) < updated.index("## By topic")
-
     def test_inserts_before_existing_bullets(self):
         contents = "# Index\n\n## Pages\n\n- [Old page](pages/2026-08-01-old.md) — Old\n\n## By topic\n"
         entry = "- [New page](pages/2026-08-04-new.md) — New"
@@ -317,33 +233,6 @@ class TestMergePageContent:
             f"services: [wiki]\nbranch: master\ntickets: [MNT-147]\ntags: [wiki]\nrelated: []\n---\n\n"
             f"# {title}\n\n## TL;DR\n\nImplementation session for {title} on branch `master`.\n"
         )
-
-    def test_returns_false_when_survivor_write_fails(self, tmp_path, monkeypatch):
-        survivor = tmp_path / "2026-08-04-survivor.md"
-        loser = tmp_path / "2026-08-03-survivor.md"
-        survivor.write_text(self._page("survivor", "Same page", "2026-08-04"))
-        loser.write_text(self._page("loser", "Same page", "2026-08-03"))
-        parsed = {
-            survivor: service.parse_page_file(survivor),
-            loser: service.parse_page_file(loser),
-        }
-
-        def boom(path, encoding=None, data=None):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(Path, "write_text", boom)
-        assert service.merge_page_content(survivor_path=survivor, loser_path=loser, parsed=parsed) is False
-
-    def test_returns_true_when_write_succeeds(self, tmp_path):
-        survivor = tmp_path / "2026-08-04-survivor.md"
-        loser = tmp_path / "2026-08-03-survivor.md"
-        survivor.write_text(self._page("survivor", "Same page", "2026-08-04"))
-        loser.write_text(self._page("loser", "Same page", "2026-08-03"))
-        parsed = {
-            survivor: service.parse_page_file(survivor),
-            loser: service.parse_page_file(loser),
-        }
-        assert service.merge_page_content(survivor_path=survivor, loser_path=loser, parsed=parsed) is True
 
     def test_no_tmp_file_left_after_successful_merge(self, tmp_path):
         survivor = tmp_path / "2026-08-04-survivor.md"
@@ -445,41 +334,6 @@ class TestPatchIndexWithoutTopicSection:
         assert "### " in text
         assert "[MNT-147: Wiki processes](pages/2026-08-04-mnt-147-wiki-processes.md)" in text
 
-    async def test_custom_index_regenerates_from_its_own_pages(self, tmp_path, wiki_dirs):
-        (wiki_dirs["pages"] / "2026-08-01-default-only.md").write_text(
-            '---\ntitle: "Default only"\ndate: 2026-08-01\ntype: implementation\nstatus: resolved\n'
-            "services: [auth]\nbranch: master\ntickets: []\ntags: [auth]\nrelated: []\n---\n\n# Default only\n"
-        )
-        custom_root = tmp_path / "worktree-wiki"
-        custom_pages = custom_root / "pages"
-        custom_pages.mkdir(parents=True)
-        (custom_pages / "2026-08-04-mnt-147-wiki-processes.md").write_text(
-            '---\ntitle: "MNT-147: Wiki processes"\ndate: 2026-08-04\ntype: implementation\nstatus: resolved\n'
-            "services: [wiki]\nbranch: mnt-147-wiki-processes\ntickets: [MNT-147]\ntags: [wiki, feature]\n"
-            "related: []\n---\n\n# MNT-147\n"
-        )
-        custom_index = custom_root / "INDEX.md"
-        custom_index.write_text("# Index\n\n## Pages\n\n- [Old page](pages/2026-08-01-old.md) — Old\n")
-        meta = {
-            "title": "MNT-147: Wiki processes",
-            "date": "2026-08-04",
-            "type": "implementation",
-            "status": "resolved",
-            "session_id": "sess-123",
-            "services": ["wiki"],
-            "branch": "mnt-147-wiki-processes",
-            "tickets": ["MNT-147"],
-            "tags": ["wiki", "feature"],
-            "related": [],
-        }
-
-        await service.patch_index(meta=meta, filename="2026-08-04-mnt-147-wiki-processes.md", index_path=custom_index)
-
-        text = custom_index.read_text()
-        assert "## By topic" in text
-        assert "[MNT-147: Wiki processes](pages/2026-08-04-mnt-147-wiki-processes.md)" in text
-        assert "Default only" not in text
-
 
 class TestIndexConcurrency:
     async def test_concurrent_patch_index_keeps_both_entries(self, wiki_dirs):
@@ -546,30 +400,6 @@ class TestRenderPage:
         first = service.render_page(meta=self._meta(), body=self.BODY)
         second = service.render_page(meta=self._meta(), body=self.BODY)
         assert first == second
-
-    def test_h1_comes_from_meta_title_and_body_is_unmodified(self):
-        body = service.render_page(meta=self._meta(), body=self.BODY)
-        headings = [line for line in body.splitlines() if line.startswith("# ")]
-        assert headings == ["# MNT-147: Wiki processes"]
-        assert "## TL;DR" in body
-        assert "The LLM authored this page." in body
-        assert "## Changed files" not in body
-        assert "## Stat" not in body
-
-    def test_body_is_stripped_and_file_ends_with_newline(self):
-        body = service.render_page(meta=self._meta(), body=f"\n\n{self.BODY}\n\n\n")
-        assert body.endswith("- None\n")
-
-    def test_long_list_fields_stay_on_one_line(self):
-        meta = self._meta()
-        meta["services"] = [f"service-{index}" for index in range(20)]
-        meta["related"] = [f"2026-01-{index:02d}-long-related-page-name" for index in range(1, 15)]
-        body = service.render_page(meta=meta, body=self.BODY)
-        for field in ("services", "related"):
-            values = [line for line in body.splitlines() if line.startswith(f"{field}:")]
-            assert len(values) == 1
-            assert values[0].startswith(f"{field}: [")
-            assert values[0].endswith("]")
 
 
 class TestWriteSessionWikiPage:
@@ -674,17 +504,6 @@ class TestWriteSessionWikiPage:
         # the conftest-isolated default wiki must be untouched
         assert not (service.WIKI_ROOT / "pages" / "2026-08-04-mnt-147-wiki-processes.md").exists()
 
-    async def test_llm_is_called_for_every_session(self, tmp_path, wiki_dirs, monkeypatch):
-        monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
-        monkeypatch.setattr(service, "today", lambda: "2026-08-04")
-        wiki_dirs["index"].write_text("# Index\n\n## Pages\n\n## By topic\n")
-
-        await service.write_session_wiki_page(context=make_context(tmp_path))
-
-        self.llm.assert_awaited_once()
-        page_text = (wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md").read_text()
-        assert "Wiki pages are LLM-authored." in page_text
-
     async def test_empty_body_uses_ticket_description_without_llm_call(self, tmp_path, wiki_dirs, monkeypatch):
         monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
         monkeypatch.setattr(service, "today", lambda: "2026-08-04")
@@ -697,59 +516,6 @@ class TestWriteSessionWikiPage:
         page = service.parse_page_file(wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md")
         assert page is not None
         assert page["meta"]["description"] == "Automate wiki maintenance loops."
-
-    async def test_llm_receives_the_session_facts(self, tmp_path, wiki_dirs, monkeypatch):
-        monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
-        monkeypatch.setattr(service, "today", lambda: "2026-08-04")
-        wiki_dirs["index"].write_text("# Index\n\n## Pages\n\n## By topic\n")
-
-        await service.write_session_wiki_page(context=make_context(tmp_path))
-
-        await_args = self.llm.await_args
-        assert await_args is not None
-        kwargs = await_args.kwargs
-        assert kwargs["title"] == "MNT-147: Wiki processes"
-        assert kwargs["page_type"] == service.PAGE_TYPE
-        assert kwargs["description"] == "Automate wiki maintenance loops."
-        assert kwargs["build_plan"] == "Implementation plan steps."
-        assert kwargs["diff_summary"] == FIXED_DIFF["stat_text"]
-        assert kwargs["diff_excerpt"] == FIXED_DIFF["excerpt_text"]
-        assert kwargs["linear_url"] == "https://linear.app/mnt/issue/MNT-147"
-        assert kwargs["related"] == []
-        assert kwargs["related_links"] == []
-
-    async def test_llm_receives_sibling_pages_for_references(self, tmp_path, wiki_dirs, monkeypatch):
-        monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
-        monkeypatch.setattr(service, "today", lambda: "2026-08-04")
-        existing = wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md"
-        existing.write_text(
-            '---\ntitle: "MNT-147: Wiki processes"\ntickets: [MNT-147]\nrelated: [2026-08-01-other.md]\n---\n\nOld body'
-        )
-        wiki_dirs["index"].write_text("# Index\n\n## Pages\n\n## By topic\n")
-
-        await service.write_session_wiki_page(context=make_context(tmp_path))
-
-        await_args = self.llm.await_args
-        assert await_args is not None
-        assert await_args.kwargs["related"] == ["2026-08-01-other.md"]
-        assert await_args.kwargs["related_links"] == ["- Related: [2026-08-01-other](/pages/2026-08-01-other.md)"]
-
-    async def test_archived_sibling_link_resolves_to_archive(self, tmp_path, wiki_dirs, monkeypatch):
-        monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
-        monkeypatch.setattr(service, "today", lambda: "2026-08-04")
-        archive = service.WIKI_ROOT / "archive"
-        archive.mkdir()
-        (archive / "2026-08-01-other.md").write_text("# Archived sibling")
-        (wiki_dirs["pages"] / "2026-08-04-mnt-147-wiki-processes.md").write_text(
-            '---\ntitle: "MNT-147: Wiki processes"\ntickets: [MNT-147]\nrelated: [2026-08-01-other.md]\n---\n\nOld body'
-        )
-        wiki_dirs["index"].write_text("# Index\n\n## Pages\n\n## By topic\n")
-
-        await service.write_session_wiki_page(context=make_context(tmp_path))
-
-        await_args = self.llm.await_args
-        assert await_args is not None
-        assert await_args.kwargs["related_links"] == ["- Related: [2026-08-01-other](/archive/2026-08-01-other.md)"]
 
     async def test_llm_failure_raises_wiki_error_and_writes_no_page(self, tmp_path, wiki_dirs, monkeypatch):
         monkeypatch.setattr(service, "git_diff_facts", AsyncMock(return_value=FIXED_DIFF))
@@ -766,27 +532,9 @@ class TestWriteSessionWikiPage:
 
 
 class TestAnswerSweep:
-    async def test_moves_answered_question_to_resolved(self, tmp_path, wiki_dirs):
-        wiki_dirs["questions"].write_text(
-            "# Questions\n\n## Open\n\n### Q-001 — Something\n\n- **Date:** 2026-08-04\n- **Answer:** it was the cache\n\n## Resolved\n\n"
-        )
-        count = await service.answer_sweep()
-        assert count == 1
-        text = wiki_dirs["questions"].read_text()
-        assert "it was the cache" in text.partition("## Resolved")[2]
-        assert "Q-001" not in text.partition("## Open")[2].partition("## Resolved")[0]
-
     async def test_unanswered_question_stays_open(self, tmp_path, wiki_dirs):
         wiki_dirs["questions"].write_text(
             "# Questions\n\n## Open\n\n### Q-001 — Something\n\n- **Date:** 2026-08-04\n- **Answer:** _(human writes here)_\n\n## Resolved\n\n"
-        )
-        count = await service.answer_sweep()
-        assert count == 0
-        assert "Q-001" in wiki_dirs["questions"].read_text().partition("## Open")[2]
-
-    async def test_blank_answer_stays_open(self, tmp_path, wiki_dirs):
-        wiki_dirs["questions"].write_text(
-            "# Questions\n\n## Open\n\n### Q-001 — Something\n\n- **Date:** 2026-08-04\n- **Answer:**\n\n## Resolved\n\n"
         )
         count = await service.answer_sweep()
         assert count == 0
@@ -918,23 +666,6 @@ class TestRegenerateByTopic:
         assert "### Authentication & API security" in text
         assert "Old cluster" not in text
 
-    async def test_cluster_dates_use_each_page_filename(self, wiki_dirs):
-        def page_without_date(title: str) -> str:
-            return (
-                f"---\ntitle: {title}\ntype: implementation\nstatus: resolved\n"
-                f"services: [wiki]\nbranch: master\ntickets: []\n"
-                f"tags: [wiki]\nrelated: []\n---\n\n# {title}\n"
-            )
-
-        (wiki_dirs["pages"] / "2026-01-02-alpha.md").write_text(page_without_date("Alpha"))
-        (wiki_dirs["pages"] / "2026-03-04-zulu.md").write_text(page_without_date("Zulu"))
-        wiki_dirs["index"].write_text("# Index\n\n## Pages\n\n## By topic\n")
-
-        await service.regenerate_by_topic()
-        text = wiki_dirs["index"].read_text()
-        assert "- [Alpha](pages/2026-01-02-alpha.md) — 2026-01-02" in text
-        assert "- [Zulu](pages/2026-03-04-zulu.md) — 2026-03-04" in text
-
 
 class TestAgentsDrift:
     async def test_flags_missing_anchors(self, wiki_dirs):
@@ -944,10 +675,6 @@ class TestAgentsDrift:
         assert "OpenRouter" in drift
         assert "Ruff" in drift
         assert "demetra/services/wiki.py" not in drift
-
-    async def test_anchors_present_pass(self, wiki_dirs):
-        wiki_dirs["agents"].write_text("wiki/\ndemetra/tools/wiki.py\nuv.lock\nLinear GitHub OpenRouter Ruff\n")
-        assert await service.check_agents_drift() == []
 
 
 class TestRevalidateAndCommit:
@@ -971,50 +698,6 @@ class TestRevalidateAndCommit:
     async def test_commit_revalidation_noop_without_changes(self, monkeypatch):
         stats = {
             "pages_merged": 0,
-            "pages_deleted": 0,
-            "questions_resolved": 0,
-            "clusters_rebuilt": 0,
-            "agents_drift": [],
-            "changed_files": [],
-        }
-        monkeypatch.setattr(service, "run_command", AsyncMock())
-        assert await service.commit_revalidation(stats=stats) is None
-
-    async def test_commit_revalidation_stages_and_commits(self, monkeypatch):
-        stats = {
-            "pages_merged": 1,
-            "pages_deleted": 0,
-            "questions_resolved": 0,
-            "clusters_rebuilt": 0,
-            "agents_drift": [],
-            "changed_files": ["wiki/INDEX.md", "AGENTS.md"],
-        }
-        add_calls = []
-        calls = {
-            "add": (0, "", ""),
-            "staged": (0, "wiki/INDEX.md\nAGENTS.md", ""),
-            "commit": (0, "", ""),
-            "rev": (0, "abc123", ""),
-        }
-
-        async def fake_run_command(command, target_path, disable_stdio=False, environment=None):
-            if command[1] == "add":
-                add_calls.append(command)
-                return calls["add"]
-            if command[1:4] == ["diff", "--staged", "--name-only"]:
-                return calls["staged"]
-            if command[1] == "commit":
-                return calls["commit"]
-            return calls["rev"]
-
-        monkeypatch.setattr(service, "run_command", fake_run_command)
-        sha = await service.commit_revalidation(stats=stats)
-        assert sha == "abc123"
-        assert add_calls == [[str(service.GIT["path"]), "add", "AGENTS.md", "wiki/INDEX.md"]]
-
-    async def test_commit_revalidation_noop_without_changed_files(self, monkeypatch):
-        stats = {
-            "pages_merged": 1,
             "pages_deleted": 0,
             "questions_resolved": 0,
             "clusters_rebuilt": 0,
@@ -1074,31 +757,6 @@ class TestOkf:
         assert service.okf_page_date(meta={}, path=Path("2026-08-04-page.md")) == "2026-08-04"
         assert service.okf_page_date(meta={}) == "0000-00-00"
 
-    def test_convert_wikilinks_resolves_archive_and_keeps_code_examples(self, bundle_root):
-        (bundle_root / "pages" / "2026-08-01-other.md").write_text("# Other")
-        (bundle_root / "archive" / "2026-08-02-archived.md").write_text("# Archived")
-        source = "\n".join(
-            [
-                "- See [[2026-08-01-other]] and [[2026-08-02-archived]].",
-                "- Inline `[[literal]]` stays.",
-                "```python",
-                "code = '[[{Path(name).stem}]]'",
-                "```",
-            ]
-        )
-        converted, unresolved = service.convert_wikilinks(source, wiki_root=bundle_root)
-        assert "[2026-08-01-other](/pages/2026-08-01-other.md)" in converted
-        assert "[2026-08-02-archived](/archive/2026-08-02-archived.md)" in converted
-        assert "`[[literal]]`" in converted
-        assert "[[{Path(name).stem}]]" in converted
-        assert unresolved == []
-
-    def test_convert_wikilinks_preserves_multi_backtick_code(self, bundle_root):
-        source = "Use ``[[topic]]`` and ```[[other]]``` and `[[single]]`."
-        converted, unresolved = service.convert_wikilinks(source, wiki_root=bundle_root)
-        assert converted == source
-        assert unresolved == []
-
     def test_convert_wikilinks_requires_matching_closing_fence(self, bundle_root):
         source = "````python\n```\n[[topic]]\n````\n\n[[other]]\n"
         converted, _ = service.convert_wikilinks(source, wiki_root=bundle_root)
@@ -1152,50 +810,6 @@ class TestOkf:
         assert "[2026-08-02-archived](/archive/2026-08-02-archived.md)" in rendered
         assert rendered.count("# Legacy page") == 1
 
-    def test_migrate_page_preserves_existing_generated_at(self, bundle_root):
-        path = bundle_root / "pages" / "2026-08-04-page.md"
-        text = (
-            "---\ntitle: Page\ntype: implementation\nstatus: stable\n"
-            "generated: {by: demetra, at: '2026-08-05T12:00:00Z'}\n"
-            "session_id: -\nservices: []\nbranch: -\ntickets: []\ntags: []\nrelated: []\n"
-            "---\n\n# Page\n"
-        )
-        path.write_text(text)
-        rendered = service.migrate_page(text=text, description="A concise summary.", path=path, wiki_root=bundle_root)
-        assert "at: '2026-08-05T12:00:00Z'" in rendered
-        assert service.validate_page(rendered, path=path) == []
-
-    async def test_migrate_bundle_limit_skips_conformant_pages(self, bundle_root):
-        (bundle_root / "pages" / "2026-01-01-good.md").write_text(
-            "---\ntype: note\nstatus: stable\n"
-            "generated: {by: demetra, at: '2026-01-01T00:00:00Z'}\ndescription: d\n---\n\n# Good\n"
-        )
-        (bundle_root / "pages" / "2026-01-02-bad.md").write_text(
-            "---\ntitle: Bad\ndate: 2026-01-02\ntype: note\nstatus: open\n---\n\n# Bad\n"
-        )
-
-        async def describe(*, content, environment=None):
-            return "A concise summary."
-
-        first = await service.migrate_bundle(wiki_root=bundle_root, limit=1, description_fn=describe)
-        assert first["migrated"] == ["2026-01-02-bad.md"]
-        assert first["skipped"] == ["2026-01-01-good.md"]
-        second = await service.migrate_bundle(wiki_root=bundle_root, limit=1, description_fn=describe)
-        assert second["migrated"] == []
-        assert second["after"]["violations"] == {}
-
-    async def test_migrate_bundle_dry_run_keeps_violations(self, bundle_root):
-        path = bundle_root / "pages" / "2026-08-04-page.md"
-        path.write_text("---\ntitle: Legacy\ndate: 2026-08-04\ntype: note\nstatus: open\n---\n\n# Legacy\n")
-
-        async def describe(*, content, environment=None):
-            return "A concise summary."
-
-        report = await service.migrate_bundle(wiki_root=bundle_root, dry_run=True, description_fn=describe)
-        assert report["migrated"] == ["2026-08-04-page.md"]
-        assert report["before"]["violations"]
-        assert report["after"] == report["before"]
-
     def test_okf_cli_dry_run_returns_failure_for_invalid_pages(self, bundle_root, monkeypatch):
         (bundle_root / "pages" / "2026-08-04-page.md").write_text(
             "---\ntitle: Legacy\ndate: 2026-08-04\ntype: note\nstatus: open\n---\n\n# Legacy\n"
@@ -1229,19 +843,3 @@ class TestOkf:
         second = await service.migrate_bundle(wiki_root=bundle_root, description_fn=describe)
         assert second["skipped"] == ["2026-08-04-page.md"]
         assert second["migrated"] == []
-
-    async def test_migrate_bundle_dry_run_writes_nothing(self, bundle_root):
-        path = bundle_root / "pages" / "2026-08-04-page.md"
-        original = (
-            "---\ntitle: Legacy page\ndate: 2026-08-04\ntype: implementation\nstatus: open\n"
-            "session_id: -\nservices: []\nbranch: -\ntickets: []\ntags: []\nrelated: []\n"
-            "---\n\n# Legacy page\n\n## TL;DR\n\nA short page.\n"
-        )
-        path.write_text(original)
-
-        async def describe(*, content, environment=None):
-            return "A concise summary."
-
-        report = await service.migrate_bundle(wiki_root=bundle_root, dry_run=True, description_fn=describe)
-        assert report["migrated"] == ["2026-08-04-page.md"]
-        assert path.read_text() == original

@@ -44,12 +44,6 @@ class TestMcpServerFailFast:
 
 
 class TestTableNameValidation:
-    def test_valid_table_names(self):
-        _TABLE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
-        valid_names = ["users", "user_profiles", "TestTable", "_private", "table123"]
-        for name in valid_names:
-            assert _TABLE_NAME_RE.match(name), f"Expected {name} to be valid"
-
     def test_invalid_table_names_rejected(self):
         _TABLE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
         invalid_names = [

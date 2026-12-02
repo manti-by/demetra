@@ -166,3 +166,13 @@ class WaitlistedError(AuthError):
 
 class DeployStateError(DemetraError):
     """The deploy state could not be persisted, so its lifecycle checkpoint is lost."""
+
+
+class StreamLineLimitError(DemetraError):
+    """A subprocess wrote a line larger than the pending-line budget.
+
+    Raised while reading a stream in fixed-size chunks: without the budget a
+    child that never emits a newline would be buffered whole and could exhaust
+    the supervising process's memory before its timeout. Callers that own the
+    subprocess terminate and reap it.
+    """

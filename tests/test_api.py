@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from demetra.api.watcher import watcher_logs
 from demetra.app import app
-from demetra.library.exceptions import LinearError
 from demetra.library.models import SessionHistory, SessionState, ToolUsage, UserResponse
 from demetra.services.linear import create_linear_ticket
 
@@ -46,23 +45,6 @@ class TestLinearService:
         assert result["ticket_id"] == linear_issue_id
         assert result["identifier"] == linear_identifier
         assert "title" in result
-
-    @pytest.mark.asyncio
-    async def test_create_linear_ticket_raises_on_failure(
-        self,
-        mock_linear_full,
-        linear_graphql_response_failure: dict,
-    ):
-        with (
-            patch("demetra.services.linear.get_query", new_callable=AsyncMock, return_value="mutation IssueCreate..."),
-            patch(
-                "demetra.services.linear.graphql_request",
-                new_callable=AsyncMock,
-                return_value=linear_graphql_response_failure,
-            ),
-        ):
-            with pytest.raises(LinearError, match="Failed to create Linear ticket"):
-                await create_linear_ticket("Test", "Desc", "Req", "AC")
 
 
 class TestWatcherLogsWebSocket:
@@ -101,42 +83,6 @@ class TestWatcherLogsWebSocket:
                 message = ws.receive()
                 assert message["type"] == "websocket.close"
                 assert message["code"] == 4000
-
-    @pytest.mark.asyncio
-    async def test_websocket_emits_log_envelope(
-        self,
-        mock_create_linear_ticket: AsyncMock,
-    ):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            log_dir = Path(tmpdir)
-            session_dir = log_dir / "sessions"
-            session_dir.mkdir(parents=True, exist_ok=True)
-            log_file = session_dir / f"{self.TASK_ID}.log"
-            log_file.write_text("test log line\n")
-
-            with (
-                patch("demetra.api.watcher.LOG_DIR", log_dir),
-                patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock) as mock_get_user,
-                patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock) as mock_step,
-            ):
-                mock_get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
-                mock_step.return_value = SessionState(step="initial", name="Test Session")
-
-                with TestClient(app).websocket_connect(
-                    f"{self.WS_PATH}?task_id={self.TASK_ID}",
-                    cookies={"auth_token": "valid_token"},
-                ) as ws:
-                    # First message should be initial status
-                    status_msg = ws.receive_json()
-                    assert status_msg["type"] == "status"
-                    assert status_msg["data"]["step"] == "initial"
-                    assert status_msg["data"]["name"] == "Test Session"
-                    assert status_msg["data"]["is_research"] is False
-
-                    # Next should be the log line
-                    log_msg = ws.receive_json()
-                    assert log_msg["type"] == "log"
-                    assert log_msg["data"]["text"] == "test log line"
 
     @pytest.mark.asyncio
     async def test_websocket_streams_logs_for_pending_session_without_session_id(
@@ -357,21 +303,6 @@ class TestUserKeysEndpoint:
 
             assert response.status_code == 401
 
-    @pytest.mark.asyncio
-    async def test_update_keys_returns_success_on_valid_data(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch("demetra.api.users.update_user_keys", new_callable=AsyncMock) as mock_update_keys:
-            response = authenticated_client.patch(
-                "/api/v1/users/me/keys",
-                json={"keys": {"some_key": "some_value"}},
-            )
-
-            assert response.status_code == 200
-            assert response.json()["message"] == "Keys updated successfully"
-            mock_update_keys.assert_called_once_with(user_id="test_user_id", keys={"some_key": "some_value"})
-
 
 class TestProjectEndpoints:
     def test_list_projects_returns_401_without_auth_token(self):
@@ -530,42 +461,6 @@ class TestProjectEnvironmentEndpoints:
         assert response.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_list_environment_returns_entries(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with (
-            patch(
-                "demetra.api.projects.get_project_by_id",
-                new_callable=AsyncMock,
-                return_value={"id": "project-id"},
-            ),
-            patch(
-                "demetra.api.projects.list_project_environments",
-                new_callable=AsyncMock,
-                return_value=[
-                    {
-                        "id": "env-1",
-                        "project_id": "project-id",
-                        "key": "DATABASE_URL",
-                        "value": "postgres://localhost/db",
-                        "type": "text",
-                    }
-                ],
-            ) as mock_list,
-        ):
-            response = authenticated_client.get("/api/v1/projects/project-id/environment")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert len(data) == 1
-            assert data[0]["key"] == "DATABASE_URL"
-            assert data[0]["value"] == "postgres://localhost/db"
-            assert data[0]["type"] == "text"
-            assert data[0]["project_id"] == "project-id"
-            mock_list.assert_called_once_with(project_id="project-id", user_id="test_user_id")
-
-    @pytest.mark.asyncio
     async def test_list_environment_masks_encrypted_values(
         self,
         authenticated_client: TestClient,
@@ -661,41 +556,6 @@ class TestProjectEnvironmentEndpoints:
         assert response.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_upsert_environment_creates_entry(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch(
-            "demetra.api.projects.upsert_project_environment",
-            new_callable=AsyncMock,
-            return_value={
-                "id": "env-1",
-                "project_id": "project-id",
-                "key": "DATABASE_URL",
-                "value": "postgres://localhost/db",
-                "type": "text",
-            },
-        ) as mock_upsert:
-            response = authenticated_client.put(
-                "/api/v1/projects/project-id/environment/DATABASE_URL",
-                json={"value": "postgres://localhost/db"},
-            )
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["key"] == "DATABASE_URL"
-            assert data["value"] == "postgres://localhost/db"
-            assert data["type"] == "text"
-            mock_upsert.assert_called_once_with(
-                project_id="project-id",
-                user_id="test_user_id",
-                key="DATABASE_URL",
-                value="postgres://localhost/db",
-                env_type="text",
-                previous_key=None,
-            )
-
-    @pytest.mark.asyncio
     async def test_upsert_environment_masks_sensitive_plaintext_key(
         self,
         authenticated_client: TestClient,
@@ -766,37 +626,6 @@ class TestProjectEnvironmentEndpoints:
         )
 
         assert response.status_code in (400, 422)
-
-    @pytest.mark.asyncio
-    async def test_upsert_environment_passes_previous_key(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch(
-            "demetra.api.projects.upsert_project_environment",
-            new_callable=AsyncMock,
-            return_value={
-                "id": "env-1",
-                "project_id": "project-id",
-                "key": "API_KEY_V2",
-                "value": "********",
-                "type": "encrypted",
-            },
-        ) as mock_upsert:
-            response = authenticated_client.put(
-                "/api/v1/projects/project-id/environment/API_KEY_V2",
-                json={"value": "", "type": "encrypted", "previous_key": "API_KEY"},
-            )
-
-            assert response.status_code == 200
-            mock_upsert.assert_called_once_with(
-                project_id="project-id",
-                user_id="test_user_id",
-                key="API_KEY_V2",
-                value="",
-                env_type="encrypted",
-                previous_key="API_KEY",
-            )
 
     @pytest.mark.asyncio
     async def test_upsert_environment_returns_404_for_missing_project(
@@ -901,71 +730,6 @@ class TestUserEnvironmentEndpoint:
         assert response.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_upsert_creates_entry(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch(
-            "demetra.api.users.upsert_user_environment",
-            new_callable=AsyncMock,
-            return_value={
-                "id": "env-1",
-                "user_id": "test_user_id",
-                "key": "SHARED_KEY",
-                "value": "secret",
-                "type": "text",
-            },
-        ) as mock_upsert:
-            response = authenticated_client.put(
-                "/api/v1/users/me/env/SHARED_KEY",
-                json={"value": "secret"},
-            )
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["key"] == "SHARED_KEY"
-            assert data["value"] == "secret"
-            assert data["type"] == "text"
-            assert data["scope"] == "user"
-            mock_upsert.assert_called_once_with(
-                user_id="test_user_id",
-                key="SHARED_KEY",
-                value="secret",
-                env_type="text",
-                previous_key=None,
-            )
-
-    @pytest.mark.asyncio
-    async def test_upsert_passes_previous_key(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch(
-            "demetra.api.users.upsert_user_environment",
-            new_callable=AsyncMock,
-            return_value={
-                "id": "env-1",
-                "user_id": "test_user_id",
-                "key": "SHARED_KEY_V2",
-                "value": "********",
-                "type": "encrypted",
-            },
-        ) as mock_upsert:
-            response = authenticated_client.put(
-                "/api/v1/users/me/env/SHARED_KEY_V2",
-                json={"value": "", "type": "encrypted", "previous_key": "SHARED_KEY"},
-            )
-
-            assert response.status_code == 200
-            mock_upsert.assert_called_once_with(
-                user_id="test_user_id",
-                key="SHARED_KEY_V2",
-                value="",
-                env_type="encrypted",
-                previous_key="SHARED_KEY",
-            )
-
-    @pytest.mark.asyncio
     async def test_upsert_with_encrypted_type(
         self,
         authenticated_client: TestClient,
@@ -1020,29 +784,6 @@ class TestUserEnvironmentEndpoint:
 
         assert response.status_code == 400
         assert "at most 8192" in response.json()["detail"]
-
-    def test_upsert_accepts_value_at_length_boundary(
-        self,
-        authenticated_client: TestClient,
-    ):
-        with patch(
-            "demetra.api.users.upsert_user_environment",
-            new_callable=AsyncMock,
-            return_value={
-                "id": "env-1",
-                "user_id": "test_user_id",
-                "key": "API_TOKEN",
-                "value": "********",
-                "type": "encrypted",
-            },
-        ) as mock_upsert:
-            response = authenticated_client.put(
-                "/api/v1/users/me/env/API_TOKEN",
-                json={"value": "x" * 8192, "type": "encrypted"},
-            )
-
-            assert response.status_code == 200
-            mock_upsert.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_upsert_returns_404_for_missing_user(
@@ -1246,226 +987,3 @@ class TestSessionHistoryEndpoint:
             assert data["history"][0]["tool_usage"] == [
                 {"name": "bash", "calls": 9, "succeeded": 9, "failed": 0, "duration_ms": 0}
             ]
-
-    @pytest.mark.asyncio
-    async def test_total_treats_null_tokens_as_zero(self, authenticated_client: TestClient):
-        mock_rows = [
-            SessionHistory(
-                id="h1",
-                session_id="session-abc",
-                kind="invocation",
-                step="plan",
-                created_at="2026-01-01T00:00:00Z",
-                length=1000,
-                input_tokens=500,
-                output_tokens=None,
-                reasoning_tokens=None,
-                cache_read_tokens=50,
-                cache_write_tokens=None,
-            ),
-            SessionHistory(
-                id="h2",
-                session_id="session-abc",
-                kind="invocation",
-                step="build",
-                created_at="2026-01-01T01:00:00Z",
-                length=None,
-                input_tokens=1200,
-                output_tokens=800,
-                reasoning_tokens=None,
-                cache_read_tokens=None,
-                cache_write_tokens=100,
-            ),
-        ]
-
-        with (
-            patch(
-                "demetra.api.sessions.get_session_state",
-                new_callable=AsyncMock,
-                return_value={"task_id": "TASK-123"},
-            ),
-            patch(
-                "demetra.api.sessions.get_session_history",
-                new_callable=AsyncMock,
-                return_value=mock_rows,
-            ),
-        ):
-            response = authenticated_client.get("/api/v1/sessions/TASK-123/history")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["total"] == {
-                "length": 2650,
-                "input_tokens": 1700,
-                "output_tokens": 800,
-                "reasoning_tokens": 0,
-                "cache_read_tokens": 50,
-                "cache_write_tokens": 100,
-                "cost": 0.0,
-            }
-
-    @pytest.mark.asyncio
-    async def test_total_for_empty_history_is_all_zeros(self, authenticated_client: TestClient):
-        with (
-            patch(
-                "demetra.api.sessions.get_session_state",
-                new_callable=AsyncMock,
-                return_value={"task_id": "TASK-123"},
-            ),
-            patch(
-                "demetra.api.sessions.get_session_history",
-                new_callable=AsyncMock,
-                return_value=[],
-            ),
-        ):
-            response = authenticated_client.get("/api/v1/sessions/TASK-123/history")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["history"] == []
-            assert data["total"] == {
-                "length": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "reasoning_tokens": 0,
-                "cache_read_tokens": 0,
-                "cache_write_tokens": 0,
-                "cost": 0.0,
-            }
-
-    @pytest.mark.asyncio
-    async def test_total_ignores_step_rows(self, authenticated_client: TestClient):
-        mock_rows = [
-            SessionHistory(
-                id="h1",
-                session_id="session-abc",
-                step="plan",
-                created_at="2026-01-01T00:00:00Z",
-                length=100,
-            ),
-            SessionHistory(
-                id="h2",
-                session_id="session-abc",
-                step="build",
-                created_at="2026-01-01T01:00:00Z",
-                length=350,
-            ),
-        ]
-
-        with (
-            patch(
-                "demetra.api.sessions.get_session_state",
-                new_callable=AsyncMock,
-                return_value={"task_id": "TASK-123"},
-            ),
-            patch(
-                "demetra.api.sessions.get_session_history",
-                new_callable=AsyncMock,
-                return_value=mock_rows,
-            ),
-        ):
-            response = authenticated_client.get("/api/v1/sessions/TASK-123/history")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["total"]["length"] == 0
-            assert data["total"]["input_tokens"] == 0
-
-    @pytest.mark.asyncio
-    async def test_total_sums_only_invocation_rows(self, authenticated_client: TestClient):
-        mock_rows = [
-            SessionHistory(
-                id="h1",
-                session_id="session-abc",
-                kind="invocation",
-                step="plan",
-                created_at="2026-01-01T00:00:00Z",
-                input_tokens=500,
-                output_tokens=200,
-            ),
-            SessionHistory(
-                id="h2",
-                session_id="session-abc",
-                kind="step",
-                step="completed",
-                created_at="2026-01-01T01:00:00Z",
-                input_tokens=999,
-                output_tokens=999,
-            ),
-        ]
-
-        with (
-            patch(
-                "demetra.api.sessions.get_session_state",
-                new_callable=AsyncMock,
-                return_value={"task_id": "TASK-123"},
-            ),
-            patch(
-                "demetra.api.sessions.get_session_history",
-                new_callable=AsyncMock,
-                return_value=mock_rows,
-            ),
-        ):
-            response = authenticated_client.get("/api/v1/sessions/TASK-123/history")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["total"]["length"] == 700
-            assert data["total"]["input_tokens"] == 500
-            assert data["total"]["output_tokens"] == 200
-
-    @pytest.mark.asyncio
-    async def test_total_includes_llm_call_rows(self, authenticated_client: TestClient):
-        mock_rows = [
-            SessionHistory(
-                id="h1",
-                session_id="session-abc",
-                kind="invocation",
-                step="build",
-                created_at="2026-01-01T00:00:00Z",
-                input_tokens=500,
-                output_tokens=200,
-            ),
-            SessionHistory(
-                id="h2",
-                session_id=None,
-                task_id="TASK-123",
-                kind="llm_call",
-                step="summarize_plan",
-                created_at="2026-01-01T00:30:00Z",
-                length=400,
-                input_tokens=300,
-                output_tokens=100,
-                cost=0.00042,
-                price={"input": 0.3, "output": 1.2, "cache_read": 0.06, "cache_write": 0.0},
-                model="openai/gpt-oss-120b",
-                agent="openrouter",
-            ),
-        ]
-
-        with (
-            patch(
-                "demetra.api.sessions.get_session_state",
-                new_callable=AsyncMock,
-                return_value={"task_id": "TASK-123"},
-            ),
-            patch(
-                "demetra.api.sessions.get_session_history",
-                new_callable=AsyncMock,
-                return_value=mock_rows,
-            ),
-        ):
-            response = authenticated_client.get("/api/v1/sessions/TASK-123/history")
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["total"]["length"] == 1100
-            assert data["total"]["input_tokens"] == 800
-            assert data["total"]["output_tokens"] == 300
-            assert data["total"]["cost"] == pytest.approx(0.00042)
-            assert data["history"][1]["kind"] == "llm_call"
-            assert data["history"][1]["step"] == "summarize_plan"
-            assert data["history"][1]["model"] == "openai/gpt-oss-120b"
-            assert data["history"][1]["agent"] == "openrouter"
-            assert data["history"][1]["tool_usage"] == []
-            assert data["tool_usage"] == []

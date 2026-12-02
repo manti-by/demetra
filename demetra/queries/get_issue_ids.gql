@@ -1,0 +1,11 @@
+query GetIssueIds($filter: IssueFilter!, $after: String) {
+  issues(first: 100, after: $after, orderBy: updatedAt, filter: $filter) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      id
+    }
+  }
+}

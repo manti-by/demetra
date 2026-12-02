@@ -50,7 +50,7 @@ x-demetra-worker: &demetra-worker
   # four hours by default). RQ finishes the current job on SIGTERM before
   # exiting, so the grace covers a workflow still running when its task is
   # retired. A workflow that outlives it is force-killed by the orchestrator;
-  # the deploy daemon requeues its abandoned job on the next poll.
+  # the next deploy cycle requeues its abandoned job.
   stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}
   environment:
     <<: *demetra-env
@@ -131,17 +131,18 @@ services:
     environment:
       <<: *demetra-env
       LOG_PATH: /var/log/demetra/watcher.log
+    # Only what the poll sources need: the code, the gh login for /notifications
+    # and the log directory. No Docker socket, host checkout, deploy state or
+    # git/ssh credentials — the deploy cycle runs in deploy-worker.
+    volumes:
+      - demetra_app_data:/home/demetra/
+      - .:/srv/demetra/src/
+      - .keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
+      - /var/log/demetra/:/var/log/demetra/
 
-  listener:
-    <<: *demetra-app
-    command: ["python", "-m", "demetra.listener"]
-    environment:
-      <<: *demetra-env
-      LOG_PATH: /var/log/demetra/listener.log
-
-  deployer:
+  deploy-worker:
     <<: *demetra-base
-    command: ["python", "-m", "demetra.deployer"]
+    command: ["python", "-m", "demetra.worker", "--queues", "deploy"]
     entrypoint: ""
     user: root
     pid: host
@@ -151,9 +152,10 @@ services:
     environment:
       <<: *demetra-env
       HOME: /home/demetra
-      LOG_PATH: /var/log/demetra/deployer.log
+      LOG_PATH: /var/log/demetra/deploy-worker.log
       DEPLOY_HOST_CHECKOUT: ${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}
       DOCKER_PATH: /usr/local/bin/docker
+      DEPLOY_STATE_PATH: ${DEPLOY_STATE_PATH:-/var/lib/demetra/deployer-state.json}
     volumes:
       - demetra_deployer_data:/var/lib/demetra/
       - .keys/.ssh:/home/demetra/.ssh

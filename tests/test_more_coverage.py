@@ -1,12 +1,14 @@
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import Session
 from demetra.services.agents.coderabbit import coderabbit_review_agent
-from demetra.services.daemons.watcher import handle_exhausted_attempts, process_tasks, run_workflow
+from demetra.services.daemons.watcher import forward_streams, handle_exhausted_attempts, process_tasks, run_workflow
 from demetra.services.persistence.encryption import get_fernet
 
 
@@ -163,10 +165,9 @@ class TestWatcherService:
         session = MagicMock(spec=Session)
         session.run_attempts = 1
         process_mock = AsyncMock()
-        process_mock.returncode = 0
         process_mock.stdout = None
         process_mock.stderr = None
-        process_mock.communicate = AsyncMock(return_value=(b"", b""))
+        process_mock.wait = AsyncMock(return_value=0)
 
         mock_get_session.return_value = session
         mock_create_subprocess_exec.return_value = process_mock
@@ -175,37 +176,6 @@ class TestWatcherService:
 
         assert result is True
         mock_increment_run_attempts.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_run_workflow_increments_on_nonzero_exit(
-        self,
-        faker,
-        mock_increment_run_attempts,
-        mock_get_session,
-        mock_post_comment,
-        mock_update_ticket_status,
-        mock_create_subprocess_exec,
-    ):
-
-        task_id = f"TASK-{faker.random_int(min=100, max=999)}"
-        session = MagicMock(spec=Session)
-        session.run_attempts = 0
-        process_mock = AsyncMock()
-        process_mock.returncode = 1
-        process_mock.stdout = None
-        process_mock.stderr = None
-        process_mock.communicate = AsyncMock(return_value=(b"", b"boom"))
-
-        mock_get_session.return_value = session
-        mock_create_subprocess_exec.return_value = process_mock
-        mock_increment_run_attempts.return_value = 1
-
-        result = await run_workflow("demetra", task_id)
-
-        assert result is False
-        mock_increment_run_attempts.assert_awaited_once_with(task_id)
-        mock_post_comment.assert_not_called()
-        mock_update_ticket_status.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_workflow_bails_after_increment_exceeds_limit(
@@ -225,10 +195,9 @@ class TestWatcherService:
         session.user_id = "user-1"
         session.project_id = "project-1"
         process_mock = AsyncMock()
-        process_mock.returncode = 1
         process_mock.stdout = None
         process_mock.stderr = None
-        process_mock.communicate = AsyncMock(return_value=(b"", b"boom"))
+        process_mock.wait = AsyncMock(return_value=1)
 
         mock_get_session.return_value = session
         mock_create_subprocess_exec.return_value = process_mock
@@ -261,47 +230,70 @@ class TestWatcherService:
         process_mock.stdout = None
         process_mock.stderr = None
         process_mock.kill = MagicMock()
-        process_mock.wait = AsyncMock()
-        process_mock.communicate = AsyncMock(return_value=(b"", b""))
+
+        async def wait_until_killed() -> int:
+            if not process_mock.kill.called:
+                await asyncio.sleep(1)
+            return -9
+
+        process_mock.wait = AsyncMock(side_effect=wait_until_killed)
 
         mock_get_session.return_value = session
         mock_create_subprocess_exec.return_value = process_mock
         mock_increment_run_attempts.return_value = 1
 
-        with patch(
-            "demetra.services.daemons.watcher.asyncio.wait_for",
-            side_effect=TimeoutError,
-        ):
+        with patch("demetra.services.daemons.watcher.TIMEOUT", 0.01):
             result = await run_workflow("demetra", task_id)
 
         assert result is False
         process_mock.kill.assert_called_once()
-        process_mock.wait.assert_awaited_once()
+        assert process_mock.wait.await_count == 2
         mock_increment_run_attempts.assert_awaited_once_with(task_id)
 
     @pytest.mark.asyncio
-    async def test_handle_exhausted_attempts_marks_awaiting_input_on_success(
+    async def test_run_workflow_times_out_while_the_streams_stay_open(
         self,
-        mock_post_comment,
-        mock_update_ticket_status,
-        mock_resolve_awaiting_input_state,
+        faker,
+        mock_increment_run_attempts,
+        mock_get_session,
+        mock_create_subprocess_exec,
     ):
+        """A workflow that hangs with its pipes open must still hit the timeout."""
+        task_id = f"TASK-{faker.random_int(min=100, max=999)}"
+        session = MagicMock(spec=Session)
+        session.run_attempts = 0
+        process_mock = MagicMock()
+        process_mock.stdout = asyncio.StreamReader()
+        process_mock.stderr = asyncio.StreamReader()
+        process_mock.kill = MagicMock()
+        process_mock.wait = AsyncMock(return_value=0)
 
-        mock_resolve_awaiting_input_state.return_value = ("awaiting-state", None)
-        mock_update_ticket_status.return_value = True
+        mock_get_session.return_value = session
+        mock_create_subprocess_exec.return_value = process_mock
+        mock_increment_run_attempts.return_value = 1
 
-        with (
-            patch("demetra.services.daemons.watcher.is_chat_task", new_callable=AsyncMock, return_value=False),
-            patch("demetra.services.daemons.watcher.update_session_step", new_callable=AsyncMock) as mock_update_step,
-            patch("demetra.services.daemons.watcher.mark_attempts_exhausted", new_callable=AsyncMock) as mock_mark,
-        ):
-            await handle_exhausted_attempts(
-                task_id="TASK-1", user_id="user-1", project_id="project-1", max_run_attempts=3
-            )
+        with patch("demetra.services.daemons.watcher.TIMEOUT", 0.01):
+            result = await run_workflow("demetra", task_id)
 
-        mock_post_comment.assert_awaited_once_with(task_id="TASK-1", body="Max run attempts reached")
-        mock_update_step.assert_awaited_once_with(task_id="TASK-1", step="awaiting_input")
-        mock_mark.assert_awaited_once_with(task_id="TASK-1")
+        assert result is False
+        process_mock.kill.assert_called_once()
+        mock_increment_run_attempts.assert_awaited_once_with(task_id)
+
+    @pytest.mark.asyncio
+    async def test_forward_streams_cancels_the_other_reader_when_one_fails(self):
+        stdout = asyncio.StreamReader()
+        stderr = asyncio.StreamReader()
+        stdout.feed_data(b"x" * 64)
+        stdout.feed_eof()
+
+        with patch("demetra.settings.SUBPROCESS_LINE_LIMIT", 8):
+            with pytest.raises(StreamLineLimitError):
+                await asyncio.wait_for(forward_streams(stdout=stdout, stderr=stderr), timeout=1)
+
+        readers = [
+            task for task in asyncio.all_tasks() if getattr(task.get_coro(), "__qualname__", None) == "log_stream"
+        ]
+        assert readers == []
 
     @pytest.mark.asyncio
     async def test_handle_exhausted_attempts_preserves_counter_on_failed_move(

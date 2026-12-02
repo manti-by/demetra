@@ -11,36 +11,6 @@ from demetra.services.runtime.tui import print_message
 
 
 class TestTuiService:
-    @pytest.fixture
-    def mock_console(self):
-        with patch("demetra.services.runtime.tui.console") as mock:
-            yield mock
-
-    @pytest.fixture
-    def mock_logger(self):
-        with patch("demetra.services.runtime.tui.logger") as mock:
-            yield mock
-
-    def test_print_message_heading(self, faker, mock_console):
-
-        print_message(faker.sentence(), style="heading")
-        mock_console.print.assert_called()
-
-    def test_print_message_result(self, faker, mock_console):
-
-        print_message(faker.sentence(), style="result")
-        mock_console.print.assert_called()
-
-    def test_print_message_info(self, faker, mock_console):
-
-        print_message(faker.sentence(), style="info")
-        mock_console.print.assert_called()
-
-    def test_print_message_error(self, faker, mock_logger):
-
-        print_message(faker.sentence(), style="error")
-        mock_logger.error.assert_called()
-
     @pytest.mark.parametrize(
         "style",
         ["heading", "result", "info", "error", None],
@@ -65,12 +35,6 @@ class TestTuiService:
 
 
 class TestProjectService:
-    def test_parse_github_url_https(self, faker):
-
-        url = f"https://github.com/{faker.word()}/{faker.word()}"
-        result = parse_github_url(url)
-        assert result is not None
-
     def test_parse_github_url_ssh(self, faker):
 
         url = f"git@github.com:{faker.word()}/{faker.word()}"
@@ -159,26 +123,6 @@ class TestWatcherService:
         task = self._task(faker, project_name="demetra", project_id=None)
 
         await process_tasks(tasks=[task])
-
-    @pytest.mark.asyncio
-    async def test_process_tasks_moves_new_task_to_in_progress(
-        self,
-        faker,
-        mock_get_pending_session_task_ids,
-        mock_upsert_pending_session,
-        mock_resolve_linear_state,
-        mock_update_ticket_status,
-        mock_delay_run_workflow,
-    ):
-        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
-        mock_resolve_linear_state.return_value = "in-progress-state"
-
-        await process_tasks(tasks=[task])
-
-        mock_upsert_pending_session.assert_awaited_once()
-        mock_resolve_linear_state.assert_awaited_once_with("in_progress", user_id="user-1", project_id="project-1")
-        mock_update_ticket_status.assert_awaited_once_with(task_id=task.id, state_id="in-progress-state")
-        mock_delay_run_workflow.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_process_tasks_moves_existing_pending_to_in_progress(

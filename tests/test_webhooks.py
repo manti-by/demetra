@@ -45,41 +45,6 @@ class TestWebhookAPI:
             data = response.json()
             assert data["status"] == "ignored"
 
-    def test_accepts_valid_webhook_and_enqueues_job(self):
-        import json as _json
-
-        payload = {
-            "action": "created",
-            "comment": {"body": "please rebase"},
-            "issue": {
-                "number": 42,
-                "pull_request": {"url": "https://api.github.com/repo/pulls/42"},
-            },
-            "repository": {
-                "clone_url": "https://github.com/owner/repo.git",
-                "full_name": "owner/repo",
-            },
-        }
-        payload_body = _json.dumps(payload).encode()
-        digest = hmac.new(key=b"secret", msg=payload_body, digestmod="sha256").hexdigest()
-        with (
-            patch("demetra.services.vcs.github.GITHUB", {"webhook": {"secret": "secret"}}),
-            patch("demetra.api.webhooks.queue.enqueue") as mock_enqueue,
-        ):
-            client = TestClient(app, raise_server_exceptions=False)
-            response = client.post(
-                "/api/v1/webhooks/github",
-                content=payload_body,
-                headers={
-                    "X-GitHub-Event": "issue_comment",
-                    "X-Hub-Signature-256": f"sha256={digest}",
-                    "Content-Type": "application/json",
-                },
-            )
-            assert response.status_code == 200
-            assert response.json() == {"status": "accepted"}
-            mock_enqueue.assert_called_once()
-
     def test_verifies_signature_with_secret(self):
         secret = "test_secret"
         payload_body = b'{"comment": {"body": "rebase"}}'

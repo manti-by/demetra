@@ -1,7 +1,8 @@
-"""Deploy daemon — roll the Swarm stack out once origin/master passed CI.
+"""Deploy source — roll the Swarm stack out once origin/master passed CI.
 
-Follow-up: MNT-316 — merge the watcher, the listener and the deploy daemon into
-one universal watcher.
+The watcher's deploy poll enqueues one deploy cycle on the dedicated deploy
+queue; the cycle itself runs as an RQ job in the privileged deploy worker of the
+``demetra-deployer`` stack, never inside the watcher's poll loop.
 """
 
 import json
@@ -12,7 +13,10 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+from redis.exceptions import RedisError
 from redis.lock import Lock
+from rq.registry import StartedJobRegistry
+from rq.utils import current_timestamp
 
 from demetra.library.models import DeployState
 from demetra.services.daemons.deploy_support import default_state_path, load_state, save_state
@@ -38,7 +42,7 @@ from demetra.services.daemons.swarm import (
     wait_for_revision,
     wait_for_service,
 )
-from demetra.services.persistence.queue import connection, requeue_abandoned_jobs
+from demetra.services.persistence.queue import connection, deploy_queue, requeue_abandoned_jobs
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import DEPLOY
 
@@ -73,6 +77,16 @@ STACK_WAIT_BUDGET = 2
 DEPLOY_LOCK_NAME = "demetra:deployer"
 
 LOG_TAIL_CHARS = 2000
+
+PRE_LOCK_REMOTE_READS = 5
+
+RECREATE_STEP_BUDGET = 8
+
+RECREATE_REVISION_WAITS = 1
+
+DEPLOY_JOB_FAILURE_TTL = 86400
+
+DEPLOY_JOB_RESULT_TTL = 0
 
 
 def parse_remote_sha(stdout: str) -> str | None:
@@ -260,6 +274,31 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
     """
     steps = len(build_deploy_steps(checkout_path=checkout_path))
     return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT
+
+
+def deploy_job_timeout(checkout_path: Path) -> int:
+    """Return an RQ job timeout that covers the whole deploy cycle.
+
+    RQ starts its timer when the job starts, while the deploy lock — and with
+    it the lock budget — only covers the deploy itself. Outside the lock the
+    cycle reads origin/master twice, the running revision, the origin remote
+    and the CI status, and it may run the deployer stack self-update both
+    before the lock (a deferred update) and after it (the update a successful
+    deploy requests). Each self-update prunes helpers, launches and awaits the
+    helper and may poll the deployer revision once to confirm an earlier
+    update; it never waits for its own replacement. A job timeout of the lock
+    budget alone could let RQ kill the job while a step is still running inside
+    its own timeout, leaving the lock held until it expires.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+
+    Returns:
+        int: The job timeout in seconds.
+    """
+    recreate_budget = RECREATE_STEP_BUDGET * DEPLOY["step_timeout"] + RECREATE_REVISION_WAITS * REVISION_WAIT_TIMEOUT
+    pre_lock_reads = PRE_LOCK_REMOTE_READS * DEPLOY["step_timeout"]
+    return deploy_lock_timeout(checkout_path=checkout_path) + pre_lock_reads + 2 * recreate_budget
 
 
 def acquire_deploy_lock(*, checkout_path: Path, blocking: bool) -> Lock | None:
@@ -618,16 +657,20 @@ async def recreate_deployer(checkout_path: Path, image: str) -> bool:
 
 
 async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) -> None:
-    """Recreate the deployer while keeping ``pending_recreate`` set until confirmed.
+    """Recreate the deploy worker while keeping ``pending_recreate`` set until confirmed.
 
     ``pending_recreate`` stays persisted across helper launch and rollout so a
     helper whose ``docker stack deploy`` fails after ``docker run --detach``
-    (or rolls back) is retried on the next poll. When Swarm kills this task
-    mid-update to start the replacement task, the replacement wakes up already
-    running ``last_deployed_sha``, confirms its rollout completed, and clears
-    ``pending_recreate`` without dispatching a second helper. The deploy lock
-    is released before replacing the task so ``SIGTERM`` cannot strand the
-    lease in Redis.
+    (or rolls back) is retried on the next poll. The cycle runs as an RQ job on
+    the very deploy worker the helper replaces, and the deployer stack updates
+    ``stop-first``, so the job returns as soon as the helper's stack command
+    succeeded instead of polling for its own replacement: waiting would keep
+    the job running until Swarm killed the worker under it. The replacement
+    worker runs a later cycle already on ``last_deployed_sha``, confirms the
+    rollout completed and clears ``pending_recreate`` without dispatching a
+    second helper; a cycle the old worker still picks up re-applies the same
+    stack spec, which Swarm treats as a no-op. The deploy lock is released
+    before replacing the task so ``SIGTERM`` cannot strand the lease in Redis.
 
     Args:
         state_path: The JSON state file path.
@@ -677,18 +720,8 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
         logger.error("Deployer stack update failed, retrying on the next poll")
         return
 
-    if target_sha and not await wait_for_revision(
-        checkout_path=checkout_path,
-        service=DEPLOYER_SERVICE,
-        sha=target_sha,
-        stack_name=DEPLOYER_STACK_NAME,
-    ):
-        update_deploy_state(
-            checkout_path=checkout_path,
-            state_path=state_path,
-            update=partial(set_pending_recreate, sha=target_sha, pending=True),
-        )
-        logger.error("Deployer stack did not converge on the new image, retrying on the next poll")
+    if target_sha:
+        logger.info(f"Deployer stack update to {target_sha} dispatched, the next cycle confirms the rollout")
         return
 
     update_deploy_state(
@@ -873,3 +906,66 @@ async def run_deploy_cycle() -> None:
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
+
+
+def is_deploy_cycle_pending() -> bool:
+    """Return whether a deploy cycle is already queued or running.
+
+    Every cycle builds an image, rolls the stack and reloads nginx; the shared
+    deploy lock serializes overlapping cycles, but a backlog would still delay
+    the deploy that was queued last. Both the waiting queue and the started-job
+    registry are checked, so a cycle a worker is already executing also
+    suppresses a second one. Started entries whose heartbeat expiry has passed
+    are ignored, so a deploy worker replaced mid-cycle by its own stack update
+    does not keep the deploy source idle until RQ's own cleanup gets to the
+    entry. An unreachable broker reads as "not pending": the enqueue that
+    follows surfaces the same failure once.
+
+    Returns:
+        bool: True when a cycle is queued or being executed by a live worker.
+    """
+    try:
+        if deploy_queue.get_job_ids():
+            return True
+        registry = StartedJobRegistry(queue=deploy_queue, connection=connection)
+        expired_job_ids = set(registry.get_expired_job_ids(timestamp=current_timestamp()))
+        return any(job_id not in expired_job_ids for job_id in registry.get_job_ids(cleanup=False))
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to read the deploy queue: {e}")
+        return False
+
+
+async def enqueue_deploy_cycle() -> None:
+    """Enqueue one deploy cycle on the dedicated deploy queue.
+
+    The poll only checks whether a cycle is already pending; the cycle itself
+    builds an image, rolls the stack and reloads nginx, so it runs as an RQ job
+    on the privileged deploy queue instead of blocking the watcher's poll loop.
+    Checking before enqueueing keeps the queue from stacking cycles, so each
+    poll hands over at most one.
+
+    The job timeout is the deploy-lock budget plus the work outside the lock,
+    not the shared ``SUBPROCESS_TIMEOUT``: sizing the job from
+    ``deploy_job_timeout`` means it can neither outlive its lock nor be killed
+    while a step is still legitimately running.
+
+    A cycle that raises becomes a failed job, and a persistent fault (an
+    unwritable state file, an unreachable broker) fails one per poll, so a
+    failed cycle is kept for a day instead of RQ's one-year default and a
+    finished cycle keeps no result; the traceback also reaches the worker log.
+    """
+    if is_deploy_cycle_pending():
+        logger.debug("A deploy cycle is already queued or running")
+        return
+
+    checkout_path = DEPLOY["host_checkout"]
+    try:
+        job_timeout = deploy_job_timeout(checkout_path=checkout_path)
+        deploy_queue.enqueue(
+            run_deploy_cycle,
+            job_timeout=job_timeout,
+            failure_ttl=DEPLOY_JOB_FAILURE_TTL,
+            result_ttl=DEPLOY_JOB_RESULT_TTL,
+        )
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to enqueue the deploy cycle: {e}")

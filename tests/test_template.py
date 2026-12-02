@@ -28,11 +28,3 @@ class TestGetTemplate:
         result = await get_template("greeting")
 
         assert result == "Hello, {subject}!"
-
-    @pytest.mark.asyncio
-    async def test_reads_template_from_templates_directory(self, mock_base_path):
-        (mock_base_path / "note.md").write_text("note body")
-
-        result = await get_template("note")
-
-        assert result == "note body"

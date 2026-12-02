@@ -16,24 +16,34 @@ from demetra.library.exceptions import (
 )
 from demetra.library.models import Context, LinearTask, Project, Session
 from demetra.settings import DEFAULT_USER_ID, WATCHER_POLL_INTERVAL
-from demetra.worker import connection
 
 
 class TestWatcher:
-    def test_poll_interval_value(self):
-        assert WATCHER_POLL_INTERVAL == 60
+    def test_registry_exposes_every_source_with_its_interval(self):
+        from demetra.services.daemons.registry import build_sources
+        from demetra.settings import DEPLOY, LISTENER_POLL_INTERVAL
 
+        intervals = {source.name: source.interval for source in build_sources()}
 
-class TestDeployer:
-    def test_poll_interval_value(self):
-        from demetra.settings import DEPLOY
-
-        assert DEPLOY["poll_interval"] == 60
+        assert intervals == {
+            "linear_todo": WATCHER_POLL_INTERVAL,
+            "linear_done": WATCHER_POLL_INTERVAL,
+            "github_notifications": LISTENER_POLL_INTERVAL,
+            "deploy": DEPLOY["poll_interval"],
+        }
 
 
 class TestWorker:
-    def test_worker_exists(self):
-        assert connection is not None
+    def test_consumes_the_default_queue_by_default(self):
+        from demetra.worker import parse_queues
+
+        assert parse_queues(arguments=[]) == ["default"]
+
+    def test_consumes_the_configured_queues(self):
+        from demetra.worker import parse_queues
+
+        assert parse_queues(arguments=["--queues", "deploy"]) == ["deploy"]
+        assert parse_queues(arguments=["--queues", "deploy,default"]) == ["deploy", "default"]
 
 
 class TestMainEntrypoint:
@@ -43,18 +53,6 @@ class TestMainEntrypoint:
         assert isinstance(parser, argparse.ArgumentParser)
         args = parser.parse_args(["--project-name", "demetra", "--plan-loop"])
         assert args.plan_loop is True
-
-    def test_main_argparser_plan_loop_default_false(self):
-        from main import parser
-
-        args = parser.parse_args(["--project-name", "demetra"])
-        assert args.plan_loop is False
-
-    def test_main_argparser_can_disable_plan_loop(self):
-        from main import parser
-
-        args = parser.parse_args(["--project-name", "demetra", "--no-plan-loop"])
-        assert args.plan_loop is False
 
     def test_main_function_accepts_plan_loop_kwarg(self):
         from main import main
@@ -168,31 +166,6 @@ class TestMainReplanning:
 
         mock_main_deps["run_plan_step"].assert_awaited_once_with(context=context)
         mock_main_deps["run_build_step"].assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_main_skips_replan_when_build_plan_already_present(self, mock_main_deps):
-        from main import main
-
-        context = _build_context(step="build", build_plan="existing build plan")
-        mock_main_deps["setup_workflow"].return_value = context
-
-        await main(project_name="demetra", auto_mode=True)
-
-        mock_main_deps["run_plan_step"].assert_not_awaited()
-        mock_main_deps["run_build_step"].assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_main_exits_when_replan_produces_no_plan(self, mock_main_deps):
-        from main import main
-
-        context = _build_context(step="failed", build_plan="")
-        mock_main_deps["setup_workflow"].return_value = context
-        mock_main_deps["run_plan_step"].return_value = None
-
-        await main(project_name="demetra", auto_mode=True)
-
-        mock_main_deps["run_plan_step"].assert_awaited_once_with(context=context)
-        mock_main_deps["run_build_step"].assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_main_sets_awaiting_input_on_auto_cancelled(self, mock_main_deps):

@@ -1308,7 +1308,8 @@
 
 .session-step.wiki,
 .session-step.push,
-.session-step.completed {
+.session-step.completed,
+.session-step.merged {
   background: var(--color-success-subtle);
   color: var(--color-success);
 }

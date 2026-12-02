@@ -58,9 +58,6 @@ class TestImageTag:
     def test_tags_the_commit_from_the_latest_reference(self):
         assert image_tag(sha=SHA) == f"mantiby/demetra:{SHA}"
 
-    def test_keeps_the_repository_name(self):
-        assert image_tag(sha=SHA).startswith("mantiby/demetra:")
-
 
 class TestStackCommands:
     def test_renders_the_app_stack_file(self):
@@ -88,9 +85,6 @@ class TestStackCommands:
 
         assert command[command.index("--compose-file") + 1] == "-"
         assert command[-1] == DEPLOYER_STACK_NAME
-
-    def test_names_the_swarm_network_after_the_stack(self):
-        assert stack_network() == "demetra_default"
 
 
 class TestRenderEnvironment:
@@ -650,6 +644,12 @@ class TestProductionStackFile:
         # a published database port would expose it beyond the stack network.
         assert "ports" not in postgres
 
+    def test_the_watcher_replaces_the_separate_listener_service(self):
+        services = _stack()["services"]
+
+        assert "listener" not in services
+        assert services["watcher"]["command"] == ["python", "-m", "demetra.watcher"]
+
     def test_named_volumes_keep_the_compose_project_names(self):
         volumes = _stack()["volumes"]
 
@@ -667,5 +667,5 @@ class TestProductionStackFile:
         assert deployer_stack["networks"]["demetra"]["external"] is True
         assert deployer_stack["networks"]["demetra"]["name"] == stack_network()
         assert deployer_stack["volumes"]["deployer_data"]["name"] == "demetra_deployer_data"
-        assert deployer["entrypoint"] == ["python", "-m", "demetra.deployer"]
+        assert deployer["entrypoint"] == ["python", "-m", "demetra.worker", "--queues", "deploy"]
         assert deployer["user"] == "root"

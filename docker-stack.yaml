@@ -180,19 +180,16 @@ services:
         <<: *demetra-rolling
         delay: 15s
 
+  # The single universal watcher polls Linear TODO and Done, GitHub
+  # notifications and origin/master, and only enqueues work: workflows on the
+  # default queue, deploy cycles on the deploy queue of the deployer stack.
+  # `--prune` retires the separate `listener` service of earlier stacks.
   watcher:
     <<: *demetra-app
     command: ["python", "-m", "demetra.watcher"]
     environment:
       <<: *demetra-env
       LOG_PATH: /var/log/demetra/watcher.log
-
-  listener:
-    <<: *demetra-app
-    command: ["python", "-m", "demetra.listener"]
-    environment:
-      <<: *demetra-env
-      LOG_PATH: /var/log/demetra/listener.log
 
   rq-dashboard:
     <<: *demetra-app

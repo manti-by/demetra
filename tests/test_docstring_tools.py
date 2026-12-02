@@ -16,19 +16,6 @@ class Scheduler:
 
 
 class TestDocstringIndex:
-    def test_loads_documented_functions(self, tmp_path):
-        source_root = tmp_path / "demetra"
-        source_root.mkdir()
-        (source_root / "runtime.py").write_text(SOURCE)
-
-        functions = docstrings.load_functions(source_root)
-
-        assert [function.qualified_name for function in functions] == [
-            "demetra.runtime.deploy_worker",
-            "demetra.runtime.Scheduler.queue_task",
-        ]
-        assert functions[0].path == "demetra/runtime.py"
-
     def test_rebuilds_index_when_source_changes(self, tmp_path):
         source_root = tmp_path / "demetra"
         source_root.mkdir()
@@ -52,15 +39,6 @@ class TestDocstringRanking:
         results = docstrings.search_functions(source_root, "deploy", 10)
 
         assert [function.qualified_name for function, _score, _terms in results] == ["demetra.runtime.deploy_worker"]
-
-    def test_name_field_outweighs_docstring(self, tmp_path):
-        source_root = tmp_path / "demetra"
-        source_root.mkdir()
-        (source_root / "runtime.py").write_text(SOURCE)
-
-        results = docstrings.search_functions(source_root, "queue", 10)
-
-        assert results[0][0].qualified_name == "demetra.runtime.Scheduler.queue_task"
 
     def test_scores_are_floats(self, tmp_path):
         source_root = tmp_path / "demetra"

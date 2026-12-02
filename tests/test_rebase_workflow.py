@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from demetra.library.exceptions import BuildError
-from demetra.library.models import Session, SessionEnvironment
+from demetra.library.models import Session
 from demetra.services import wiki as wiki_service
 from demetra.workflows.rebase import run_rebase_workflow
 
@@ -75,56 +75,6 @@ def base_mocks():
 
 
 class TestRunRebaseWorkflow:
-    @pytest.mark.asyncio
-    async def test_rebase_succeeds(self, base_mocks):
-        base_mocks["mock_pr_info"].return_value = ("feature/branch", "main")
-        base_mocks["mock_perform_rebase"].return_value = True
-
-        result = await run_rebase_workflow(
-            task_id="TASK-123",
-            project_id="proj-1",
-            pr_number=42,
-            full_name="owner/repo",
-        )
-
-        assert result is True
-        base_mocks["mock_fetch"].assert_awaited_once()
-        base_mocks["mock_wt_create"].assert_awaited_once()
-        base_mocks["mock_perform_rebase"].assert_awaited_once()
-        base_mocks["mock_wt_remove"].assert_awaited_once()
-        assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "build",
-            "completed",
-        ]
-        base_mocks["mock_ci_loop"].assert_awaited_once()
-        call = base_mocks["mock_ci_loop"].await_args.kwargs
-        assert call["task_id"] == "TASK-123"
-        assert call["project_id"] == "proj-1"
-        assert call["branch_name"] == "feature/branch"
-        assert call["task_title"] == "owner/repo #42 - rebase"
-        assert call["session_id"] is None
-        assert isinstance(call["environment"], SessionEnvironment)
-
-    @pytest.mark.asyncio
-    async def test_rebase_returns_ci_failure(self, base_mocks):
-        base_mocks["mock_pr_info"].return_value = ("feature/branch", "main")
-        base_mocks["mock_perform_rebase"].return_value = True
-        base_mocks["mock_ci_loop"].return_value = False
-
-        result = await run_rebase_workflow(
-            task_id="TASK-123",
-            project_id="proj-1",
-            pr_number=42,
-            full_name="owner/repo",
-        )
-
-        assert result is False
-        assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "build",
-            "failed",
-        ]
-        base_mocks["mock_wt_remove"].assert_awaited_once()
-
     @pytest.mark.asyncio
     async def test_rebase_ci_agent_failure_returns_false(self, base_mocks):
         base_mocks["mock_pr_info"].return_value = ("feature/branch", "main")

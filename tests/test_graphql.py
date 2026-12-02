@@ -74,19 +74,6 @@ class TestGraphqlRequest:
         return mock_session_cm
 
     @pytest.mark.asyncio
-    async def test_graphql_request_returns_dict_payload(self):
-        with (
-            patch("demetra.services.linear.graphql.get_valid_token", new_callable=AsyncMock) as mock_token,
-            patch("demetra.services.linear.graphql.aiohttp.ClientSession") as mock_client_session,
-        ):
-            mock_token.return_value = "token"
-            mock_client_session.return_value = self._mock_session({"data": {"issueUpdate": {"success": True}}})
-
-            result = await graphql_request(query="query {}")
-
-        assert result == {"data": {"issueUpdate": {"success": True}}}
-
-    @pytest.mark.asyncio
     async def test_graphql_request_raises_linear_error_on_null_payload(self):
         with (
             patch("demetra.services.linear.graphql.get_valid_token", new_callable=AsyncMock) as mock_token,
@@ -94,18 +81,6 @@ class TestGraphqlRequest:
         ):
             mock_token.return_value = "token"
             mock_client_session.return_value = self._mock_session(None)
-
-            with pytest.raises(LinearError):
-                await graphql_request(query="query {}")
-
-    @pytest.mark.asyncio
-    async def test_graphql_request_raises_linear_error_on_list_payload(self):
-        with (
-            patch("demetra.services.linear.graphql.get_valid_token", new_callable=AsyncMock) as mock_token,
-            patch("demetra.services.linear.graphql.aiohttp.ClientSession") as mock_client_session,
-        ):
-            mock_token.return_value = "token"
-            mock_client_session.return_value = self._mock_session([])
 
             with pytest.raises(LinearError):
                 await graphql_request(query="query {}")

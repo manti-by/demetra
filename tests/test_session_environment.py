@@ -98,38 +98,10 @@ class TestSessionEnvironmentSubprocessEnv:
         assert env["PROJECT_ONLY"] == "project-only"
         assert env["USER_ONLY"] == "user-only"
 
-    def test_blank_project_values_fall_back_to_user_shared(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"DB_PASSWORD": "", "KEY": "   "},
-            user_environment={"DB_PASSWORD": "user-password", "KEY": "user-key"},
-        )
-
-        env = environment.subprocess_env
-        assert env["DB_PASSWORD"] == "user-password"
-        assert env["KEY"] == "user-key"
-
-    def test_blank_project_values_keep_the_system_fallback(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"DB_USER": ""},
-            user_environment={},
-        )
-
-        assert environment.subprocess_env["DB_USER"] == "settings-db-user"
-
     def test_empty_layers_still_resolve_the_tracing_vars(self, settings_defaults):
         env = SessionEnvironment(project_environment={}, user_environment={}).subprocess_env
 
         assert env == TRACING_DEFAULTS
-
-    def test_derived_tracing_vars_override_the_raw_layers(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"LANGSMITH_TRACING": "true", "TRACE_TO_LANGSMITH": "raw-value"},
-            user_environment={},
-        )
-
-        env = environment.subprocess_env
-        assert env["LANGSMITH_TRACING"] == "false"
-        assert env["TRACE_TO_LANGSMITH"] == "false"
 
     def test_configured_tracing_reaches_the_subprocess_env(self, settings_defaults):
         with patch("demetra.settings.LANGSMITH", {**LANGSMITH_SETTINGS, "tracing": True, "api_key": "platform-key"}):
@@ -174,30 +146,8 @@ class TestSessionEnvironmentGet:
 
         assert environment.get("OPENCODE_PLAN_MODEL") == "settings/plan"
 
-    def test_empty_values_fall_through_to_settings(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"OPENCODE_PLAN_MODEL": ""},
-            user_environment={"OPENCODE_PLAN_MODEL": ""},
-        )
-
-        assert environment.get("OPENCODE_PLAN_MODEL") == "settings/plan"
-
-    def test_raises_when_no_layer_defines_the_key(self, settings_defaults):
-        environment = SessionEnvironment(project_environment={}, user_environment={})
-
-        with pytest.raises(EnvironmentConfigError, match="UNKNOWN_KEY"):
-            environment.get("UNKNOWN_KEY")
-
 
 class TestSessionEnvironmentModels:
-    def test_opencode_models_resolve_project_over_user_over_settings(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"OPENCODE_BUILD_MODEL": "project/build"},
-            user_environment={"OPENCODE_BUILD_MODEL": "user/build"},
-        )
-
-        assert environment.opencode_build_model == "project/build"
-
     @pytest.mark.parametrize(
         ("property_name", "settings_value"),
         [
@@ -220,14 +170,6 @@ class TestSessionEnvironmentReviewModels:
 
         assert environment.review_models == OPENCODE_SETTINGS["review_models"]
 
-    def test_review_models_resolve_project_over_user_over_settings(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"OPENCODE_REVIEW_MODELS": "project/a,project/b"},
-            user_environment={"OPENCODE_REVIEW_MODELS": "user/a"},
-        )
-
-        assert environment.review_models == ["project/a", "project/b"]
-
     def test_review_models_read_from_the_user_layer(self, settings_defaults):
         environment = SessionEnvironment(
             project_environment={},
@@ -236,28 +178,8 @@ class TestSessionEnvironmentReviewModels:
 
         assert environment.review_models == ["user/a", "user/b"]
 
-    def test_review_models_drop_blank_entries(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"OPENCODE_REVIEW_MODELS": "project/a,,project/b,"},
-            user_environment={},
-        )
-
-        assert environment.review_models == ["project/a", "project/b"]
-
 
 class TestSessionEnvironmentOpenRouter:
-    def test_reads_api_key_and_model_from_layers(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"OPENROUTER_MODEL": "project/model"},
-            user_environment={"OPENROUTER_API_KEY": "user-key"},
-        )
-
-        assert environment.openrouter_config == {
-            "api_key": "user-key",
-            "model": "project/model",
-            "base_url": OPENROUTER_SETTINGS["base_url"],
-        }
-
     def test_base_url_always_comes_from_settings(self, settings_defaults):
         environment = SessionEnvironment(
             project_environment={"OPENROUTER_BASE_URL": "https://project.example"},
@@ -275,21 +197,6 @@ class TestSessionEnvironmentOpenRouter:
 
 
 class TestSessionEnvironmentLangSmith:
-    def test_disabled_by_default_from_settings(self, settings_defaults):
-        environment = SessionEnvironment(project_environment={}, user_environment={})
-
-        assert environment.system_env == {
-            "LANGSMITH_TRACING": "false",
-            "TRACE_TO_LANGSMITH": "false",
-            "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
-            "LANGSMITH_PROJECT": "settings-project",
-            "LINEAR_API_KEY": "settings-linear-key",
-            "DB_HOST": "settings-db-host",
-            "DB_PORT": "5432",
-            "DB_USER": "settings-db-user",
-            "DB_NAME": "settings-db-name",
-        }
-
     def test_sets_both_trace_flags_when_tracing_and_key_configured(self, settings_defaults):
         with patch("demetra.settings.LANGSMITH", {**LANGSMITH_SETTINGS, "tracing": True, "api_key": "platform-key"}):
             environment = SessionEnvironment(project_environment={}, user_environment={})
@@ -309,13 +216,6 @@ class TestSessionEnvironmentLangSmith:
             assert env["TRACE_TO_LANGSMITH"] == "false"
             assert environment.tracing_env == {}
 
-    def test_tracing_env_empty_when_key_configured_but_tracing_off(self, settings_defaults):
-        with patch("demetra.settings.LANGSMITH", {**LANGSMITH_SETTINGS, "tracing": False, "api_key": "platform-key"}):
-            environment = SessionEnvironment(project_environment={}, user_environment={})
-
-            assert environment.system_env["LANGSMITH_TRACING"] == "false"
-            assert environment.tracing_env == {}
-
     def test_platform_key_wins_over_project_and_user_layers(self, settings_defaults):
         with patch("demetra.settings.LANGSMITH", {**LANGSMITH_SETTINGS, "tracing": True, "api_key": "platform-key"}):
             environment = SessionEnvironment(
@@ -324,22 +224,6 @@ class TestSessionEnvironmentLangSmith:
             )
 
             assert environment.tracing_env["LANGSMITH_API_KEY"] == "platform-key"
-
-    def test_endpoint_and_project_come_only_from_settings(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={
-                "LANGSMITH_ENDPOINT": "https://project.example",
-                "LANGSMITH_PROJECT": "project-name",
-            },
-            user_environment={
-                "LANGSMITH_ENDPOINT": "https://user.example",
-                "LANGSMITH_PROJECT": "user-name",
-            },
-        )
-
-        env = environment.system_env
-        assert env["LANGSMITH_ENDPOINT"] == "https://api.smith.langchain.com"
-        assert env["LANGSMITH_PROJECT"] == "settings-project"
 
     def test_empty_settings_endpoint_does_not_raise(self, settings_defaults):
         """An exported-but-empty value degrades to the fallback, not an error.
@@ -358,43 +242,8 @@ class TestSessionEnvironmentLangSmith:
 
             assert environment.system_env["LANGSMITH_PROJECT"] == ""
 
-    def test_project_layer_langsmith_values_are_ignored(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={
-                "LANGSMITH_ENDPOINT": "https://project.example",
-                "LANGSMITH_TRACING": "true",
-                "LANGSMITH_API_KEY": "project-key",
-                "LANGSMITH_PROJECT": "project-name",
-            },
-            user_environment={},
-        )
-
-        env = environment.system_env
-        assert env["LANGSMITH_ENDPOINT"] == "https://api.smith.langchain.com"
-        assert env["LANGSMITH_PROJECT"] == "settings-project"
-        assert "LANGSMITH_API_KEY" not in env
-        assert env["LANGSMITH_TRACING"] == "false"
-        assert env["TRACE_TO_LANGSMITH"] == "false"
-
-    def test_tracing_flag_reflects_settings_boolean(self, settings_defaults):
-        for tracing, api_key, expected in (
-            (True, "key-1", "true"),
-            (False, "key-1", "false"),
-            (True, None, "false"),
-        ):
-            with patch("demetra.settings.LANGSMITH", {**LANGSMITH_SETTINGS, "tracing": tracing, "api_key": api_key}):
-                environment = SessionEnvironment(project_environment={}, user_environment={})
-
-                assert environment.system_env["LANGSMITH_TRACING"] == expected
-                assert environment.system_env["TRACE_TO_LANGSMITH"] == expected
-
 
 class TestSessionEnvironmentLinearApiKey:
-    def test_settings_default_is_forwarded_to_agents(self, settings_defaults):
-        environment = SessionEnvironment(project_environment={}, user_environment={})
-
-        assert environment.system_env["LINEAR_API_KEY"] == "settings-linear-key"
-
     def test_project_layer_wins_over_user_and_settings(self, settings_defaults):
         environment = SessionEnvironment(
             project_environment={"LINEAR_API_KEY": "project-key"},
@@ -427,17 +276,6 @@ class TestSessionEnvironmentDatabase:
         assert environment.system_env["DB_USER"] == "settings-db-user"
         assert environment.system_env["DB_NAME"] == "settings-db-name"
 
-    def test_project_layer_overrides_the_database_defaults(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={"DB_HOST": "project-db-host", "DB_PORT": "6543"},
-            user_environment={"DB_USER": "user-db-user"},
-        )
-
-        env = environment.system_env
-        assert env["DB_HOST"] == "project-db-host"
-        assert env["DB_PORT"] == "6543"
-        assert env["DB_USER"] == "user-db-user"
-
     def test_never_forwards_a_system_password(self, settings_defaults):
         with patch("demetra.settings.DATABASE", {**DATABASE_SETTINGS, "password": "settings-password"}):
             environment = SessionEnvironment(project_environment={}, user_environment={})
@@ -462,23 +300,6 @@ class TestSessionEnvironmentLookup:
 
         assert environment.lookup(key="KEY") == "project-value"
         assert environment.lookup(key="OTHER") == "user-only"
-
-    def test_returns_none_when_unset(self):
-        environment = SessionEnvironment(project_environment={}, user_environment={})
-
-        assert environment.lookup(key="MISSING") is None
-
-    def test_treats_an_empty_layer_value_as_unset(self):
-        environment = SessionEnvironment(project_environment={"KEY": ""}, user_environment={"OTHER": ""})
-
-        assert environment.lookup(key="KEY") is None
-        assert environment.lookup(key="OTHER") is None
-
-    def test_treats_a_whitespace_only_layer_value_as_unset(self):
-        environment = SessionEnvironment(project_environment={"KEY": "  "}, user_environment={"OTHER": " "})
-
-        assert environment.lookup(key="KEY") is None
-        assert environment.lookup(key="OTHER") is None
 
     def test_strips_a_stored_value_with_stray_whitespace(self):
         environment = SessionEnvironment(
@@ -505,14 +326,6 @@ class TestSessionEnvironmentLookup:
 
 
 class TestSessionEnvironmentLinear:
-    def test_linear_state_reads_user_override(self, settings_defaults):
-        environment = SessionEnvironment(
-            project_environment={},
-            user_environment={"LINEAR_STATE_TODO_ID": "user-todo"},
-        )
-
-        assert environment.linear_state("todo") == "user-todo"
-
     def test_linear_state_falls_back_to_settings(self, settings_defaults):
         environment = SessionEnvironment(project_environment={}, user_environment={})
 

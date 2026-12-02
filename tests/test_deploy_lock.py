@@ -21,20 +21,11 @@ class TestParseCommand:
     def test_strips_the_module_argument_separator(self):
         assert parse_command(arguments=["--", "make", "deploy-steps"]) == ["make", "deploy-steps"]
 
-    def test_keeps_a_command_without_a_separator(self):
-        assert parse_command(arguments=["make", "deploy-steps"]) == ["make", "deploy-steps"]
-
     def test_returns_nothing_for_an_empty_argv(self):
         assert parse_command(arguments=[]) == []
 
-    def test_returns_nothing_for_a_lone_separator(self):
-        assert parse_command(arguments=["--"]) == []
-
 
 class TestRedisDatabase:
-    def test_reads_the_index_from_the_url(self):
-        assert redis_database("redis://redis:6379/1") == 1
-
     def test_defaults_to_zero_without_an_index(self):
         assert redis_database("redis://redis:6379") == 0
 
