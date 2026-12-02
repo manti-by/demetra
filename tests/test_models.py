@@ -39,6 +39,44 @@ def make_message(body: str, index: int = 0) -> Message:
     )
 
 
+def make_context(session: Session | None) -> Context:
+    """Build a workflow context for a task.
+
+    Args:
+        session: The session to attach, if any.
+
+    Returns:
+        Context: The built context.
+    """
+    return Context(
+        project=Project(
+            id="project-1",
+            user_id="user-1",
+            linear_project_id="linear-project-1",
+            name="demetra",
+            state="active",
+            repository_url="https://github.com/test/demetra",
+            repository_name="demetra",
+            repository_owner="test",
+            local_path=Path("/tmp/demetra"),
+            created_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+        ),
+        auto_mode=False,
+        task=LinearTask(
+            id="task-1",
+            identifier="MNT-123",
+            title="Test task",
+            description="description",
+            priority=1,
+            created_at="2026-01-01T00:00:00Z",
+        ),
+        branch_name="feature/test",
+        worktree_path=Path("/tmp/worktree"),
+        session=session,
+    )
+
+
 class TestModels:
     def test_linear_issue_text_without_comments(self, linear_task: LinearTask):
         text = linear_task.text
@@ -216,36 +254,16 @@ class TestProjectEnvironment:
         assert env1 == {"KEY": "value1"}
 
 
-class TestContextSessionId:
-    def _context(self, session: Session | None) -> Context:
-        return Context(
-            project=Project(
-                id="project-1",
-                user_id="user-1",
-                linear_project_id="linear-project-1",
-                name="demetra",
-                state="active",
-                repository_url="https://github.com/test/demetra",
-                repository_name="demetra",
-                repository_owner="test",
-                local_path=Path("/tmp/demetra"),
-                created_at="2026-01-01T00:00:00Z",
-                updated_at="2026-01-01T00:00:00Z",
-            ),
-            auto_mode=False,
-            task=LinearTask(
-                id="task-1",
-                identifier="MNT-123",
-                title="Test task",
-                description="description",
-                priority=1,
-                created_at="2026-01-01T00:00:00Z",
-            ),
-            branch_name="feature/test",
-            worktree_path=Path("/tmp/worktree"),
-            session=session,
-        )
+class TestContextRunId:
+    def test_run_id_is_generated_per_context(self):
+        first = make_context(None)
+        second = make_context(None)
 
+        assert first.run_id
+        assert first.run_id != second.run_id
+
+
+class TestContextSessionId:
     def test_empty_session_id_is_treated_as_absent(self):
         session = Session(
             task_id="task-1",
@@ -256,7 +274,7 @@ class TestContextSessionId:
             updated_at="2026-01-01T00:00:00Z",
         )
 
-        assert self._context(session).session_id is None
+        assert make_context(session).session_id is None
 
     def test_non_empty_session_id_is_returned(self):
         session = Session(
@@ -268,10 +286,10 @@ class TestContextSessionId:
             updated_at="2026-01-01T00:00:00Z",
         )
 
-        assert self._context(session).session_id == "ses_abc123"
+        assert make_context(session).session_id == "ses_abc123"
 
     def test_missing_session_is_absent(self):
-        assert self._context(None).session_id is None
+        assert make_context(None).session_id is None
 
 
 class TestStepType:
