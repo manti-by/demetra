@@ -17,7 +17,7 @@ from demetra.services.agents.opencode import (
     opencode_plan_agent,
 )
 from demetra.services.chat.tasks import QUESTION_HEADER, compile_question_answers
-from demetra.services.llm.openrouter import extract_plan, extract_questions
+from demetra.services.llm.openrouter import extract_questions
 from demetra.services.persistence.database import (
     clear_session_build_plan,
     list_chat_messages,
@@ -133,6 +133,7 @@ async def run_plan_step(context: Context) -> str | None:
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
 
+    plan_file = plan_file_path(project=context.project, task=context.task, kind="plan")
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
@@ -147,6 +148,7 @@ async def run_plan_step(context: Context) -> str | None:
             project_id=context.project.id,
             environment=context.environment,
             session_id=context.session_id if answer_ids else None,
+            plan_file=plan_file,
         )
         if exit_code != 0:
             raise agent_failure_error(

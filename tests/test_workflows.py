@@ -409,7 +409,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
@@ -457,7 +457,7 @@ class TestWorkflowPlan:
             ),
         )
         mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = []
 
         with (
@@ -482,7 +482,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
@@ -530,6 +530,7 @@ class TestWorkflowPlan:
             ),
         )
         mock_plan_agent.return_value = (0, "no plan header", "")
+        mock_read_plan_file.side_effect = PlanError("Plan file is missing the '## Implementation Plan' section")
 
         with (
             patch(

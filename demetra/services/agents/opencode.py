@@ -505,6 +505,7 @@ async def opencode_plan_agent(
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
     session_id: str | None = None,
+    plan_file: Path | None = None,
 ) -> tuple[int, str, str]:
     """Run the opencode plan agent with plan-output formatting rules.
 
