@@ -1,0 +1,232 @@
+version: "3.8"
+
+# Production Docker Swarm stack. `docker-compose.yaml` stays for local
+# development and `make docker-test`; this file is what the deploy daemon and
+# `make deploy` apply to the single-node Swarm on the production host.
+#
+# Swarm is deliberate. It replaces the hand-rolled Compose blue/green worker
+# swap with a native rolling update (`deploy.update_config`): a new worker
+# starts before the old one is retired (`order: start-first`), one replica at a
+# time (`parallelism: 1`), and RQ drains the job it holds on the first SIGTERM.
+#
+# That trade-off is cheap here because of how this stack is operated:
+# breaking upgrades are always run by hand (`make deploy-major`), so the
+# automated deploy only ever ships backward-compatible patches. A brief mix of
+# old and new containers is therefore safe. For agentic development it is
+# cheaper still: agent changes are mostly small patches, so the rolling update
+# covers them without the extra state machine the two-generation swap needed.
+#
+# `docker stack deploy` ignores `env_file` and `.env` substitution, so the
+# deploy renders this file through `docker stack config` first, which expands
+# `env_file: .env.docker` into plain `environment` entries. Bind mounts must be
+# absolute, so the host checkout is interpolated from `DEPLOY_HOST_CHECKOUT`.
+#
+# The image tag is interpolated too: every deploy builds a per-commit tag, so
+# Swarm sees a changed service spec and rolls the tasks. Re-deploying a static
+# `:latest` tag would be a no-op for Swarm, which cannot know the tag's content
+# changed.
+
+x-demetra-env: &demetra-env
+  DB_HOST: postgres
+  REDIS_URL: redis://redis:6379/1
+
+x-demetra-base: &demetra-base
+  image: "${DEMETRA_IMAGE:-mantiby/demetra:latest}"
+  env_file: .env.docker
+  dns:
+    - 1.1.1.1
+    - 8.8.8.8
+
+x-demetra-restart: &demetra-restart
+  condition: any
+  delay: 5s
+  max_attempts: 0
+  window: 120s
+
+# One replica at a time, new task first. `failure_action: rollback` puts the
+# previous task back when the new one cannot start, so a bad patch does not
+# take the api down. Workers roll independently of the api: a workflow job can
+# take hours to drain, and `docker stack deploy` detaches instead of waiting.
+#
+# `make deploy-major` renders the same file with `DEPLOY_UPDATE_PARALLELISM=0`
+# and `DEPLOY_UPDATE_ORDER=stop-first`, so a breaking upgrade replaces every
+# task at once instead of rolling.
+x-demetra-rolling: &demetra-rolling
+  parallelism: ${DEPLOY_UPDATE_PARALLELISM:-1}
+  order: ${DEPLOY_UPDATE_ORDER:-start-first}
+  delay: 10s
+  failure_action: rollback
+  monitor: 30s
+
+x-demetra-app: &demetra-app
+  <<: *demetra-base
+  volumes:
+    - app_data:/home/demetra/
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}:/srv/demetra/src/
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.ssh:/home/demetra/.ssh
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gnupg:/home/demetra/.gnupg
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gitconfig:/home/demetra/.gitconfig
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.git-credentials:/home/demetra/.git-credentials
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/opencode/auth.json:/home/demetra/.local/share/opencode/auth.json
+    - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/opencode/opencode.json:/home/demetra/.config/opencode/providers.json:ro
+    - /var/log/demetra/:/var/log/demetra/
+  sysctls:
+    - net.ipv4.tcp_keepalive_time=60
+    - net.ipv4.tcp_keepalive_intvl=10
+    - net.ipv4.tcp_keepalive_probes=6
+    - net.ipv6.conf.all.disable_ipv6=1
+    - net.ipv6.conf.default.disable_ipv6=1
+  networks:
+    - default
+  deploy:
+    replicas: ${DEPLOY_APP_REPLICAS:-1}
+    restart_policy:
+      <<: *demetra-restart
+    update_config:
+      <<: *demetra-rolling
+
+services:
+  postgres:
+    image: postgres:18
+    # The postgres image reads POSTGRES_* from the environment, and
+    # `docker stack deploy` cannot interpolate secrets, so `.env.docker` carries
+    # POSTGRES_DB/POSTGRES_USER/POSTGRES_PASSWORD next to DB_NAME/DB_USER/
+    # DB_PASSWORD. Keep each POSTGRES_* value equal to its DB_* counterpart.
+    env_file: .env.docker
+    # No published port: the routing mesh would expose the database on every
+    # host interface, and nothing outside the stack needs it. The migration
+    # one-shot and the deployer reach it over `demetra_default`; use
+    # `docker exec` for manual access.
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        <<: *demetra-restart
+      update_config:
+        parallelism: 1
+        order: stop-first
+        delay: 5s
+    networks:
+      - default
+
+  redis:
+    image: redis:7
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      replicas: 1
+      restart_policy:
+        <<: *demetra-restart
+      update_config:
+        parallelism: 1
+        order: stop-first
+        delay: 5s
+    networks:
+      - default
+
+  api:
+    <<: *demetra-app
+    command:
+      [
+        "uvicorn",
+        "demetra.app:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+        "--workers",
+        "4"
+      ]
+    environment:
+      <<: *demetra-env
+      LOG_PATH: /var/log/demetra/api.log
+    ports:
+      - "8001:8001"
+
+  worker:
+    <<: *demetra-app
+    command: ["python", "-m", "demetra.worker"]
+    # A workflow job runs for up to the queue's default_timeout
+    # (SUBPROCESS_TIMEOUT, four hours by default). RQ finishes the current job
+    # on SIGTERM before exiting, so the grace covers a workflow still running
+    # when its task is retired. A workflow that outlives it is force-killed by
+    # Swarm, and once its started-job registry entry expires RQ requeues it if
+    # retries remain.
+    # The deploy derives this from SUBPROCESS_TIMEOUT plus a minute, so raising
+    # the timeout also raises the grace; keep `.env.docker` in step for
+    # `docker compose`.
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}
+    environment:
+      <<: *demetra-env
+      LOG_PATH: /var/log/demetra/worker.log
+    deploy:
+      replicas: ${DEPLOY_WORKER_REPLICAS:-4}
+      restart_policy:
+        <<: *demetra-restart
+      update_config:
+        <<: *demetra-rolling
+        delay: 15s
+
+  # The single universal watcher polls Linear TODO and Done, GitHub
+  # notifications and origin/master, and only enqueues work: workflows on the
+  # default queue, deploy cycles on the deploy queue of the deployer stack.
+  # `--prune` retires the separate `listener` service of earlier stacks.
+  watcher:
+    <<: *demetra-app
+    command: ["python", "-m", "demetra.watcher"]
+    environment:
+      <<: *demetra-env
+      LOG_PATH: /var/log/demetra/watcher.log
+
+  rq-dashboard:
+    <<: *demetra-app
+    command:
+      [
+        "rq-dashboard",
+        "--redis-url",
+        "redis://redis:6379/1",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "9181",
+        "--url-prefix",
+        "/rq"
+      ]
+    environment:
+      <<: *demetra-env
+      LOG_PATH: /var/log/demetra/rq-dashboard.log
+    ports:
+      - "9181:9181"
+
+networks:
+  # Keyed `default` so both the Compose project and the stack resolve to
+  # `demetra_default`: Compose uses `<project>_default`, and Swarm prefixes the
+  # key with the stack name. The explicit `name` keeps that true even on an
+  # engine that applies the key without prefixing it. `attachable` lets the
+  # migration one-shot and the manual deploy lock join it with `docker run`,
+  # which Swarm otherwise rejects for a stack network.
+  default:
+    name: demetra_default
+    driver: overlay
+    attachable: true
+
+volumes:
+  postgres_data:
+    name: demetra_postgres_data
+  redis_data:
+    name: demetra_redis_data
+  app_data:
+    name: demetra_app_data

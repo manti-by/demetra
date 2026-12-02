@@ -68,6 +68,11 @@ OS_ENV_ALLOWLIST: frozenset[str] = frozenset(
         "SSH_AUTH_SOCK",
         "SSH_AGENT_PID",
         "GIT_SSH_COMMAND",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+        "DOCKER_CONTEXT",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
         # Proxy variables so outbound clone/fetch/push and gh API calls keep
         # working behind a proxy.
         "http_proxy",

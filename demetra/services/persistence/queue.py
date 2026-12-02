@@ -249,7 +249,7 @@ def get_live_task_ids() -> list[str]:
 def requeue_abandoned_jobs() -> list[str]:
     """Recover started jobs whose worker heartbeat has expired.
 
-    A worker killed by the deploy watchdog leaves its job in the started-job
+    A worker killed by the orchestrator leaves its job in the started-job
     registry with a stale expiry. Recovery goes through RQ's own
     ``StartedJobRegistry.cleanup()``, the same path a worker's registry cleanup
     takes, instead of a second claim-and-enqueue implementation. Both paths

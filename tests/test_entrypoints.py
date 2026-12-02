@@ -14,7 +14,7 @@ from demetra.library.exceptions import (
     LinearError,
     PullRequestError,
 )
-from demetra.library.models import Context, DeployState, LinearTask, Project, Session
+from demetra.library.models import Context, LinearTask, Project, Session
 from demetra.settings import DEFAULT_USER_ID, WATCHER_POLL_INTERVAL
 
 
@@ -33,18 +33,6 @@ class TestWatcher:
         }
 
 
-class TestDeployer:
-    def test_compose_services_exclude_the_deploy_worker(self):
-        from demetra.settings import DEPLOY
-
-        assert "deploy-worker" not in DEPLOY["compose_services"]
-
-    def test_compose_services_no_longer_carry_the_separate_listener(self):
-        from demetra.settings import DEPLOY
-
-        assert "listener" not in DEPLOY["compose_services"]
-
-
 class TestWorker:
     def test_consumes_the_default_queue_by_default(self):
         from demetra.worker import parse_queues
@@ -56,36 +44,6 @@ class TestWorker:
 
         assert parse_queues(arguments=["--queues", "deploy"]) == ["deploy"]
         assert parse_queues(arguments=["--queues", "deploy,default"]) == ["deploy", "default"]
-
-
-class TestWorkerSwapEntrypoint:
-    def test_requires_the_host_checkout(self):
-        from demetra.worker_swap import parse_arguments
-
-        with pytest.raises(SystemExit):
-            parse_arguments(arguments=[])
-
-    def test_parses_the_host_checkout(self):
-        from demetra.worker_swap import parse_arguments
-
-        assert parse_arguments(arguments=["--checkout", "/srv/checkout"]) == (Path("/srv/checkout"), False)
-
-    @pytest.mark.asyncio
-    async def test_checkpoints_signalled_workers_when_the_swap_fails(self):
-        from demetra.worker_swap import main
-
-        state_path = Path("/srv/checkout/state.json")
-        state = DeployState(worker_slot="blue", draining_workers={"c1": 1.0})
-        with (
-            patch("demetra.worker_swap.parse_arguments", return_value=(Path("/srv/checkout"), False)),
-            patch("demetra.worker_swap.default_state_path", return_value=state_path),
-            patch("demetra.worker_swap.load_state", return_value=state),
-            patch("demetra.worker_swap.swap_workers", new_callable=AsyncMock, return_value=False),
-            patch("demetra.worker_swap.save_state") as mock_save,
-        ):
-            assert await main() == 1
-
-        mock_save.assert_called_once_with(path=state_path, state=state)
 
 
 class TestMainEntrypoint:

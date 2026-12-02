@@ -107,3 +107,5 @@ React: `merged` is treated as a completed step (`SessionList`), ends the GitHub 
 - Related: [2026-09-28-compose-langsmith-host-env](/pages/2026-09-28-compose-langsmith-host-env.md) 
 - Related: [2026-11-25-deploy-deadlock-container-cleanup](/pages/2026-11-25-deploy-deadlock-container-cleanup.md)
 - Related: [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md)
+
+> **Consistency note (2026-12-02):** The Compose `deploy-worker` service and the blue/green worker swap described above were replaced by a single-node Docker Swarm stack (`docker-stack.yaml`, plus `docker-stack-deployer.yaml` for the deploy worker) with a native rolling update. The watcher still enqueues the deploy cycle on the `deploy` queue; the cycle now runs `docker stack config | docker stack deploy` through `demetra/services/daemons/swarm.py` and waits on the `api` image revision instead of the worker generation, and the deploy worker runs in the `demetra-deployer` stack. See [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md).

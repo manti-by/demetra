@@ -376,3 +376,26 @@ class TestBuildSubprocessEnv:
         merged = build_subprocess_env(project_id="project-a")
 
         assert merged.get("GITHUB_TOKEN") == "token-a"
+
+    def test_retains_docker_host_alongside_session_environment(self, monkeypatch):
+        monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin")
+        monkeypatch.setenv("HOME", "/home/demetra")
+        monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+
+        merged = build_subprocess_env(
+            environment=SessionEnvironment(
+                project_environment={},
+                user_environment={
+                    "DEMETRA_IMAGE": "mantiby/demetra:abc",
+                    "DEPLOY_HOST_CHECKOUT": "/srv/checkout",
+                    "WORKER_STOP_GRACE_PERIOD": "14460s",
+                },
+            )
+        )
+
+        assert merged["PATH"] == "/usr/local/bin:/usr/bin"
+        assert merged["HOME"] == "/home/demetra"
+        assert merged["DOCKER_HOST"] == "unix:///var/run/docker.sock"
+        assert merged["DEMETRA_IMAGE"] == "mantiby/demetra:abc"
+        assert merged["DEPLOY_HOST_CHECKOUT"] == "/srv/checkout"
+        assert merged["WORKER_STOP_GRACE_PERIOD"] == "14460s"

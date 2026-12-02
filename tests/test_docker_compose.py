@@ -11,8 +11,7 @@ LANGSMITH_ENV_DEFAULTS: dict[str, str] = {
     "LANGSMITH_API_KEY": "",
     "LANGSMITH_PROJECT": "Demetra",
 }
-OPENCODE_SERVICES = ("api", "worker-blue", "worker-green", "watcher")
-WORKER_SERVICES = ("worker-blue", "worker-green")
+OPENCODE_SERVICES = ("api", "worker", "watcher")
 
 
 def _load_compose() -> dict[str, Any]:
@@ -138,66 +137,32 @@ class TestDockerComposeDeployWorkerService:
         assert "ports" not in _load_compose()["services"]["redis"]
 
 
-class TestDockerComposeWorkerSlots:
-    def test_both_generations_come_from_the_shared_worker_anchor(self):
+class TestDockerComposeWorker:
+    def test_single_worker_comes_from_the_shared_anchor(self):
         compose = _load_compose()
         anchor = compose["x-demetra-worker"]
 
-        assert "worker" not in compose["services"]
-        for service in WORKER_SERVICES:
-            definition = compose["services"][service]
-            assert definition["image"] == anchor["image"]
-            assert definition["command"] == anchor["command"]
-            assert definition["stop_grace_period"] == anchor["stop_grace_period"]
-            assert definition["deploy"]["replicas"] == 4
+        assert "worker-blue" not in compose["services"]
+        assert "worker-green" not in compose["services"]
+        definition = compose["services"]["worker"]
+        assert definition["image"] == anchor["image"]
+        assert definition["command"] == anchor["command"]
+        assert definition["stop_grace_period"] == anchor["stop_grace_period"]
+        assert definition["deploy"]["replicas"] == 4
 
-    def test_slot_logs_use_the_worker_log(self):
+    def test_worker_logs_use_the_worker_log(self):
         compose = _load_compose()
 
-        assert compose["services"]["worker-blue"]["environment"]["LOG_PATH"] == "/var/log/demetra/worker.log"
-        assert compose["services"]["worker-green"]["environment"]["LOG_PATH"] == "/var/log/demetra/worker.log"
+        assert compose["services"]["worker"]["environment"]["LOG_PATH"] == "/var/log/demetra/worker.log"
 
-    def test_slot_services_wait_for_the_migration(self):
+    def test_worker_waits_for_the_migration(self):
         compose = _load_compose()
 
-        for service in WORKER_SERVICES:
-            assert compose["services"][service]["depends_on"]["migrate"]["condition"] == (
-                "service_completed_successfully"
-            )
+        assert compose["services"]["worker"]["depends_on"]["migrate"]["condition"] == ("service_completed_successfully")
 
+    def test_no_blue_green_swap_one_shot_remains(self):
+        compose = _load_compose()
 
-class TestDockerComposeWorkerSwapService:
-    def test_runs_the_manual_swap_entrypoint_from_the_built_image(self):
-        service = _load_compose()["services"]["worker-swap"]
-
-        assert service["image"] == "mantiby/demetra:latest"
-        assert service["command"][:3] == ["python", "-m", "demetra.worker_swap"]
-        assert service["command"][3] == "--checkout"
-        assert service["command"][4] == "${DEPLOY_HOST_CHECKOUT:-/home/manti/www/demetra}"
-
-    def test_shares_the_deployer_state_and_the_host_docker_socket(self):
-        service = _load_compose()["services"]["worker-swap"]
-
-        assert "demetra_deployer_data:/var/lib/demetra/" in service["volumes"]
-        assert "/var/run/docker.sock:/var/run/docker.sock" in service["volumes"]
-        assert service["environment"]["DEPLOY_STATE_PATH"] == (
-            "${DEPLOY_STATE_PATH:-/var/lib/demetra/deployer-state.json}"
-        )
-        assert service["environment"]["DOCKER_PATH"] == "/usr/local/bin/docker"
-
-    def test_is_a_root_one_shot_that_does_not_replace_the_deployer(self):
-        service = _load_compose()["services"]["worker-swap"]
-
-        assert service["user"] == "root"
-        assert service["entrypoint"] == ""
-        assert service["restart"] == "no"
-        assert "deployer" not in service["command"]
-
-    def test_bootstrap_one_shot_runs_the_slot_aware_entrypoint(self):
-        swap = _load_compose()["services"]["worker-swap"]
-        bootstrap = _load_compose()["services"]["worker-bootstrap"]
-
-        assert bootstrap["command"][:3] == ["python", "-m", "demetra.worker_swap"]
-        assert bootstrap["command"][-1] == "--bootstrap"
-        for key in ("image", "entrypoint", "user", "restart", "volumes", "depends_on"):
-            assert bootstrap[key] == swap[key]
+        assert "worker-swap" not in compose["services"]
+        assert "worker-bootstrap" not in compose["services"]
+        assert "x-demetra-worker-one-shot" not in compose
