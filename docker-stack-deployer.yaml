@@ -1,0 +1,65 @@
+version: "3.8"
+
+# The deploy daemon runs as its own single-service Swarm stack.
+#
+# Keeping it out of `docker-stack.yaml` is what lets the daemon update the app
+# stack without killing itself: a rolling update of `demetra` never touches the
+# task of `demetra-deployer`. After a successful app deploy the daemon re-applies
+# this file through a detached helper container, so its own replacement cannot
+# abort the deploy that started it.
+#
+# `docker stack deploy` ignores `env_file` and `.env` substitution, so the
+# deploy renders this file through `docker stack config` first. Bind mounts
+# must be absolute, so the host checkout is interpolated from
+# `DEPLOY_HOST_CHECKOUT`.
+
+services:
+  deployer:
+    image: "${DEMETRA_IMAGE:-mantiby/demetra:latest}"
+    # The image entrypoint chowns the app home and then drops privileges with
+    # setpriv, which the daemon must not do: it needs root for the host docker
+    # socket and for running `git pull` as the checkout owner. Overriding the
+    # entrypoint outright also skips the opencode provider derivation, which
+    # only the agent-running services need.
+    entrypoint: ["python", "-m", "demetra.deployer"]
+    user: root
+    working_dir: /opt/demetra/src
+    env_file: .env.docker
+    environment:
+      HOME: /home/demetra
+      LOG_PATH: /var/log/demetra/deployer.log
+      DEPLOY_HOST_CHECKOUT: ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}
+      DOCKER_PATH: /usr/local/bin/docker
+    volumes:
+      - deployer_data:/var/lib/demetra/
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.ssh:/home/demetra/.ssh
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gnupg:/home/demetra/.gnupg
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.gitconfig:/home/demetra/.gitconfig
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/.git-credentials:/home/demetra/.git-credentials
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}/.keys/gh/hosts.yml:/home/demetra/.config/gh/hosts.yml
+      - /var/log/demetra/:/var/log/demetra/
+      - ${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}:${DEPLOY_HOST_CHECKOUT:?set DEPLOY_HOST_CHECKOUT}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        parallelism: 1
+        order: stop-first
+        delay: 5s
+        failure_action: rollback
+    networks:
+      - demetra
+
+networks:
+  demetra:
+    external: true
+    name: demetra_default
+
+volumes:
+  deployer_data:
+    name: demetra_deployer_data

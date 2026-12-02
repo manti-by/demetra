@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [Swarm rolling updates replace the Compose blue/green worker swap](pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md) — Production now runs from two Docker Swarm stacks with a per-commit image tag and a rolling worker update, keeping breaking upgrades on the manual big-bang path; this reverses the MNT-323 blue/green decision and removes `worker_swap`, `compose_services` and the two worker generations. (2026-12-02)
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — Implementation of MNT-329: Protect in-progress env form state from background refreshes (2026-12-02)
 - [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — Implementation of CH-17: Build plan file (2026-12-02)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
@@ -18,7 +19,7 @@ _Newest first._
 - [Fix uncommitted wiki writes in merge, rebase and review-fixes workflows](pages/2026-11-27-fix-followup-workflow-wiki-writes.md) — Stops merge and rebase workflows from writing uncommitted wiki files and revalidation runs into BASE_PATH, and moves review-fixes wiki generation into the PR worktree before commit and push so auto-deploys are no longer blocked. (2026-11-27)
 - [MNT-324: Comments listener](pages/2026-11-26-mnt-324-comments-listener.md) — The CodeRabbit comments listener subsystem was implemented to extract, store, and process CodeRabbit comments from GitHub review threads using Redis and a single workflow, with all 1861 tests passing successfully. (2026-11-26)
 - [MNT-322: Run CI after merge](pages/2026-11-26-mnt-322-run-ci-after-merge.md) — Implemented a configurable CI loop for merge/rebase workflows that automatically fixes and retries lint/test failures up to 5 times, maintaining build status while committing fixes, with full test coverage meeting MNT-322 requirements. (2026-11-26)
-- [MNT-323: Swap RQ workers between two generations on deploy](pages/2026-11-25-mnt-323-worker-generation-swap.md) — Implements a blue/green worker swap in the deploy daemon and manual deploy path, with exactly-once drain signals, later-cycle reaping and a hung-workflow watchdog that requeues abandoned jobs. (2026-11-25)
+- [MNT-323: Swap RQ workers between two generations on deploy](pages/2026-11-25-mnt-323-worker-generation-swap.md) — Superseded on 2026-12-02 by the Swarm rolling update; the page keeps the blue/green worker swap design (exactly-once drain signals, later-cycle reaping, hung-workflow watchdog) as the record of the MNT-323 decision. (2026-11-25)
 - [Deploy deadlock from an interrupted recreate and a misconfigured deployer](pages/2026-11-25-deploy-deadlock-container-cleanup.md) — Records repairing a fully down Demetra deployment where an interrupted `docker compose up --force-recreate` left nine containers stuck in `Created` while Redis was stopped, deadlocking the manual deploy lock, and where the containerized deployer could not find the Docker CLI. (2026-11-25)
 - [MNT-321: External providers prices](pages/2026-11-24-mnt-321-external-providers-prices.md) — This session implemented a unified pricing service for external LLM providers (OpenRouter, MiniMax, DeepSeek) that fetches rates, calculates costs per invocation, and stores pricing snapshots in the session history table alongside computed costs. (2026-11-24)
 - [MNT-320: Build forks an empty session id — "--fork requires --continue or --session"](pages/2026-11-24-mnt-320-build-forks-an-empty-session-id-fork-requires-continue-or-session.md) — MNT-320 fixed builds forking an empty session id, which the OpenCode CLI rejected with "--fork requires --continue or --session" — empty ids are now normalised to NULL across the model, workflow, agent and database layers, with a migration backfilling existing rows. (2026-11-24)
@@ -222,8 +223,9 @@ _Newest first._
 - [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 
-### Deploy & infrastructure (13 pages)
+### Deploy & infrastructure (14 pages)
 
+- [Swarm rolling updates replace the Compose blue/green worker swap](pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md)
 - [MNT-323: Swap RQ workers between two generations on deploy](pages/2026-11-25-mnt-323-worker-generation-swap.md)
 - [Deploy deadlock from an interrupted recreate and a misconfigured deployer](pages/2026-11-25-deploy-deadlock-container-cleanup.md)
 - [Docker image size optimization](pages/2026-11-23-docker-image-size-optimization.md)

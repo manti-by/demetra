@@ -1,4 +1,4 @@
-"""Shared state and Compose helpers for the deploy daemon and the worker swap."""
+"""Shared deploy state helpers for the deploy daemon."""
 
 import json
 import logging
@@ -60,13 +60,13 @@ def load_state(path: Path) -> DeployState:
 def save_state(path: Path, state: DeployState) -> None:
     """Persist the deploy state atomically, reporting a failed checkpoint.
 
-    The state file is load-bearing: it holds the live worker generation and the
-    ids already signalled for draining. Writing it in place could leave a
-    truncated file after a crash or a full disk, which would reset the state and
-    make a later swap retire the live generation. A unique temp file in the
-    same directory is renamed over the target only once it is complete. A
-    failure is raised rather than logged away, so a lifecycle caller never
-    reports a swap or a deploy as complete while its checkpoint is missing.
+    The state file is load-bearing: it records the deployed commit and the
+    pending deployer self-update. Writing it in place could leave a truncated
+    file after a crash or a full disk, which would reset the state and make a
+    later poll rebuild and redeploy a commit that already shipped. A unique
+    temp file in the same directory is renamed over the target only once it is
+    complete. A failure is raised rather than logged away, so a lifecycle
+    caller never reports a deploy as complete while its checkpoint is missing.
 
     Args:
         path: The JSON state file path.
@@ -87,23 +87,3 @@ def save_state(path: Path, state: DeployState) -> None:
         except OSError:
             logger.exception(f"Failed to remove the temporary state file {temp_path}")
         raise DeployStateError(f"Failed to write the deploy state to {path}: {e}") from e
-
-
-def compose_command(checkout_path: Path) -> list[str]:
-    """Build a ``docker compose`` prefix pinned to the host checkout.
-
-    Args:
-        checkout_path: The host checkout that holds the compose file and env.
-
-    Returns:
-        list[str]: The ``docker compose`` command prefix.
-    """
-    checkout = str(checkout_path)
-    return [
-        str(DEPLOY["docker_path"]),
-        "compose",
-        "--project-directory",
-        checkout,
-        "--env-file",
-        str(checkout_path / ".env.docker"),
-    ]

@@ -338,7 +338,7 @@ async def allowlist_list() -> int:
             entry["added_by"] or "",
             entry["created_at"].isoformat(),
         )
-    Console(width=200).print(table)
+    Console(width=200, height=25).print(table)
     return 0
 
 
