@@ -30,8 +30,9 @@ from demetra.library.models import (
     SessionEnvironment,
     TokenUsage,
 )
-from demetra.services.agents.opencode import RESEARCH_HEADER_STRING
+from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS, RESEARCH_HEADER_STRING
 from demetra.services.linear.states import LinearState
+from demetra.services.runtime.plan_file import plan_file_path
 from demetra.services.vcs.git import (
     git_add_all,
     git_branch_delete,
@@ -55,6 +56,11 @@ from demetra.workflows.resolve import run_resolve_step
 from demetra.workflows.review import run_review_agents
 from demetra.workflows.setup import setup_workflow
 from demetra.workflows.validate import run_validate_agent
+
+
+def write_plan_file_sync(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
 
 
 class TestWorkflowSetup:
@@ -384,8 +390,8 @@ class TestWorkflowPlan:
             yield m
 
     @pytest.fixture
-    def mock_extract_plan(self):
-        with patch("demetra.workflows.plan.extract_plan", new_callable=AsyncMock) as m:
+    def mock_read_plan_file(self):
+        with patch("demetra.workflows.plan.read_plan_file", new_callable=AsyncMock) as m:
             yield m
 
     @pytest.fixture
@@ -403,7 +409,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
@@ -451,7 +457,7 @@ class TestWorkflowPlan:
             ),
         )
         mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = []
 
         with (
@@ -476,7 +482,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
@@ -524,6 +530,7 @@ class TestWorkflowPlan:
             ),
         )
         mock_plan_agent.return_value = (0, "no plan header", "")
+        mock_read_plan_file.side_effect = PlanError("Plan file is missing the '## Implementation Plan' section")
 
         with (
             patch(
@@ -544,7 +551,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
@@ -581,7 +588,7 @@ class TestWorkflowPlan:
             f"## Implementation Plan\n{faker.text()}",
             "",
         )
-        mock_extract_plan.return_value = "build plan content"
+        mock_read_plan_file.return_value = "build plan content"
         mock_extract_questions.return_value = []
 
         result = await run_plan_step(context)
@@ -589,11 +596,66 @@ class TestWorkflowPlan:
         assert result == "build plan content"
 
     @pytest.mark.asyncio
+    async def test_run_plan_step_passes_agent_questions_to_extraction(
+        self,
+        faker,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+    ):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=False,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+
+        question = "Should the retry use run_command?"
+        mock_plan_agent.return_value = (
+            0,
+            f"## Implementation Plan\nShort summary.\n1. {question}\n{PLAN_HAS_QUESTIONS}",
+            "",
+        )
+        mock_read_plan_file.return_value = "build plan content"
+        mock_extract_questions.return_value = [question]
+
+        with patch("demetra.workflows.plan.user_input", new_callable=AsyncMock) as mock_user_input:
+            mock_user_input.return_value = ("1", None)
+            result = await run_plan_step(context)
+
+        assert result == "build plan content"
+        extracted_input = mock_extract_questions.call_args.kwargs["plan_output"]
+        assert "build plan content" in extracted_input
+        assert question in extracted_input
+
+    @pytest.mark.asyncio
     async def test_run_plan_step_empty_plan_returns_none(
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
     ):
         context = Context(
             project=Project(
@@ -628,7 +690,7 @@ class TestWorkflowPlan:
             f"## Implementation Plan\n{faker.text()}",
             "",
         )
-        mock_extract_plan.return_value = None
+        mock_read_plan_file.return_value = None
 
         result = await run_plan_step(context)
 
@@ -639,7 +701,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
     ):
         with (
             patch("demetra.workflows.notifications.post_comment", new_callable=AsyncMock) as mock_post_comment,
@@ -682,7 +744,7 @@ class TestWorkflowPlan:
             )
 
             mock_plan_agent.return_value = (0, faker.text(), "")
-            mock_extract_plan.side_effect = PlanError("Failed to summarize the build plan")
+            mock_read_plan_file.side_effect = PlanError("Failed to summarize the build plan")
 
             with pytest.raises(AutoCancelledError):
                 await run_plan_step(context)
@@ -695,12 +757,66 @@ class TestWorkflowPlan:
             mock_update_session_step.assert_awaited_once_with(task_id=context.task.id, step="plan")
 
     @pytest.mark.asyncio
-    async def test_run_plan_step_empty_agent_output_moves_to_awaiting_input(
+    async def test_run_plan_step_returns_build_plan_when_agent_stdout_is_empty(
         self,
         faker,
+        tmp_path,
+        monkeypatch,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_extract_questions,
+        mock_save_session,
     ):
+        monkeypatch.setattr("demetra.services.runtime.plan_file.PLAN_FILE_PATH", tmp_path)
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=False,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+
+        async def _write_plan_and_stay_silent(**kwargs):
+            write_plan_file_sync(path=kwargs["plan_file"], content="## Implementation Plan\n1. Do the work.\n")
+            return 0, "  \n\t\n  ", ""
+
+        mock_plan_agent.side_effect = _write_plan_and_stay_silent
+        mock_extract_questions.return_value = []
+
+        with patch("demetra.workflows.plan.update_session_step", new_callable=AsyncMock):
+            result = await run_plan_step(context=context)
+
+        assert result == "## Implementation Plan\n1. Do the work."
+        assert mock_extract_questions.call_args.kwargs["plan_output"] == "## Implementation Plan\n1. Do the work."
+
+    @pytest.mark.asyncio
+    async def test_run_plan_step_empty_agent_output_without_plan_file_moves_to_awaiting_input(
+        self,
+        faker,
+        tmp_path,
+        monkeypatch,
+        mock_plan_agent,
+    ):
+        monkeypatch.setattr("demetra.services.runtime.plan_file.PLAN_FILE_PATH", tmp_path)
         with (
             patch("demetra.workflows.notifications.post_comment", new_callable=AsyncMock) as mock_post_comment,
             patch(
@@ -744,14 +860,13 @@ class TestWorkflowPlan:
             mock_plan_agent.return_value = (0, "  \n\t\n  ", "")
 
             with pytest.raises(AutoCancelledError):
-                await run_plan_step(context)
+                await run_plan_step(context=context)
 
-            mock_extract_plan.assert_not_called()
             mock_post_comment.assert_awaited_once()
+            assert "Plan file was not written" in mock_post_comment.call_args.kwargs["body"]
             mock_update_ticket_status.assert_awaited_once_with(
                 task_id=context.task.id, state_id="awaiting-input-state-id"
             )
-            # The session step stays unpublished: chat-mode cleanup releases it after the worktree.
             mock_update_session_step.assert_awaited_once_with(task_id=context.task.id, step="plan")
 
     @pytest.mark.asyncio
@@ -759,7 +874,7 @@ class TestWorkflowPlan:
         self,
         faker,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
     ):
         with (
             patch("demetra.workflows.notifications.post_comment", new_callable=AsyncMock) as mock_post_comment,
@@ -802,11 +917,12 @@ class TestWorkflowPlan:
             )
 
             mock_plan_agent.return_value = (0, faker.text(), "")
+            mock_read_plan_file.side_effect = PlanError("Plan file is missing the '## Implementation Plan' section")
 
             with pytest.raises(AutoCancelledError):
                 await run_plan_step(context)
 
-            mock_extract_plan.assert_not_called()
+            mock_read_plan_file.assert_awaited_once()
             mock_post_comment.assert_awaited_once()
             mock_update_ticket_status.assert_awaited_once_with(
                 task_id=context.task.id, state_id="awaiting-input-state-id"
@@ -969,8 +1085,8 @@ class TestWorkflowPlanLoop:
             yield m
 
     @pytest.fixture
-    def mock_extract_plan(self):
-        with patch("demetra.workflows.plan.extract_plan", new_callable=AsyncMock) as m:
+    def mock_read_plan_file(self):
+        with patch("demetra.workflows.plan.read_plan_file", new_callable=AsyncMock) as m:
             yield m
 
     @pytest.fixture
@@ -1043,13 +1159,13 @@ class TestWorkflowPlanLoop:
     def mock_plan_loop_base(
         self,
         mock_plan_agent,
-        mock_extract_plan,
+        mock_read_plan_file,
         mock_extract_questions,
         mock_save_session,
     ):
         return (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             mock_save_session,
         )
@@ -1064,7 +1180,7 @@ class TestWorkflowPlanLoop:
     ):
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1113,11 +1229,11 @@ class TestWorkflowPlanLoop:
                 return plan_outputs[1]
             return plan_outputs[0]
 
-        extract_plan_results = ["build plan v1", "build plan v2"]
+        read_plan_results = ["build plan v1", "build plan v2"]
         extract_question_results = [["How does X work?"], []]
 
         mock_plan_agent.side_effect = mock_plan_side_effect
-        mock_extract_plan.side_effect = extract_plan_results
+        mock_read_plan_file.side_effect = read_plan_results
         mock_extract_questions.side_effect = extract_question_results
         mock_run_resolve_step.return_value = "resolved answers"
 
@@ -1139,7 +1255,7 @@ class TestWorkflowPlanLoop:
 
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1177,7 +1293,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
         mock_run_resolve_step.return_value = "answers"
 
@@ -1198,7 +1314,7 @@ class TestWorkflowPlanLoop:
 
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1236,7 +1352,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
 
         with pytest.raises(AutoCancelledError):
@@ -1257,7 +1373,7 @@ class TestWorkflowPlanLoop:
 
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1295,7 +1411,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
 
         with pytest.raises(AutoCancelledError):
@@ -1316,7 +1432,7 @@ class TestWorkflowPlanLoop:
         in another column: the questions path resolves the Awaiting Input column."""
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1326,7 +1442,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
 
         with (
@@ -1362,7 +1478,7 @@ class TestWorkflowPlanLoop:
         point at another column must leave the ticket alone for manual recovery."""
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1372,7 +1488,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
 
         with (
@@ -1406,7 +1522,7 @@ class TestWorkflowPlanLoop:
         recovery, and discard the plan so a later run replans."""
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1416,7 +1532,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
         mock_update_ticket_status.return_value = False
 
@@ -1440,7 +1556,7 @@ class TestWorkflowPlanLoop:
         ticket is left for manual recovery and the plan is discarded."""
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1450,7 +1566,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
         mock_update_ticket_status.side_effect = LinearError("Linear API error: timeout")
 
@@ -1472,7 +1588,7 @@ class TestWorkflowPlanLoop:
         still stops for manual recovery."""
         (
             mock_plan_agent,
-            mock_extract_plan,
+            mock_read_plan_file,
             mock_extract_questions,
             _mock_save_session,
         ) = mock_plan_loop_base
@@ -1482,7 +1598,7 @@ class TestWorkflowPlanLoop:
             "Plan\n## Implementation Plan\ncontent\nPlease check my questions above.",
             None,
         )
-        mock_extract_plan.return_value = "build plan"
+        mock_read_plan_file.return_value = "build plan"
         mock_extract_questions.return_value = ["What is X?"]
         mock_update_ticket_status.return_value = False
         mock_post_comment.side_effect = [f"comment-{uuid4().hex[:8]}", LinearError("Linear API error: timeout")]
@@ -3498,6 +3614,132 @@ class TestWorkflowCleanup:
         mock_invalidate.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_cleanup_workflow_removes_plan_files_with_worktree(self, faker, mock_git_cleanup):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+        plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+        research = plan_file_path(project=context.project, task=context.task, kind="research", run_id=context.run_id)
+        write_plan_file_sync(plan, "plan")
+        write_plan_file_sync(research, "report")
+
+        with (
+            patch("demetra.workflows.cleanup.FEATURES", {"is_worktree_cleanup_enabled": True}),
+            patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock),
+        ):
+            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=False)
+
+        mock_git_cleanup.assert_awaited_once()
+        assert not plan.exists()
+        assert not research.exists()
+
+    @pytest.mark.asyncio
+    async def test_cleanup_workflow_keeps_plan_files_of_another_run(self, faker, mock_git_cleanup):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+        own_plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+        other_plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id="other-run")
+        write_plan_file_sync(own_plan, "plan")
+        write_plan_file_sync(other_plan, "plan")
+
+        with (
+            patch("demetra.workflows.cleanup.FEATURES", {"is_worktree_cleanup_enabled": True}),
+            patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock),
+        ):
+            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=False)
+
+        assert not own_plan.exists()
+        assert other_plan.exists()
+        other_plan.unlink()
+
+    @pytest.mark.asyncio
+    async def test_cleanup_workflow_keeps_plan_files_when_worktree_is_kept(self, faker, mock_git_cleanup):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+        plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+        write_plan_file_sync(plan, "plan")
+
+        with patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock):
+            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=False)
+
+        assert plan.exists()
+        plan.unlink()
+
+    @pytest.mark.asyncio
     async def test_cleanup_workflow_removes_worktree_when_cleanup_enabled(self, faker):
         context = self.make_context(faker)
 
@@ -3900,6 +4142,25 @@ class TestWorkflowResearch:
         with patch("demetra.workflows.research.opencode_research_agent", new_callable=AsyncMock) as m:
             yield m
 
+    @pytest.fixture(autouse=True)
+    def mock_research_report_file(self, mock_research_agent):
+        state: dict[str, str] = {}
+
+        async def _read(path, *, header):
+            if "report" in state:
+                return state["report"]
+            result = mock_research_agent.return_value
+            if isinstance(result, tuple) and len(result) >= 2:
+                stdout = result[1]
+                index = stdout.find(header)
+                if index >= 0:
+                    return stdout[index:].strip()
+            raise PlanError("Research report file was not written")
+
+        with patch("demetra.workflows.research.read_plan_file", new_callable=AsyncMock, side_effect=_read) as mock:
+            mock.state = state
+            yield mock
+
     @pytest.fixture
     def mock_create_research_ticket(self):
         with patch("demetra.workflows.research.create_research_ticket", new_callable=AsyncMock) as m:
@@ -4061,6 +4322,7 @@ class TestWorkflowResearch:
         self,
         faker,
         mock_research_agent,
+        mock_research_report_file,
         mock_create_research_ticket,
         mock_create_issue_relation,
         mock_get_linear_config_value,
@@ -4070,6 +4332,7 @@ class TestWorkflowResearch:
         context = self._make_context(faker)
         report = f"{RESEARCH_HEADER_STRING}\nRecovered."
         mock_research_agent.side_effect = [(1, "", "agent crashed"), (0, report, "")]
+        mock_research_report_file.state["report"] = report
         mock_create_research_ticket.return_value = {
             "ticket_id": "ticket-123",
             "identifier": "MNT-999",

@@ -27,8 +27,6 @@ from demetra.services.runtime.utils import non_negative_int
 logger = logging.getLogger(__name__)
 
 
-PLAN_OUTPUT_MAX_CHARS = 32_000
-
 ERRORS_OUTPUT_MAX_CHARS = 16_000
 
 ERRORS_MAX_TOKENS = 8192
@@ -405,59 +403,6 @@ async def process_text_with_openrouter(
         "acceptance_criteria": "",
         "project_name": "",
     }
-
-
-async def extract_plan(
-    plan_output: str,
-    task_description: str,
-    comments: list[str],
-    *,
-    task_id: str | None = None,
-    environment: SessionEnvironment | None = None,
-) -> str:
-    """Condense a raw plan output into a concise build plan summary.
-
-    Truncates the plan output to the last PLAN_OUTPUT_MAX_CHARS and asks the
-    LLM to summarize it in the context of the task description and comments.
-    The truncation caps plan outputs that can reach hundreds of thousands of
-    tokens against the 128k+ token contexts of the gpt-oss and deepseek
-    models served through OpenRouter.
-
-    Args:
-        plan_output: The raw plan agent output.
-        task_description: The original task description.
-        comments: Any additional comments on the task.
-        task_id: Optional task id used to record the call in the session history.
-        environment: Optional resolved env layer configuring the LLM via
-            ``OPENROUTER_MODEL`` and ``OPENROUTER_API_KEY``.
-
-    Returns:
-        str: The summarized build plan.
-    """
-    plan_output = plan_output[-PLAN_OUTPUT_MAX_CHARS:]
-
-    task_description_full = (
-        f"{task_description}\n\nComments:\n{chr(10).join(comments)}" if comments else task_description
-    )
-
-    try:
-        llm = await build_llm(temperature=0.1, max_tokens=2048, environment=environment)
-        prompt = ChatPromptTemplate.from_messages(
-            messages=[
-                ("system", await get_prompt(name="summarize_plan")),
-                ("human", "Task Description:\n{task_description}\n\nPlan Output:\n{plan_output}"),
-            ]
-        )
-
-        chain = prompt | llm
-        result = await chain.ainvoke(input={"task_description": task_description_full, "plan_output": plan_output})
-    except Exception as e:
-        logger.exception("LLM call failed in extract_plan")
-        await _record_llm_call(task_id=task_id, step="summarize_plan", environment=environment, error=str(e))
-        raise PlanError("Failed to summarize the build plan") from None
-
-    await _record_llm_call(task_id=task_id, step="summarize_plan", environment=environment, message=result)
-    return str(result.content)
 
 
 async def compose_wiki_page(

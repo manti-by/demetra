@@ -9,6 +9,8 @@ by the plugin.
 _Newest first._
 
 - [Swarm rolling updates replace the Compose blue/green worker swap](pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md) — Production now runs from two Docker Swarm stacks with a per-commit image tag and a rolling worker update, keeping breaking upgrades on the manual big-bang path; this reverses the MNT-323 blue/green decision and removes `worker_swap`, `compose_services` and the two worker generations. (2026-12-02)
+- [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — Implementation of MNT-329: Protect in-progress env form state from background refreshes (2026-12-02)
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — Implementation of CH-17: Build plan file (2026-12-02)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
 - [MNT-256 — Mobile template update: sessions as the main screen and settings as a list](pages/2026-11-30-mnt-256-mobile-template-update.md) — MNT-256 made the session list the mobile main screen, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped session polls from wiping an in-progress env form; 221 React tests, tsc and build pass. (2026-11-30)
 - [MNT-327: GitHub comments reply](pages/2026-11-27-mnt-327-github-comments-reply.md) — Implemented a GitHub comment reaction service using the GitHub CLI to post "eyes" reactions on merge/rebase/fix review comments, integrated with the listener daemon's notification processing flow, and added comprehensive tests for various scenarios. (2026-11-27)
@@ -160,8 +162,9 @@ _Newest first._
 - [Plan loop resolve agent received truncated context](pages/2026-08-04-fix-resolve-agent-truncated-context.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (20 pages)
+### React frontend / UI (21 pages)
 
+- [MNT-329 — Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md)
 - [Session list split into active, completed and backlog sections](pages/2026-11-15-session-list-three-sections.md)
 - [CH-12: Session list order](pages/2026-11-12-ch-12-session-list-order.md)
@@ -217,6 +220,8 @@ _Newest first._
 - [Wiki MCP Tools — Search, Read, and List Pages](pages/2026-08-03-wiki-mcp-tools.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
+- [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 
 ### Deploy & infrastructure (14 pages)
 

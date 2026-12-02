@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 from demetra.library.exceptions import SettingsError
@@ -37,6 +38,7 @@ PARENT_HOME: Path | None = env_get_path("PARENT_HOME", None)
 
 PROJECTS_PATH = env_get_path("PROJECTS_PATH", HOME_PATH / "www")
 WORKTREE_PATH = HOME_PATH / ".demetra" / "projects"
+PLAN_FILE_PATH = env_get_path("PLAN_FILE_PATH", Path(tempfile.gettempdir()) / "demetra")
 
 DATABASE: DBConfig = {
     "host": env_get_str("DB_HOST", "localhost"),
