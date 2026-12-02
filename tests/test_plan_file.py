@@ -20,10 +20,12 @@ RESEARCH_HEADER = "## Research Report"
 
 
 class TestPlanFilePath:
+    RUN_ID = "run-1"
+
     @staticmethod
-    def _task() -> LinearTask:
+    def _task(task_id: str = "task-1") -> LinearTask:
         return LinearTask(
-            id="task-1",
+            id=task_id,
             kind="linear",
             identifier="MNT-123",
             title="Add Auth",
@@ -47,44 +49,65 @@ class TestPlanFilePath:
             updated_at="2026-11-30T00:00:00",
         )
 
-    def test_path_is_deterministic_from_project_and_task_slug(self):
+    def test_path_is_deterministic_from_project_task_and_run(self):
         project = self._project()
         task = self._task()
 
-        expected = PLAN_FILE_PATH / "test" / "demetra" / "mnt-123-add-auth-plan.md"
-        assert plan_file_path(project=project, task=task, kind="plan") == expected
-        assert plan_file_path(project=project, task=task, kind="plan") == plan_file_path(
-            project=project, task=task, kind="plan"
+        expected = PLAN_FILE_PATH / "test" / "demetra" / "mnt-123-add-auth-task-1-run-1-plan.md"
+        assert plan_file_path(project=project, task=task, kind="plan", run_id=self.RUN_ID) == expected
+        assert plan_file_path(project=project, task=task, kind="plan", run_id=self.RUN_ID) == plan_file_path(
+            project=project, task=task, kind="plan", run_id=self.RUN_ID
         )
 
     def test_path_is_namespaced_by_project(self):
         task = self._task()
 
-        first = plan_file_path(project=self._project(owner="acme", name="one"), task=task, kind="plan")
-        second = plan_file_path(project=self._project(owner="acme", name="two"), task=task, kind="plan")
+        first = plan_file_path(
+            project=self._project(owner="acme", name="one"), task=task, kind="plan", run_id=self.RUN_ID
+        )
+        second = plan_file_path(
+            project=self._project(owner="acme", name="two"), task=task, kind="plan", run_id=self.RUN_ID
+        )
 
         assert first != second
         assert first.parent != second.parent
+
+    def test_path_is_unique_per_task(self):
+        project = self._project()
+
+        first = plan_file_path(project=project, task=self._task(task_id="task-1"), kind="plan", run_id=self.RUN_ID)
+        second = plan_file_path(project=project, task=self._task(task_id="task-2"), kind="plan", run_id=self.RUN_ID)
+
+        assert first != second
+
+    def test_path_is_unique_per_run(self):
+        project = self._project()
+        task = self._task()
+
+        first = plan_file_path(project=project, task=task, kind="plan", run_id="run-1")
+        second = plan_file_path(project=project, task=task, kind="plan", run_id="run-2")
+
+        assert first != second
 
     def test_path_creates_the_parent_directory(self, tmp_path, monkeypatch):
         monkeypatch.setattr(plan_file, "PLAN_FILE_PATH", tmp_path / "nested" / "demetra")
         project = self._project()
         task = self._task()
 
-        path = plan_file_path(project=project, task=task, kind="plan")
+        path = plan_file_path(project=project, task=task, kind="plan", run_id=self.RUN_ID)
 
         assert path.parent.is_dir()
-        assert path == tmp_path / "nested" / "demetra" / "test" / "demetra" / "mnt-123-add-auth-plan.md"
+        assert path == (tmp_path / "nested" / "demetra" / "test" / "demetra" / "mnt-123-add-auth-task-1-run-1-plan.md")
 
     def test_path_distinguishes_plan_from_research(self):
         project = self._project()
         task = self._task()
 
-        plan = plan_file_path(project=project, task=task, kind="plan")
-        research = plan_file_path(project=project, task=task, kind="research")
+        plan = plan_file_path(project=project, task=task, kind="plan", run_id=self.RUN_ID)
+        research = plan_file_path(project=project, task=task, kind="research", run_id=self.RUN_ID)
 
         assert plan != research
-        assert research == PLAN_FILE_PATH / "test" / "demetra" / "mnt-123-add-auth-research.md"
+        assert research == PLAN_FILE_PATH / "test" / "demetra" / "mnt-123-add-auth-task-1-run-1-research.md"
 
     def test_instruction_contains_exact_path_and_kind(self):
         path = Path("/tmp/demetra/mnt-123-add-auth-plan.md")

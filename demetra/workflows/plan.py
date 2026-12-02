@@ -133,7 +133,7 @@ async def run_plan_step(context: Context) -> str | None:
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
 
-    plan_file = plan_file_path(project=context.project, task=context.task, kind="plan")
+    plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")

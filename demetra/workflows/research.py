@@ -94,7 +94,7 @@ async def _run_research_agent(context: Context) -> str | None:
             be produced after ``MAX_ATTEMPTS["research"]`` attempts.
     """
     attempts = MAX_ATTEMPTS["research"]
-    research_file = plan_file_path(project=context.project, task=context.task, kind="research")
+    research_file = plan_file_path(project=context.project, task=context.task, kind="research", run_id=context.run_id)
     while attempts > 0:
         print_message("Running RESEARCH agent", style="heading")
         await update_session_step(task_id=context.task.id, step="research")

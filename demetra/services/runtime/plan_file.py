@@ -14,22 +14,27 @@ logger = logging.getLogger(__name__)
 PlanFileKind = Literal["plan", "research"]
 
 
-def plan_file_path(*, project: Project, task: Task, kind: PlanFileKind) -> Path:
-    """Return the deterministic artifact path for a task and artifact kind.
+def plan_file_path(*, project: Project, task: Task, kind: PlanFileKind, run_id: str) -> Path:
+    """Return the artifact path for a task, artifact kind and workflow run.
 
     The path is scoped by the project's repository owner and name — the same
-    scoping as the git worktree — and then by the task slug (the same slug used
-    for the workflow branch) and the kind. Two projects that share a ticket
-    slug therefore never read or delete each other's artifact. The directory is
-    created here because the agent writes the artifact with a shell redirect,
-    which does not create it; a failure is logged so the missing file surfaces
-    as a ``PlanError`` from :func:`read_plan_file` instead of an uncaught error.
+    scoping as the git worktree — and then named by the task slug, the task id
+    and the run id. The slug keeps the artifact readable, the task id makes it
+    unique per task (projects that share a repository never read or delete each
+    other's artifact, even when their tickets carry the same identifier and
+    title), and the run id makes it unique per workflow run, so a cleanup only
+    removes the artifacts its own run wrote and a concurrent run for the same
+    task keeps the files it still needs. The directory is created here because
+    the agent writes the artifact with a shell redirect, which does not create
+    it; a failure is logged so the missing file surfaces as a ``PlanError`` from
+    :func:`read_plan_file` instead of an uncaught error.
 
     Args:
         project: The project owning the workflow.
-        task: The task whose slug identifies the artifact.
+        task: The task whose slug and id identify the artifact.
         kind: ``"plan"`` for an implementation plan, ``"research"`` for a
             research report.
+        run_id: The workflow run identifier from the context.
 
     Returns:
         Path: The absolute path of the Markdown artifact.
@@ -39,7 +44,7 @@ def plan_file_path(*, project: Project, task: Task, kind: PlanFileKind) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError:
         logger.exception("Failed to create the plan file directory %s", directory)
-    return directory / f"{task.slug}-{kind}.md"
+    return directory / f"{task.slug}-{task.id}-{run_id}-{kind}.md"
 
 
 def plan_file_instruction(path: Path, kind: PlanFileKind) -> str:

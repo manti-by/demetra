@@ -223,8 +223,12 @@ async def cleanup_workflow(
     try:
         worktree_cleaned = await git_cleanup(context=context, is_success=is_success, remove_worktree=remove_worktree)
         if remove_worktree:
-            remove_plan_file(path=plan_file_path(project=context.project, task=context.task, kind="plan"))
-            remove_plan_file(path=plan_file_path(project=context.project, task=context.task, kind="research"))
+            remove_plan_file(
+                path=plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+            )
+            remove_plan_file(
+                path=plan_file_path(project=context.project, task=context.task, kind="research", run_id=context.run_id)
+            )
         if not context.is_research and remove_worktree:
             await invalidate_agent_sessions(task_id=context.task.id)
         if should_update_linear_status and not context.is_chat:

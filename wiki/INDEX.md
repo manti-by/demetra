@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — Implementation of CH-17: Build plan file (2026-12-02)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
 - [MNT-256 — Mobile template update: sessions as the main screen and settings as a list](pages/2026-11-30-mnt-256-mobile-template-update.md) — MNT-256 made the session list the mobile main screen, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped session polls from wiping an in-progress env form; 221 React tests, tsc and build pass. (2026-11-30)
 - [MNT-327: GitHub comments reply](pages/2026-11-27-mnt-327-github-comments-reply.md) — Implemented a GitHub comment reaction service using the GitHub CLI to post "eyes" reactions on merge/rebase/fix review comments, integrated with the listener daemon's notification processing flow, and added comprehensive tests for various scenarios. (2026-11-27)
@@ -216,6 +217,7 @@ _Newest first._
 - [Wiki MCP Tools — Search, Read, and List Pages](pages/2026-08-03-wiki-mcp-tools.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
+- [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
 
 ### Deploy & infrastructure (13 pages)
 

@@ -3589,8 +3589,8 @@ class TestWorkflowCleanup:
             worktree_path=Path(f"/tmp/{faker.slug()}"),
             session=None,
         )
-        plan = plan_file_path(project=context.project, task=context.task, kind="plan")
-        research = plan_file_path(project=context.project, task=context.task, kind="research")
+        plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+        research = plan_file_path(project=context.project, task=context.task, kind="research", run_id=context.run_id)
         write_plan_file_sync(plan, "plan")
         write_plan_file_sync(research, "report")
 
@@ -3603,6 +3603,50 @@ class TestWorkflowCleanup:
         mock_git_cleanup.assert_awaited_once()
         assert not plan.exists()
         assert not research.exists()
+
+    @pytest.mark.asyncio
+    async def test_cleanup_workflow_keeps_plan_files_of_another_run(self, faker, mock_git_cleanup):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+        own_plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
+        other_plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id="other-run")
+        write_plan_file_sync(own_plan, "plan")
+        write_plan_file_sync(other_plan, "plan")
+
+        with (
+            patch("demetra.workflows.cleanup.FEATURES", {"is_worktree_cleanup_enabled": True}),
+            patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock),
+        ):
+            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=False)
+
+        assert not own_plan.exists()
+        assert other_plan.exists()
+        other_plan.unlink()
 
     @pytest.mark.asyncio
     async def test_cleanup_workflow_keeps_plan_files_when_worktree_is_kept(self, faker, mock_git_cleanup):
@@ -3633,7 +3677,7 @@ class TestWorkflowCleanup:
             worktree_path=Path(f"/tmp/{faker.slug()}"),
             session=None,
         )
-        plan = plan_file_path(project=context.project, task=context.task, kind="plan")
+        plan = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
         write_plan_file_sync(plan, "plan")
 
         with patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock):
