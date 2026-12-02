@@ -58,9 +58,6 @@ class TestImageTag:
     def test_tags_the_commit_from_the_latest_reference(self):
         assert image_tag(sha=SHA) == f"mantiby/demetra:{SHA}"
 
-    def test_keeps_the_repository_name(self):
-        assert image_tag(sha=SHA).startswith("mantiby/demetra:")
-
 
 class TestStackCommands:
     def test_renders_the_app_stack_file(self):
@@ -88,9 +85,6 @@ class TestStackCommands:
 
         assert command[command.index("--compose-file") + 1] == "-"
         assert command[-1] == DEPLOYER_STACK_NAME
-
-    def test_names_the_swarm_network_after_the_stack(self):
-        assert stack_network() == "demetra_default"
 
 
 class TestRenderEnvironment:

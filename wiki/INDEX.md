@@ -11,7 +11,7 @@ _Newest first._
 - [Swarm rolling updates replace the Compose blue/green worker swap](pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md) — Production now runs from two Docker Swarm stacks with a per-commit image tag and a rolling worker update, keeping breaking upgrades on the manual big-bang path; this reverses the MNT-323 blue/green decision and removes `worker_swap`, `compose_services` and the two worker generations. (2026-12-02)
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — Implementation of MNT-329: Protect in-progress env form state from background refreshes (2026-12-02)
 - [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — Implementation of CH-17: Build plan file (2026-12-02)
-- [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md) — Implementation of MNT-316: Merge the watcher, listener and deploy daemon into one watcher (2026-12-02)
+- [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-12-02-mnt-316-merge-watcher-listener-and-deploy-daemon.md) — Implementation of MNT-316: Merge the watcher, listener and deploy daemon into one watcher (2026-12-02)
 - [MNT-316: One universal watcher for the Linear, GitHub and deploy sources](pages/2026-12-01-mnt-316-universal-watcher.md) — Records merging the watcher, listener and deploy daemons into one universal watcher driven by a source registry, moving the deploy cycle onto a dedicated privileged RQ queue, fixing the line-limited notification read, and adding the merged session step; 1994 tests pass. (2026-12-01)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
 - [MNT-256 — Mobile template update: sessions as the main screen and settings as a list](pages/2026-11-30-mnt-256-mobile-template-update.md) — MNT-256 made the session list the mobile main screen, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped session polls from wiping an in-progress env form; 221 React tests, tsc and build pass. (2026-11-30)
@@ -222,7 +222,7 @@ _Newest first._
 - [Wiki MCP Tools — Search, Read, and List Pages](pages/2026-08-03-wiki-mcp-tools.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
-- [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md) — 2026-12-01
+- [MNT-316: Merge the watcher, listener and deploy daemon into one watcher](pages/2026-12-02-mnt-316-merge-watcher-listener-and-deploy-daemon.md) — 2026-12-02
 - [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 

@@ -82,7 +82,7 @@ PRE_LOCK_REMOTE_READS = 5
 
 RECREATE_STEP_BUDGET = 8
 
-RECREATE_REVISION_WAITS = 2
+RECREATE_REVISION_WAITS = 1
 
 DEPLOY_JOB_FAILURE_TTL = 86400
 
@@ -285,7 +285,8 @@ def deploy_job_timeout(checkout_path: Path) -> int:
     and the CI status, and it may run the deployer stack self-update both
     before the lock (a deferred update) and after it (the update a successful
     deploy requests). Each self-update prunes helpers, launches and awaits the
-    helper and polls the deployer revision twice. A job timeout of the lock
+    helper and may poll the deployer revision once to confirm an earlier
+    update; it never waits for its own replacement. A job timeout of the lock
     budget alone could let RQ kill the job while a step is still running inside
     its own timeout, leaving the lock held until it expires.
 
@@ -656,16 +657,20 @@ async def recreate_deployer(checkout_path: Path, image: str) -> bool:
 
 
 async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) -> None:
-    """Recreate the deployer while keeping ``pending_recreate`` set until confirmed.
+    """Recreate the deploy worker while keeping ``pending_recreate`` set until confirmed.
 
     ``pending_recreate`` stays persisted across helper launch and rollout so a
     helper whose ``docker stack deploy`` fails after ``docker run --detach``
-    (or rolls back) is retried on the next poll. When Swarm kills this task
-    mid-update to start the replacement task, the replacement wakes up already
-    running ``last_deployed_sha``, confirms its rollout completed, and clears
-    ``pending_recreate`` without dispatching a second helper. The deploy lock
-    is released before replacing the task so ``SIGTERM`` cannot strand the
-    lease in Redis.
+    (or rolls back) is retried on the next poll. The cycle runs as an RQ job on
+    the very deploy worker the helper replaces, and the deployer stack updates
+    ``stop-first``, so the job returns as soon as the helper's stack command
+    succeeded instead of polling for its own replacement: waiting would keep
+    the job running until Swarm killed the worker under it. The replacement
+    worker runs a later cycle already on ``last_deployed_sha``, confirms the
+    rollout completed and clears ``pending_recreate`` without dispatching a
+    second helper; a cycle the old worker still picks up re-applies the same
+    stack spec, which Swarm treats as a no-op. The deploy lock is released
+    before replacing the task so ``SIGTERM`` cannot strand the lease in Redis.
 
     Args:
         state_path: The JSON state file path.
@@ -715,18 +720,8 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
         logger.error("Deployer stack update failed, retrying on the next poll")
         return
 
-    if target_sha and not await wait_for_revision(
-        checkout_path=checkout_path,
-        service=DEPLOYER_SERVICE,
-        sha=target_sha,
-        stack_name=DEPLOYER_STACK_NAME,
-    ):
-        update_deploy_state(
-            checkout_path=checkout_path,
-            state_path=state_path,
-            update=partial(set_pending_recreate, sha=target_sha, pending=True),
-        )
-        logger.error("Deployer stack did not converge on the new image, retrying on the next poll")
+    if target_sha:
+        logger.info(f"Deployer stack update to {target_sha} dispatched, the next cycle confirms the rollout")
         return
 
     update_deploy_state(
