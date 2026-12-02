@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { EnvFileUploadButton } from "./EnvFileUploadButton";
+import { EnvSettingsForm, EMPTY_DRAFT, type EnvDraft } from "./EnvSettingsForm";
 import { Loader } from "./Loader";
 import { isSensitiveKey, validateEnvKey, type EnvFileEntry } from "../utils/envFile";
 
@@ -81,6 +82,37 @@ function sortByKey<T extends { key: string }>(entries: T[]): T[] {
   return [...entries].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+function draftValueFor(entry: EnvEntry): string {
+  const isMasked = entry.value === "********" || isSensitiveKey(entry.key);
+  return entry.type === "encrypted" || isMasked ? "" : entry.value;
+}
+
+function sameEntries<E extends EnvEntry>(left: E[], right: E[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index];
+      return (
+        entry.id === other.id &&
+        entry.key === other.key &&
+        entry.value === other.value &&
+        entry.type === other.type
+      );
+    })
+  );
+}
+
+function mergeByKey<E extends { key: string }>(entries: E[], entry: E): E[] {
+  const index = entries.findIndex((existing) => existing.key === entry.key);
+  const next = entries.slice();
+  if (index === -1) {
+    next.push(entry);
+  } else {
+    next[index] = entry;
+  }
+  return sortByKey(next);
+}
+
 export function EnvSettingsModal<E extends EnvEntry>({
   isOpen,
   onClose,
@@ -95,23 +127,68 @@ export function EnvSettingsModal<E extends EnvEntry>({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [draftKey, setDraftKey] = useState("");
-  const [draftValue, setDraftValue] = useState("");
-  const [draftEncrypted, setDraftEncrypted] = useState(false);
-  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [draft, setDraft] = useState<EnvDraft>(EMPTY_DRAFT);
+  const [focused, setFocused] = useState(false);
 
   const sortedEntries = useMemo(() => sortByKey(entries), [entries]);
 
+  const editingEntry = useMemo(
+    () =>
+      draft.editingKey === null
+        ? null
+        : entries.find((entry) => entry.key === draft.editingKey) ?? null,
+    [draft.editingKey, entries],
+  );
+
+  const isDirty = useMemo(() => {
+    if (editingEntry === null) {
+      return draft.key !== "" || draft.value !== "" || draft.encrypted;
+    }
+    return (
+      draft.key !== editingEntry.key ||
+      draft.value !== draftValueFor(editingEntry) ||
+      draft.encrypted !== (editingEntry.type === "encrypted")
+    );
+  }, [draft, editingEntry]);
+
+  const pendingSnapshotRef = useRef<E[] | null>(null);
+  const requestSeqRef = useRef(0);
+  const loadedRef = useRef(false);
+  const guardRef = useRef(false);
+  const hasOpenedRef = useRef(false);
+
+  useEffect(() => {
+    guardRef.current = isDirty || focused;
+  }, [isDirty, focused]);
+
   const fetchEnvironment = useCallback(async () => {
-    try {
+    const seq = ++requestSeqRef.current;
+    if (!loadedRef.current) {
       setLoading(true);
+    }
+    try {
       const data = await loadEntries();
-      setEntries(sortByKey(data));
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
+      const snapshot = sortByKey(data);
+      if (guardRef.current) {
+        pendingSnapshotRef.current = snapshot;
+        return;
+      }
+      pendingSnapshotRef.current = null;
+      setEntries((prev) => (sameEntries(prev, snapshot) ? prev : snapshot));
       setError(null);
     } catch (e) {
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
       setError(e instanceof Error ? e.message : loadErrorMessage);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        loadedRef.current = true;
+        setLoading(false);
+      }
     }
   }, [loadEntries, loadErrorMessage]);
 
@@ -122,33 +199,56 @@ export function EnvSettingsModal<E extends EnvEntry>({
   }, [fetchEnvironment]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      pendingSnapshotRef.current = null;
+      hasOpenedRef.current = false;
+      return;
+    }
+    if (!hasOpenedRef.current) {
+      hasOpenedRef.current = true;
+      setDraft(EMPTY_DRAFT);
+      setError(null);
+    }
     fetchEnvironmentRef.current();
-    setDraftKey("");
-    setDraftValue("");
-    setDraftEncrypted(false);
-    setEditingKey(null);
-  }, [isOpen]);
+  }, [isOpen, loadEntries]);
+
+  const beginMutation = useCallback(() => {
+    requestSeqRef.current += 1;
+    const pending = pendingSnapshotRef.current;
+    pendingSnapshotRef.current = null;
+    if (pending !== null) {
+      setEntries(pending);
+    }
+  }, []);
+
+  const reconcileSnapshot = useCallback(() => {
+    const pending = pendingSnapshotRef.current;
+    if (pending === null) return;
+    pendingSnapshotRef.current = null;
+    setEntries(pending);
+  }, []);
+
+  const updateDraft = useCallback((patch: Partial<EnvDraft>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const beginEdit = useCallback((entry: E) => {
-    setEditingKey(entry.key);
-    setDraftKey(entry.key);
-    const isMasked = entry.value === "********" || isSensitiveKey(entry.key);
-    setDraftValue(entry.type === "encrypted" || isMasked ? "" : entry.value);
-    setDraftEncrypted(entry.type === "encrypted");
+    setDraft({
+      key: entry.key,
+      value: draftValueFor(entry),
+      encrypted: entry.type === "encrypted",
+      editingKey: entry.key,
+    });
     setError(null);
   }, []);
 
   const cancelEdit = useCallback(() => {
-    setEditingKey(null);
-    setDraftKey("");
-    setDraftValue("");
-    setDraftEncrypted(false);
+    setDraft(EMPTY_DRAFT);
     setError(null);
   }, []);
 
   const handleAddEntry = useCallback(async () => {
-    const key = draftKey.trim();
+    const key = draft.key.trim();
     const validationError = validateEnvKey(key);
     if (validationError) {
       setError(validationError);
@@ -158,7 +258,7 @@ export function EnvSettingsModal<E extends EnvEntry>({
       setError(`Environment key "${key}" already exists`);
       return;
     }
-    if (draftEncrypted && !draftValue.trim()) {
+    if (draft.encrypted && !draft.value.trim()) {
       setError("Encrypted value cannot be empty");
       return;
     }
@@ -166,11 +266,14 @@ export function EnvSettingsModal<E extends EnvEntry>({
     setSaving(true);
     setError(null);
     try {
-      const entry = await upsertEntry(key, draftValue, draftEncrypted ? "encrypted" : "text");
-      setEntries((prev) => sortByKey([...prev, entry]));
-      setDraftKey("");
-      setDraftValue("");
-      setDraftEncrypted(false);
+      const entry = await upsertEntry(
+        key,
+        draft.value,
+        draft.encrypted ? "encrypted" : "text",
+      );
+      beginMutation();
+      setEntries((prev) => mergeByKey(prev, entry));
+      setDraft(EMPTY_DRAFT);
     } catch (e) {
       setError(
         e instanceof Error ? e.message : "Failed to add environment variable",
@@ -178,11 +281,12 @@ export function EnvSettingsModal<E extends EnvEntry>({
     } finally {
       setSaving(false);
     }
-  }, [draftKey, draftValue, draftEncrypted, entries, upsertEntry]);
+  }, [draft, entries, upsertEntry, beginMutation]);
 
   const handleSaveEdit = useCallback(async () => {
+    const editingKey = draft.editingKey;
     if (editingKey === null) return;
-    const key = draftKey.trim();
+    const key = draft.key.trim();
     const validationError = validateEnvKey(key);
     if (validationError) {
       setError(validationError);
@@ -192,18 +296,19 @@ export function EnvSettingsModal<E extends EnvEntry>({
       setError(`Environment key "${key}" already exists`);
       return;
     }
-    const editingEntry = entries.find((entry) => entry.key === editingKey);
-    if (editingEntry?.type === "encrypted" && !draftEncrypted && !draftValue.trim()) {
+    const persisted = entries.find((entry) => entry.key === editingKey);
+    if (persisted?.type === "encrypted" && !draft.encrypted && !draft.value.trim()) {
       setError("Enter a value to disable encryption");
       return;
     }
-    if (editingEntry && draftEncrypted && !draftValue.trim() && editingEntry.type !== "encrypted") {
+    if (persisted && draft.encrypted && !draft.value.trim() && persisted.type !== "encrypted") {
       setError("Enter a value when converting to encrypted");
       return;
     }
     const isMaskedText =
-      editingEntry?.type === "text" && (editingEntry.value === "********" || isSensitiveKey(editingEntry.key));
-    if (isMaskedText && !draftValue.trim()) {
+      persisted?.type === "text" &&
+      (persisted.value === "********" || isSensitiveKey(persisted.key));
+    if (isMaskedText && !draft.value.trim()) {
       setError("Enter a value for sensitive keys");
       return;
     }
@@ -213,23 +318,18 @@ export function EnvSettingsModal<E extends EnvEntry>({
     try {
       const entry = await upsertEntry(
         key,
-        draftValue,
-        draftEncrypted ? "encrypted" : "text",
+        draft.value,
+        draft.encrypted ? "encrypted" : "text",
         editingKey,
       );
-      if (key !== editingKey) {
-        setEntries((prev) =>
-          sortByKey([...prev.filter((e) => e.key !== editingKey), entry]),
-        );
-      } else {
-        setEntries((prev) =>
-          sortByKey(prev.map((e) => (e.key === editingKey ? entry : e))),
-        );
-      }
-      setEditingKey(null);
-      setDraftKey("");
-      setDraftValue("");
-      setDraftEncrypted(false);
+      beginMutation();
+      setEntries((prev) =>
+        mergeByKey(
+          prev.filter((existing) => existing.key !== editingKey),
+          entry,
+        ),
+      );
+      setDraft(EMPTY_DRAFT);
     } catch (e) {
       setError(
         e instanceof Error ? e.message : "Failed to save environment variable",
@@ -237,10 +337,19 @@ export function EnvSettingsModal<E extends EnvEntry>({
     } finally {
       setSaving(false);
     }
-  }, [draftKey, draftValue, draftEncrypted, editingKey, entries, upsertEntry]);
+  }, [draft, entries, upsertEntry, beginMutation]);
+
+  const handleSubmit = useCallback(() => {
+    if (draft.editingKey === null) {
+      void handleAddEntry();
+    } else {
+      void handleSaveEdit();
+    }
+  }, [draft.editingKey, handleAddEntry, handleSaveEdit]);
 
   const handleUpload = useCallback(
     async (fileEntries: EnvFileEntry[]) => {
+      beginMutation();
       setSaving(true);
       setError(null);
       let upsertedCount = 0;
@@ -262,16 +371,7 @@ export function EnvSettingsModal<E extends EnvEntry>({
               fileEntry.value,
               isSensitiveKey(fileEntry.key) ? "encrypted" : "text",
             );
-            setEntries((prev) => {
-              const next = [...prev];
-              const index = next.findIndex((e) => e.key === entry.key);
-              if (index >= 0) {
-                next[index] = entry;
-              } else {
-                next.push(entry);
-              }
-              return sortByKey(next);
-            });
+            setEntries((prev) => mergeByKey(prev, entry));
             upsertedCount += 1;
           } catch (e) {
             const message =
@@ -290,17 +390,18 @@ export function EnvSettingsModal<E extends EnvEntry>({
         setSaving(false);
       }
     },
-    [upsertEntry],
+    [upsertEntry, beginMutation],
   );
 
   const handleDeleteEntry = useCallback(
     async (key: string) => {
       setSaving(true);
       setError(null);
+      beginMutation();
       try {
         await deleteEntry(key);
         setEntries((prev) => prev.filter((entry) => entry.key !== key));
-        if (editingKey === key) {
+        if (draft.editingKey === key) {
           cancelEdit();
         }
       } catch (e) {
@@ -313,23 +414,22 @@ export function EnvSettingsModal<E extends EnvEntry>({
         setSaving(false);
       }
     },
-    [deleteEntry, editingKey, cancelEdit],
+    [deleteEntry, draft.editingKey, cancelEdit, beginMutation],
   );
+
+  const handleClose = useCallback(() => {
+    reconcileSnapshot();
+    onClose();
+  }, [reconcileSnapshot, onClose]);
 
   if (!isOpen) return null;
 
-  const isEditing = editingKey !== null;
-  const editingEntryForPlaceholder = isEditing ? entries.find((e) => e.key === editingKey) : null;
-  const canKeepValue = editingEntryForPlaceholder?.type === "encrypted";
-  const valuePlaceholder =
-    isEditing && draftEncrypted && canKeepValue ? "leave blank to keep current value" : "Value";
-
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={handleClose}>
       <div className="modal-content" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{title}</h2>
-          <button className="modal-close" onClick={onClose} aria-label="Close">
+          <button className="modal-close" onClick={handleClose} aria-label="Close">
             <CloseIcon />
           </button>
         </div>
@@ -351,7 +451,7 @@ export function EnvSettingsModal<E extends EnvEntry>({
                   sortedEntries.map((entry) => (
                     <div
                       key={entry.key}
-                      className={`env-row${editingKey === entry.key ? " editing" : ""}`}
+                      className={`env-row${draft.editingKey === entry.key ? " editing" : ""}`}
                     >
                       <div className="env-row-main">
                         <span className="env-key">{entry.key}</span>
@@ -383,63 +483,15 @@ export function EnvSettingsModal<E extends EnvEntry>({
                 )}
               </div>
 
-              <div className={`env-form-wrapper${isEditing ? " editing" : ""}`}>
-                {isEditing && (
-                  <div className="env-form-editing-label">
-                    Editing {editingKey}
-                  </div>
-                )}
-                <div className="env-form">
-                  <input
-                    type="text"
-                    placeholder="Key"
-                    value={draftKey}
-                    onChange={(e) => setDraftKey(e.target.value)}
-                    className="form-input env-key-input"
-                  />
-                  <input
-                    type={draftEncrypted ? "password" : "text"}
-                    placeholder={valuePlaceholder}
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    className="form-input env-value-input"
-                  />
-                  <label className="env-encrypted-label">
-                    <input
-                      type="checkbox"
-                      checked={draftEncrypted}
-                      onChange={(e) => setDraftEncrypted(e.target.checked)}
-                    />
-                    Encrypted
-                  </label>
-                  {isEditing ? (
-                    <>
-                      <button
-                        className="btn-primary"
-                        onClick={handleSaveEdit}
-                        disabled={saving || !draftKey.trim()}
-                      >
-                        {saving ? <Loader size={18} /> : "Save"}
-                      </button>
-                      <button
-                        className="btn-secondary"
-                        onClick={cancelEdit}
-                        disabled={saving}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      className="btn-primary"
-                      onClick={handleAddEntry}
-                      disabled={saving || !draftKey.trim()}
-                    >
-                      {saving ? <Loader size={18} /> : "Add"}
-                    </button>
-                  )}
-                </div>
-              </div>
+              <EnvSettingsForm
+                draft={draft}
+                editingType={editingEntry?.type ?? null}
+                saving={saving}
+                onChange={updateDraft}
+                onFocusChange={setFocused}
+                onSubmit={handleSubmit}
+                onCancel={cancelEdit}
+              />
 
               <div className="env-upload-row">
                 <EnvFileUploadButton onParsed={handleUpload} onError={setError} />
@@ -448,7 +500,7 @@ export function EnvSettingsModal<E extends EnvEntry>({
           )}
         </div>
         <div className="modal-footer">
-          <button className="btn-secondary" onClick={onClose}>
+          <button className="btn-secondary" onClick={handleClose}>
             Close
           </button>
         </div>
