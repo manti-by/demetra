@@ -1571,7 +1571,7 @@ async def get_oauth_token(service: str) -> tuple[str, str] | None:
         return row.access_token, str(expires_at)
 
 
-async def update_session_step(*, task_id: str, step: str) -> None:
+async def update_session_step(*, task_id: str, step: str, from_steps: Collection[str] | None = None) -> None:
     """Update the current workflow step of a session.
 
     This only advances the step; history rows are recorded separately, either
@@ -1579,15 +1579,23 @@ async def update_session_step(*, task_id: str, step: str) -> None:
     :func:`record_agent_invocation` for agent steps. Keeping the two apart is
     what avoids the empty step rows that used to shadow the invocation rows.
 
+    When ``from_steps`` is given the update only applies while the session is
+    still in one of those steps, so a terminal write never overwrites a step
+    another writer recorded while the workflow ran (e.g. a listener marking the
+    session ``merged``).
+
     Args:
         task_id: The Linear task identifier.
         step: The new step value.
+        from_steps: The steps the session must currently be in to move, or
+            None to advance from any step.
     """
     now = datetime.now(UTC)
+    statement = sessions.update().where(sessions.c.task_id == task_id)
+    if from_steps is not None:
+        statement = statement.where(sessions.c.step.in_(list(from_steps)))
     async with get_connection() as connection:
-        await connection.execute(
-            sessions.update().where(sessions.c.task_id == task_id).values(step=step, updated_at=now)
-        )
+        await connection.execute(statement.values(step=step, updated_at=now))
         await connection.commit()
 
 

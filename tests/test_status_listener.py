@@ -311,6 +311,10 @@ class TestPollMergedPullRequests:
 
         mock_merged.assert_awaited_once()
         assert mock_merged.await_args_list[0].kwargs["full_name"] == "owner/repo"
+        assert mock_merged.await_args_list[0].kwargs["pr_links"] == [
+            "https://github.com/owner/repo/pull/1",
+            "https://github.com/owner/repo/pull/2",
+        ]
         merged = await get_session(task_id="task-a")
         assert merged is not None
         assert merged.step == "merged"

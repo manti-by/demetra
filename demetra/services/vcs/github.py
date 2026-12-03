@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,6 +28,8 @@ RESOLVE_REVIEW_THREAD_QUERY = (
     "mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}"
 )
 REACTION_TIMEOUT = 30
+
+PR_STATE_MERGED = "MERGED"
 
 
 def _thread_comments(thread: dict) -> list[dict]:
@@ -90,6 +93,25 @@ def extract_pr_link(stdout: str) -> str | None:
     return None
 
 
+def _pull_request_number(*, pr_link: str) -> int | None:
+    """Return the number of a GitHub pull request URL.
+
+    Args:
+        pr_link: The pull request URL to inspect.
+
+    Returns:
+        int | None: The pull request number, or None when the URL does not
+            point at a GitHub pull request.
+    """
+    parsed = urlparse(pr_link)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in GITHUB_HOSTS:
+        return None
+    parts = parsed.path.strip("/").split("/")
+    if len(parts) < 4 or parts[2] != "pull" or not parts[3].isdigit():
+        return None
+    return int(parts[3])
+
+
 async def get_pr_info(
     pr_number: int,
     full_name: str,
@@ -135,45 +157,65 @@ async def get_pr_info(
         return None
 
 
-async def get_merged_pr_urls(full_name: str, target_path: Path, *, limit: int = 100) -> list[str]:
-    """Fetch the URLs of the merged pull requests of a repository.
+async def get_merged_pr_urls(*, full_name: str, pr_links: Sequence[str], target_path: Path) -> list[str]:
+    """Fetch which of the given pull requests of a repository were merged.
 
     Used by the status listener to detect that an opened pull request landed
-    even when its ticket was not moved to Done. A failed read yields an empty
-    list: the listener leaves the sessions alone and retries on the next poll.
+    even when its ticket was not moved to Done. The candidates are read by
+    number in one GraphQL query, so a pull request older than the latest page
+    of the repository's merged history is still found and the read cost follows
+    the repository rather than the size of that history. A failed read yields an
+    empty list: the listener leaves the sessions alone and retries on the next
+    poll.
 
     Args:
         full_name: The repository full name, e.g. ``"owner/repo"``.
+        pr_links: The pull request URLs recorded by the candidate sessions.
         target_path: Directory to run the GitHub CLI in.
-        limit: The number of most recently merged pull requests to read.
 
     Returns:
-        list[str]: The merged pull request URLs, empty when the read failed.
+        list[str]: The URLs of the candidate pull requests that are merged,
+            empty when the read failed.
     """
+    numbers = sorted({number for link in pr_links if (number := _pull_request_number(pr_link=link)) is not None})
+    if not numbers:
+        return []
+    try:
+        owner, repository = full_name.split("/", 1)
+    except ValueError as e:
+        raise RuntimeError(f"Invalid full_name for merged pull requests: {full_name!r}") from e
+
+    selection = " ".join(f"pr{index}:pullRequest(number:{number}){{url state}}" for index, number in enumerate(numbers))
+    query = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{selection}}}}}"
     command = [
         str(GITHUB["path"]),
-        "pr",
-        "list",
-        "--state",
-        "merged",
-        "--limit",
-        str(limit),
-        "--json",
-        "url",
-        "-R",
-        full_name,
+        "api",
+        "graphql",
+        "-f",
+        f"query={query}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"name={repository}",
     ]
     exit_code, stdout, stderr = await run_command(command=command, target_path=target_path, disable_stdio=True)
     if exit_code != 0:
-        logger.error(f"Failed to list merged pull requests of {full_name}: {stderr.strip()}")
+        logger.error(f"Failed to read the merged pull requests of {full_name}: {stderr.strip()}")
         return []
 
     try:
-        pull_requests = json.loads(stdout) if stdout.strip() else []
-    except json.JSONDecodeError as e:
+        payload = json.loads(stdout) if stdout.strip() else {}
+        pull_requests = payload["data"]["repository"]
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
         logger.error(f"Failed to parse merged pull requests of {full_name}: {e}")
         return []
-    return [pull_request["url"] for pull_request in pull_requests if pull_request.get("url")]
+    if not isinstance(pull_requests, dict):
+        return []
+    return [
+        pull_request["url"]
+        for pull_request in pull_requests.values()
+        if isinstance(pull_request, dict) and pull_request.get("state") == PR_STATE_MERGED and pull_request.get("url")
+    ]
 
 
 async def get_unresolved_review_threads(

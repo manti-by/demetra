@@ -96,6 +96,7 @@ class TestRunMergeWorkflow:
             "merge",
             "failed",
         ]
+        assert base_mocks["mock_update_step"].await_args_list[-1].kwargs["from_steps"] == {"merge"}
         base_mocks["mock_wt_remove"].assert_awaited_once()
 
     @pytest.mark.asyncio

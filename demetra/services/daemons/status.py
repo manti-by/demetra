@@ -142,9 +142,10 @@ async def poll_merged_pull_requests() -> None:
     """Poll GitHub for merged pull requests and mark their sessions merged.
 
     The sessions that recorded a pull request and are not yet ``merged`` are
-    grouped by repository, and one ``gh pr list`` reads the merged pull
-    requests of each repository, so the poll cost follows the number of
-    repositories rather than the number of sessions. A repository whose read
+    grouped by repository, and one query reads the candidate pull requests of
+    each repository by number, so the poll cost follows the number of
+    repositories rather than the number of sessions and a pull request older
+    than a page of the merged history is still found. A repository whose read
     fails is logged and skipped: its sessions keep their step and are retried
     on the next poll.
     """
@@ -160,7 +161,13 @@ async def poll_merged_pull_requests() -> None:
         by_repository.setdefault(full_name, []).append(session)
 
     for full_name, repository_sessions in by_repository.items():
-        merged_urls = set(await get_merged_pr_urls(full_name=full_name, target_path=BASE_PATH))
+        merged_urls = set(
+            await get_merged_pr_urls(
+                full_name=full_name,
+                pr_links=[session["pr_link"] for session in repository_sessions],
+                target_path=BASE_PATH,
+            )
+        )
         if not merged_urls:
             continue
         await mark_open_pr_sessions_merged(sessions=repository_sessions, merged_urls=merged_urls)

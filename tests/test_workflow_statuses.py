@@ -33,6 +33,32 @@ class TestStepStorage:
         assert step in [row.step for row in await get_session_history(task_id=task_id)]
 
 
+class TestConditionalStepUpdate:
+    @pytest.mark.asyncio
+    async def test_a_terminal_write_preserves_a_merged_step(self, setup_test_db):
+        task_id = "task-conditional-merged"
+        await upsert_pending_session(task_id=task_id, session_id=None, name="Test", kind="linear")
+        await update_session_step(task_id=task_id, step="merged")
+
+        await update_session_step(task_id=task_id, step="failed", from_steps={"merge"})
+
+        session = await get_session(task_id=task_id)
+        assert session is not None
+        assert session.step == "merged"
+
+    @pytest.mark.asyncio
+    async def test_a_terminal_write_applies_from_the_workflow_step(self, setup_test_db):
+        task_id = "task-conditional-merging"
+        await upsert_pending_session(task_id=task_id, session_id=None, name="Test", kind="linear")
+        await update_session_step(task_id=task_id, step="merge")
+
+        await update_session_step(task_id=task_id, step="failed", from_steps={"merge"})
+
+        session = await get_session(task_id=task_id)
+        assert session is not None
+        assert session.step == "failed"
+
+
 class TestRunCiLoopStatus:
     @pytest.mark.asyncio
     async def test_a_pinned_status_survives_the_ci_phases(self):

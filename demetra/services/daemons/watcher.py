@@ -23,6 +23,7 @@ from demetra.services.persistence.database import (
     get_pending_session_task_ids,
     get_project_environments,
     get_session,
+    get_session_steps,
     get_sessions_awaiting_resume,
     increment_run_attempts,
     mark_attempts_exhausted,
@@ -310,13 +311,16 @@ async def process_tasks(tasks: Sequence[Task]) -> None:
     still pending after a failed run and the status update can fail transiently,
     and re-applying the same state each poll is idempotent in Linear. A task
     that exhausted its budget and whose move to ``awaiting_input`` was recorded
-    (``attempts_exhausted``) gets a fresh attempt budget when it returns to TODO.
+    (``attempts_exhausted``) gets a fresh attempt budget when it returns to TODO,
+    keeping its ``awaiting_input`` step so the run resumes at plan or build
+    instead of starting over.
 
     Args:
         tasks: The TODO tasks to process.
     """
     pending_ids = await get_pending_session_task_ids()
     exhausted_ids = await get_exhausted_session_task_ids(task_ids=[task.id for task in tasks])
+    exhausted_steps = await get_session_steps(task_ids=list(exhausted_ids)) if exhausted_ids else {}
     logger.info(f"Processing {len(tasks)} TODO tasks ({len(pending_ids)} pending)")
 
     for task in tasks:
@@ -341,11 +345,13 @@ async def process_tasks(tasks: Sequence[Task]) -> None:
         if task.id in exhausted_ids:
             # The exhaustion transition was recorded and the task is back in
             # TODO, so grant a fresh budget for this run instead of bouncing it
-            # again. Resetting also clears the marker, and the step leaves
-            # ``awaiting_input`` in the same transition because the session
-            # upsert preserves the stored step.
+            # again. Resetting also clears the marker. A session parked in
+            # ``awaiting_input`` keeps that step so the revalidation below can
+            # still resume it at plan or build; only a session in another step
+            # falls back to the bare initial state.
             await reset_run_attempts(task_id=task.id)
-            await update_session_step(task_id=task.id, step="initial")
+            if exhausted_steps.get(task.id) != "awaiting_input":
+                await update_session_step(task_id=task.id, step="initial")
 
         # A ticket that returns from Awaiting Input resumes at plan or build,
         # decided after the reset so the visible step is the one the run starts

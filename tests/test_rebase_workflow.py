@@ -95,6 +95,7 @@ class TestRunRebaseWorkflow:
             "rebase",
             "failed",
         ]
+        assert base_mocks["mock_update_step"].await_args_list[-1].kwargs["from_steps"] == {"rebase"}
         base_mocks["mock_wt_remove"].assert_awaited_once()
 
     @pytest.mark.asyncio

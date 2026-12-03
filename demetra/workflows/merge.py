@@ -131,6 +131,6 @@ async def run_merge_workflow(task_id: str, project_id: str, pr_number: int, full
                 )
             except (OSError, RuntimeError):
                 logger.warning(msg=f"Failed to clean up worktree at {worktree_path}")
-        await update_session_step(task_id=task_id, step=final_step)
+        await update_session_step(task_id=task_id, step=final_step, from_steps={"merge"})
 
     return False
