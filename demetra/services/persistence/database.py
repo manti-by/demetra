@@ -24,6 +24,7 @@ from demetra.library.models import (
     Project,
     Session,
     SessionHistory,
+    SessionResumeState,
     SessionState,
     Task,
     TaskKind,
@@ -2312,6 +2313,71 @@ async def get_session_steps(task_ids: list[str]) -> dict[str, str]:
         )
         rows = result.fetchall()
     return {row.task_id: row.step or "initial" for row in rows}
+
+
+async def get_sessions_awaiting_resume(task_ids: list[str]) -> dict[str, SessionResumeState]:
+    """Return the resume state of the sessions among the given task ids.
+
+    Used by the watcher when a ticket is picked up from TODO: a session whose
+    plan was never approved resumes at the planning step, while one whose plan
+    was posted to the ticket resumes at the build step. The plan presence and
+    the approval flag are read in the same query as the step, so the decision
+    is made from one consistent snapshot.
+
+    Args:
+        task_ids: The task ids to look up.
+
+    Returns:
+        dict[str, SessionResumeState]: The resume state of each existing
+            session, keyed by task id.
+    """
+    if not task_ids:
+        return {}
+    async with get_connection() as connection:
+        result = await connection.execute(
+            select(
+                sessions.c.task_id,
+                sessions.c.step,
+                sessions.c.build_plan,
+                sessions.c.posted_to_linear,
+            ).where(sessions.c.task_id.in_(task_ids))
+        )
+        rows = result.fetchall()
+    return {
+        row.task_id: SessionResumeState(
+            step=row.step or "initial",
+            has_build_plan=bool(row.build_plan),
+            posted_to_linear=bool(row.posted_to_linear),
+        )
+        for row in rows
+    }
+
+
+async def get_open_pr_sessions() -> list[dict]:
+    """Return the sessions whose pull request has not been marked merged yet.
+
+    Used by the merged-pull-request listener: only sessions that recorded a
+    pull request link can be checked against the merged pull requests of their
+    project repository, and a session already at ``merged`` is skipped so the
+    poll does not grow with the merged history.
+
+    Returns:
+        list[dict]: ``task_id``, ``pr_link``, ``repository_owner`` and
+            ``repository_name`` of each candidate session.
+    """
+    async with get_connection() as connection:
+        result = await connection.execute(
+            select(
+                sessions.c.task_id,
+                sessions.c.pr_link,
+                projects.c.repository_owner,
+                projects.c.repository_name,
+            )
+            .join(projects, projects.c.id == sessions.c.project_id)
+            .where(sessions.c.pr_link.is_not(None), sessions.c.step != "merged")
+        )
+        rows = result.fetchall()
+    return [dict(row._mapping) for row in rows]
 
 
 async def create_user(

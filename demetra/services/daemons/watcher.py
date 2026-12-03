@@ -18,10 +18,12 @@ from demetra.services.linear import (
     update_ticket_status,
 )
 from demetra.services.persistence.database import (
+    clear_session_build_plan,
     get_exhausted_session_task_ids,
     get_pending_session_task_ids,
     get_project_environments,
     get_session,
+    get_sessions_awaiting_resume,
     increment_run_attempts,
     mark_attempts_exhausted,
     reset_run_attempts,
@@ -140,6 +142,35 @@ async def handle_exhausted_attempts(
     # back to TODO is a fresh lifecycle (new attempt budget) only when this
     # transition was recorded, never inferred from the step alone.
     await mark_attempts_exhausted(task_id=task_id)
+
+
+async def revalidate_awaiting_input_sessions(task_ids: Sequence[str]) -> None:
+    """Set the step a re-picked Awaiting Input session resumes from.
+
+    A ticket parked in Awaiting Input carries the questions the plan agent
+    asked. Once the ticket is back in TODO the session must report the step the
+    run will actually start from instead of the parked one, and the stale plan
+    must not be reused: a session whose plan was never approved (it was not
+    posted to the ticket) has its build plan discarded and resumes at ``plan``,
+    so the plan agent revalidates the ticket against the answers; a session
+    whose plan was approved resumes at ``build``. A session in any other step
+    is left untouched.
+
+    Args:
+        task_ids: The task ids picked from TODO.
+    """
+    states = await get_sessions_awaiting_resume(task_ids=list(task_ids))
+    for task_id in task_ids:
+        state = states.get(task_id)
+        if state is None or state.step != "awaiting_input":
+            continue
+        if state.posted_to_linear and state.has_build_plan:
+            await update_session_step(task_id=task_id, step="build")
+            logger.info(f"Resuming awaiting-input session {task_id} at build, plan already approved")
+            continue
+        await clear_session_build_plan(task_id=task_id)
+        await update_session_step(task_id=task_id, step="plan")
+        logger.info(f"Resuming awaiting-input session {task_id} at plan, revalidating the build plan")
 
 
 async def forward_streams(*, stdout: asyncio.StreamReader, stderr: asyncio.StreamReader) -> None:
@@ -315,6 +346,11 @@ async def process_tasks(tasks: Sequence[Task]) -> None:
             # upsert preserves the stored step.
             await reset_run_attempts(task_id=task.id)
             await update_session_step(task_id=task.id, step="initial")
+
+        # A ticket that returns from Awaiting Input resumes at plan or build,
+        # decided after the reset so the visible step is the one the run starts
+        # from.
+        await revalidate_awaiting_input_sessions(task_ids=[task.id])
 
         # Always move an accepted TODO task to ``in_progress``, even on re-pickup:
         # a task can return to TODO while still pending (session_id="") after a

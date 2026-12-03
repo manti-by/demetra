@@ -23,6 +23,8 @@ StepType = Literal[
     "test",
     "wiki",
     "push",
+    "merge",
+    "rebase",
     "completed",
     "failed",
     "awaiting_input",
@@ -334,6 +336,27 @@ class Session:
     pr_link: str | None = None
     linear_link: str | None = None
     research_report: str | None = None
+
+
+@dataclass(frozen=True)
+class SessionResumeState:
+    """The persisted state a re-picked session resumes from.
+
+    Read in one query on pickup so the watcher can decide whether the run
+    starts from ``plan`` or ``build`` before the workflow subprocess begins:
+    ``posted_to_linear`` is true only once the plan was approved and posted to
+    the ticket, so it separates a session parked on unanswered plan questions
+    from one parked after the plan was accepted.
+
+    Attributes:
+        step: The session's current workflow step.
+        has_build_plan: Whether a non-empty build plan is stored.
+        posted_to_linear: Whether the build plan was posted to the ticket.
+    """
+
+    step: str
+    has_build_plan: bool
+    posted_to_linear: bool
 
 
 def finite_timestamp(value: object) -> float:

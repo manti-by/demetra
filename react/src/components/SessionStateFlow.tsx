@@ -70,11 +70,16 @@ export const BUILD_FLOW: FlowNode[] = [
   {
     key: "github",
     label: "GitHub",
-    steps: ["wiki", "push", "completed", "merged"],
+    steps: ["wiki", "push", "merge", "rebase", "completed", "merged"],
     tone: "success",
     finalSteps: ["completed", "merged"],
   },
 ];
+
+const STEP_LABELS: Record<string, string> = {
+  merge: "Merge",
+  rebase: "Rebase",
+};
 
 export const BUILD_FEEDBACK: FlowFeedback[] = [
   {
@@ -344,6 +349,7 @@ export function SessionStateFlow({
   const currentNode = step
     ? flow.find((node) => node.steps.includes(step))
     : undefined;
+  const currentLabel = step ? (STEP_LABELS[step] ?? currentNode?.label) : undefined;
   const finished =
     step === "completed" ||
     step === "merged" ||
@@ -353,7 +359,7 @@ export function SessionStateFlow({
   return (
     <div className="session-flow">
       <span className="session-flow-status" role="status" aria-live="polite">
-        {currentNode ? `Current step: ${currentNode.label}` : ""}
+        {currentLabel ? `Current step: ${currentLabel}` : ""}
       </span>
       <div
         className={`session-flow-track-wrap${isResearch ? " no-loops" : ""}`}

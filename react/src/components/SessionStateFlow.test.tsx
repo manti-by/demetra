@@ -297,6 +297,31 @@ describe('SessionStateFlow', () => {
     ]);
   });
 
+  it('activates the github node for the merge and rebase runs', () => {
+    const labels: Array<[string, string]> = [
+      ['merge', 'Merge'],
+      ['rebase', 'Rebase'],
+    ];
+
+    for (const [step, label] of labels) {
+      const { container } = render(<SessionStateFlow step={step} />);
+
+      expect(nodeStates(container)).toEqual([
+        { label: 'Linear', state: 'done' },
+        { label: 'Plan', state: 'done' },
+        { label: 'Build', state: 'done' },
+        { label: 'Validate', state: 'done' },
+        { label: 'Review', state: 'done' },
+        { label: 'Lint', state: 'done' },
+        { label: 'Test', state: 'done' },
+        { label: 'GitHub', state: 'active' },
+      ]);
+      expect(
+        container.querySelector('.session-flow-status')?.textContent,
+      ).toBe(`Current step: ${label}`);
+    }
+  });
+
   it('completes the github node without blinking once the session is completed', () => {
     const { container } = render(<SessionStateFlow step="completed" />);
 

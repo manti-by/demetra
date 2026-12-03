@@ -135,6 +135,47 @@ async def get_pr_info(
         return None
 
 
+async def get_merged_pr_urls(full_name: str, target_path: Path, *, limit: int = 100) -> list[str]:
+    """Fetch the URLs of the merged pull requests of a repository.
+
+    Used by the status listener to detect that an opened pull request landed
+    even when its ticket was not moved to Done. A failed read yields an empty
+    list: the listener leaves the sessions alone and retries on the next poll.
+
+    Args:
+        full_name: The repository full name, e.g. ``"owner/repo"``.
+        target_path: Directory to run the GitHub CLI in.
+        limit: The number of most recently merged pull requests to read.
+
+    Returns:
+        list[str]: The merged pull request URLs, empty when the read failed.
+    """
+    command = [
+        str(GITHUB["path"]),
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--limit",
+        str(limit),
+        "--json",
+        "url",
+        "-R",
+        full_name,
+    ]
+    exit_code, stdout, stderr = await run_command(command=command, target_path=target_path, disable_stdio=True)
+    if exit_code != 0:
+        logger.error(f"Failed to list merged pull requests of {full_name}: {stderr.strip()}")
+        return []
+
+    try:
+        pull_requests = json.loads(stdout) if stdout.strip() else []
+    except json.JSONDecodeError as e:
+        logger.error(f"Failed to parse merged pull requests of {full_name}: {e}")
+        return []
+    return [pull_request["url"] for pull_request in pull_requests if pull_request.get("url")]
+
+
 async def get_unresolved_review_threads(
     pr_number: int,
     full_name: str,

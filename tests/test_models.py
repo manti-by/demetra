@@ -235,6 +235,14 @@ class TestStepType:
         assert steps.index("validate") == steps.index("build") + 1
         assert steps.index("review") == steps.index("validate") + 1
 
+    def test_carries_the_merge_and_rebase_statuses(self):
+        steps = list(get_args(StepType))
+
+        assert "merge" in steps
+        assert "rebase" in steps
+        assert steps.index("merge") == steps.index("push") + 1
+        assert steps.index("rebase") == steps.index("merge") + 1
+
 
 class TestSessionHistory:
     def test_session_history_default_length_is_none(self):

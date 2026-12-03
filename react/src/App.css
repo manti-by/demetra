@@ -1301,7 +1301,9 @@
 .session-step.review,
 .session-step.validate,
 .session-step.lint,
-.session-step.test {
+.session-step.test,
+.session-step.merge,
+.session-step.rebase {
   background: var(--color-accent-subtle);
   color: var(--color-accent);
 }
