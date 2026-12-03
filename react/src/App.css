@@ -523,12 +523,12 @@
   flex-direction: column;
   gap: 0.4rem;
   padding: 1rem 1rem 1.375rem 1rem;
-  border-bottom: 1px solid var(--color-border);
   overflow-x: auto;
 }
 
 .session-flow-track-wrap {
   position: relative;
+  margin: 0.5rem auto;
   width: max-content;
   padding-bottom: 3.375rem;
 }
@@ -560,8 +560,8 @@
   font-family: var(--font-mono);
   font-size: 0.65rem;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0.15rem 0.55rem;
+  letter-spacing: 0.05em;
+  padding: 0.25rem 0.75rem;
   border: none;
   border-radius: var(--radius-sm);
   white-space: nowrap;
@@ -1308,7 +1308,8 @@
 
 .session-step.wiki,
 .session-step.push,
-.session-step.completed {
+.session-step.completed,
+.session-step.merged {
   background: var(--color-success-subtle);
   color: var(--color-success);
 }
@@ -2265,6 +2266,25 @@ textarea:focus:not(:focus-visible) {
   min-height: 0;
   overflow-y: auto;
   padding: 0.75rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+
+.chat-panel-body::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chat-panel-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-panel-body::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 2px;
+}
+
+.chat-panel-body::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-tertiary);
 }
 
 .chat-topbar {
@@ -2291,7 +2311,6 @@ textarea:focus:not(:focus-visible) {
   gap: 0.5rem;
   padding: 1rem;
   background: var(--color-surface-1);
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
 }
 
@@ -2330,7 +2349,6 @@ textarea:focus:not(:focus-visible) {
   gap: 0.5rem;
   padding: 1rem;
   background: var(--color-surface-1);
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
 }
 
@@ -2385,13 +2403,11 @@ textarea:focus:not(:focus-visible) {
   flex-direction: column;
   gap: 0.35rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
 }
 
 .chat-message.user {
-  border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
 
@@ -2537,7 +2553,6 @@ textarea:focus:not(:focus-visible) {
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.5rem;
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-3);
 }
@@ -2553,20 +2568,33 @@ textarea:focus:not(:focus-visible) {
   width: 80%;
   max-width: 80%;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  flex-direction: row;
+  align-items: center;
   gap: 0.5rem;
 }
 
 .chat-answer-input {
+  flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
   resize: vertical;
   font-family: var(--font-ui);
   background: var(--color-surface-2);
 }
 
 .chat-answer-submit {
+  flex: none;
   min-width: 6rem;
+  min-height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-answer-submit-icon {
+  display: none;
+  font-size: 1.1rem;
+  line-height: 1;
 }
 
 .chat-answer-list {
@@ -2612,6 +2640,30 @@ textarea:focus:not(:focus-visible) {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
   overflow: hidden;
+}
+
+/* ─── Chat answer form — mobile ──────────────────────────── */
+@media (max-width: 768px) {
+  .chat-question-content,
+  .chat-answer-list,
+  .chat-answer-form {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .chat-answer-submit {
+    min-width: 44px;
+    width: 44px;
+    min-height: 44px;
+    padding: 0.25rem;
+  }
+
+  .chat-answer-submit-label {
+    display: none;
+  }
+
+  .chat-answer-submit-icon {
+    display: inline;
+  }
 }

@@ -279,7 +279,6 @@ export function ChatPanel({
             </div>
 
             <div className="chat-description">
-              <span className="chat-description-label">Description</span>
               <MarkdownContent
                 content={detail.chat.description}
                 className="chat-description-text chat-markdown"
@@ -312,6 +311,13 @@ export function ChatPanel({
                       <div className="chat-question-content">
                         <MessageBubble message={message} />
                       </div>
+                      {answers.length > 0 && (
+                        <div className="chat-answer-list">
+                          {answers.map((answer) => (
+                            <MessageBubble key={answer.id} message={answer} />
+                          ))}
+                        </div>
+                      )}
                       <div className="chat-answer-form">
                         <input
                           className="form-input chat-answer-input"
@@ -327,19 +333,18 @@ export function ChatPanel({
                         <button
                           type="button"
                           className="btn-primary chat-answer-submit"
+                          aria-label={pending ? "Sending answer" : "Answer"}
                           onClick={() => handleAnswer(message.id)}
                           disabled={pending || !draftValue.trim()}
                         >
-                          {pending ? "Sending..." : "Answer"}
+                          <span className="chat-answer-submit-label">
+                            {pending ? "Sending..." : "Answer"}
+                          </span>
+                          <span className="chat-answer-submit-icon" aria-hidden="true">
+                            +
+                          </span>
                         </button>
                       </div>
-                      {answers.length > 0 && (
-                        <div className="chat-answer-list">
-                          {answers.map((answer) => (
-                            <MessageBubble key={answer.id} message={answer} />
-                          ))}
-                        </div>
-                      )}
                     </div>
                   );
                 })

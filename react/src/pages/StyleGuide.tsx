@@ -106,6 +106,7 @@ const BUILD_STEP_VARIANTS: { label: string; step: string | null }[] = [
   { label: "test", step: "test" },
   { label: "wiki / push → github node", step: "wiki" },
   { label: "completed → whole chain done", step: "completed" },
+  { label: "merged → whole chain done", step: "merged" },
   { label: "failed → whole chain greyed", step: "failed" },
 ];
 

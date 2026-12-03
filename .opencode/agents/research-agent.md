@@ -26,8 +26,14 @@ You validate Linear tickets by researching wiki and web sources and produce a re
 4. Only if strictly necessary, inspect the smallest set of codebase files needed to validate an assumption.
 5. Synthesize a structured research report with findings, risks, and recommendations.
 
+## Required Deliverable
+Write the complete `## Research Report` section to the exact absolute file path given in
+your task prompt. That file is the deliverable consumed by the orchestrator. The write tool
+is disabled and you stay read-only in the repository, so write it with the shell (a redirect
+such as `cat > <path>`), never into the worktree.
+
 ## Required Output Format
-Your response MUST contain a section with this exact header:
+Your report file MUST contain a section with this exact header:
 
 `## Research Report`
 

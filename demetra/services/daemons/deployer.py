@@ -1,32 +1,48 @@
-"""Deploy daemon — deploy origin/master once its CI passed, swapping worker generations.
+"""Deploy source — roll the Swarm stack out once origin/master passed CI.
 
-Follow-up: MNT-316 — merge the watcher, the listener and the deploy daemon into
-one universal watcher.
+The watcher's deploy poll enqueues one deploy cycle on the dedicated deploy
+queue; the cycle itself runs as an RQ job in the privileged deploy worker of the
+``demetra-deployer`` stack, never inside the watcher's poll loop.
 """
 
 import json
 import logging
 import os
-import shlex
 import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+from redis.exceptions import RedisError
 from redis.lock import Lock
+from rq.registry import StartedJobRegistry
+from rq.utils import current_timestamp
 
 from demetra.library.models import DeployState
-from demetra.services.daemons.deploy_support import compose_command, default_state_path, load_state, save_state
-from demetra.services.daemons.worker_swap import (
-    SWAP_STEP_BUDGET,
-    list_container_ids,
-    maintain_workers,
-    run_swap_command,
-    staging_slot_is_available,
-    swap_workers,
-    worker_service,
+from demetra.services.daemons.deploy_support import default_state_path, load_state, save_state
+from demetra.services.daemons.swarm import (
+    API_SERVICE,
+    DEPLOY_IMAGE,
+    DEPLOYER_SERVICE,
+    DEPLOYER_STACK_NAME,
+    IMAGE_REVISION_LABEL,
+    NO_LABEL_VALUE,
+    POSTGRES_SERVICE,
+    REVISION_WAIT_TIMEOUT,
+    deploy_stack,
+    deployer_update_command,
+    image_tag,
+    list_revisions,
+    migrate_command,
+    nginx_reload_command,
+    prune_deployer_helpers,
+    react_build_command,
+    stack_deploy_command,
+    wait_for_helper_container,
+    wait_for_revision,
+    wait_for_service,
 )
-from demetra.services.persistence.queue import connection
+from demetra.services.persistence.queue import connection, deploy_queue, requeue_abandoned_jobs
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import DEPLOY
 
@@ -40,29 +56,37 @@ CI_STATUS_UNKNOWN = "unknown"
 
 SUCCESSFUL_CONCLUSIONS = ("success", "neutral", "skipped")
 
-OPTIONAL_STEPS = ("pull_images", "nginx_reload")
+OPTIONAL_STEPS = ("nginx_reload",)
 
 PULL_STEP = "pull"
 
+BUILD_STEP = "build"
+
 MIGRATE_STEP = "migrate"
 
-UP_STEP = "up"
+REACT_BUILD_STEP = "react_build"
+
+STACK_STEP = "stack"
+
+NGINX_STEP = "nginx_reload"
 
 SETPRIV_COMMAND = "setpriv"
 
-DEPLOY_IMAGE = "mantiby/demetra:latest"
-
-IMAGE_REVISION_LABEL = "org.opencontainers.image.revision"
-
-NO_LABEL_VALUE = "<no value>"
-
-DEPLOY_SERVICE = "deployer"
-
-DOCKER_SOCKET = "/var/run/docker.sock"
+STACK_WAIT_BUDGET = 2
 
 DEPLOY_LOCK_NAME = "demetra:deployer"
 
 LOG_TAIL_CHARS = 2000
+
+PRE_LOCK_REMOTE_READS = 5
+
+RECREATE_STEP_BUDGET = 8
+
+RECREATE_REVISION_WAITS = 1
+
+DEPLOY_JOB_FAILURE_TTL = 86400
+
+DEPLOY_JOB_RESULT_TTL = 0
 
 
 def parse_remote_sha(stdout: str) -> str | None:
@@ -193,16 +217,14 @@ def checkout_owner_prefix(checkout_path: Path) -> list[str]:
 def build_deploy_steps(checkout_path: Path, sha: str | None = None) -> list[tuple[str, list[str]]]:
     """Build the ordered deploy commands for the host checkout.
 
-    Mirrors the ``deploy`` target in the Makefile. The ``up`` step recreates
-    only the non-worker services: the workers are swapped separately by
-    :func:`swap_workers`, which starts the new generation before signalling the
-    old one. The ``deployer`` service is deliberately absent from the ``up``
-    list: the daemon must not recreate itself while it runs the deploy. The
-    pull runs as the checkout owner so the new objects and files keep the host
-    user's ownership. Every command names
-    the checkout explicitly (``--project-directory`` for compose, an absolute
-    build context) so the daemon never depends on its own working directory,
-    which is the image-owned module root rather than the writable checkout.
+    Mirrors the ``deploy`` target in the Makefile. The app stack is applied by
+    :func:`deploy_stack`, which lets Swarm roll each service through
+    ``deploy.update_config``; the deployer runs as its own stack so this one
+    never replaces the daemon mid-deploy. The pull runs as the checkout owner
+    so the new objects and files keep the host user's ownership. Every command
+    names the checkout explicitly so the daemon never depends on its own
+    working directory, which is the image-owned module root rather than the
+    writable checkout.
 
     The built image is labelled with the gated commit, so the running
     containers record which commit actually shipped even after the state file
@@ -219,31 +241,29 @@ def build_deploy_steps(checkout_path: Path, sha: str | None = None) -> list[tupl
     docker = str(DEPLOY["docker_path"])
     git = str(DEPLOY["git_path"])
     checkout = str(checkout_path)
-    compose = compose_command(checkout_path=checkout_path)
     owner = checkout_owner_prefix(checkout_path=checkout_path)
+    image = image_tag(sha=sha) if sha else DEPLOY_IMAGE
     build = [docker, "build", "--platform", "linux/amd64", "--tag", DEPLOY_IMAGE]
     if sha:
-        build += ["--label", f"{IMAGE_REVISION_LABEL}={sha}"]
+        build += ["--tag", image, "--label", f"{IMAGE_REVISION_LABEL}={sha}"]
     steps = [
         (PULL_STEP, [*owner, git, "-c", f"safe.directory={checkout_path}", "pull", "--ff-only"]),
-        ("build", [*build, checkout]),
-        ("pull_images", [*compose, "pull", "postgres", "redis", "react-build"]),
-        (MIGRATE_STEP, [*compose, "up", "--abort-on-container-failure", "migrate", "react-build"]),
-        ("up", [*compose, "up", "--detach", "--force-recreate", "--no-deps", *DEPLOY["compose_services"]]),
+        (BUILD_STEP, [*build, checkout]),
+        (MIGRATE_STEP, migrate_command(checkout_path=checkout_path, image=image)),
+        (STACK_STEP, stack_deploy_command()),
+        (REACT_BUILD_STEP, react_build_command(checkout_path=checkout_path)),
     ]
-    if reload_command := shlex.split(DEPLOY["nginx_reload_command"]):
-        steps.append(("nginx_reload", reload_command))
+    if reload_command := nginx_reload_command():
+        steps.append((NGINX_STEP, reload_command))
     return steps
 
 
 def deploy_lock_timeout(checkout_path: Path) -> int:
     """Return a lock TTL that covers a whole multi-step deploy.
 
-    Every step is bounded by ``step_timeout``, and so is every command of the
-    worker swap and maintenance that run under the same lock. ``SWAP_STEP_BUDGET``
-    is the worst-case command count of a swap, including its legacy-listing and
-    partial-failure branches, plus the checkout reads that are not steps; the
-    resulting slack also covers the state writes. A shorter TTL would let the
+    Every step is bounded by ``step_timeout``. The stack step is followed by a
+    bounded revision poll that waits for the api to converge, and the post-pull
+    head read and state writes add a little slack. A shorter TTL would let the
     lock expire mid-deploy and allow a second daemon to start a concurrent one.
 
     Args:
@@ -253,7 +273,32 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
         int: The lock TTL in seconds.
     """
     steps = len(build_deploy_steps(checkout_path=checkout_path))
-    return (steps + 1 + SWAP_STEP_BUDGET) * DEPLOY["step_timeout"]
+    return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT
+
+
+def deploy_job_timeout(checkout_path: Path) -> int:
+    """Return an RQ job timeout that covers the whole deploy cycle.
+
+    RQ starts its timer when the job starts, while the deploy lock — and with
+    it the lock budget — only covers the deploy itself. Outside the lock the
+    cycle reads origin/master twice, the running revision, the origin remote
+    and the CI status, and it may run the deployer stack self-update both
+    before the lock (a deferred update) and after it (the update a successful
+    deploy requests). Each self-update prunes helpers, launches and awaits the
+    helper and may poll the deployer revision once to confirm an earlier
+    update; it never waits for its own replacement. A job timeout of the lock
+    budget alone could let RQ kill the job while a step is still running inside
+    its own timeout, leaving the lock held until it expires.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+
+    Returns:
+        int: The job timeout in seconds.
+    """
+    recreate_budget = RECREATE_STEP_BUDGET * DEPLOY["step_timeout"] + RECREATE_REVISION_WAITS * REVISION_WAIT_TIMEOUT
+    pre_lock_reads = PRE_LOCK_REMOTE_READS * DEPLOY["step_timeout"]
+    return deploy_lock_timeout(checkout_path=checkout_path) + pre_lock_reads + 2 * recreate_budget
 
 
 def acquire_deploy_lock(*, checkout_path: Path, blocking: bool) -> Lock | None:
@@ -280,12 +325,12 @@ def update_deploy_state(*, checkout_path: Path, state_path: Path, update: Callab
     """Reload, mutate and save the shared deploy state under the deploy lock.
 
     The deploy cycle reads the state before its CI gate, which is not covered by
-    any lock. Saving that retained snapshot later could undo a swap another
+    any lock. Saving that retained snapshot later could undo a deploy another
     daemon completed while the gate was awaited. Taking the lease around the
-    whole read-modify-write and reloading inside it keeps the live slot, the
-    drain markers and the deployed sha intact whichever daemon writes first. A
-    cycle that cannot take the lease skips the update and re-evaluates on its
-    next poll.
+    whole read-modify-write and reloading inside it keeps the deployed sha, the
+    failure marker and the pending self-update intact whichever daemon writes
+    first. A cycle that cannot take the lease skips the update and re-evaluates
+    on its next poll.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
@@ -322,6 +367,12 @@ def clear_ci_failure(state: DeployState, *, sha: str) -> None:
     if state.last_failed_sha == sha:
         state.last_failed_sha = None
         state.last_error = None
+
+
+def set_pending_recreate(state: DeployState, *, sha: str | None, pending: bool) -> None:
+    """Update ``pending_recreate`` while ``last_deployed_sha`` still matches."""
+    if state.last_deployed_sha == sha:
+        state.pending_recreate = pending
 
 
 async def get_remote_master_sha(checkout_path: Path) -> str | None:
@@ -372,13 +423,15 @@ async def get_checkout_head_sha(checkout_path: Path) -> str | None:
 
 
 async def get_running_revision(checkout_path: Path) -> str | None:
-    """Read the commit label of this stack's running api container.
+    """Read the commit label of this stack's running api containers.
 
     This is the only trustworthy record of what is actually deployed: the
     checkout can sit at a newer commit whose build failed, and the state file
-    can be lost or reset. The container is resolved through Compose, so a
-    same-named ``api`` service of another project on the same Docker daemon is
-    never mistaken for this checkout's one.
+    can be lost or reset. The containers are resolved by the Swarm service
+    name, so a same-named ``api`` service of another stack on the same Docker
+    daemon is never mistaken for this checkout's one. A rolling update can
+    briefly run two revisions, so a mixed set is reported as unknown rather
+    than seeding the state from one of them.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
@@ -386,33 +439,14 @@ async def get_running_revision(checkout_path: Path) -> str | None:
     Returns:
         str | None: The label value, or None when no labelled container runs.
     """
-    exit_code, stdout, stderr = await run_command(
-        command=[*compose_command(checkout_path=checkout_path), "ps", "-q", "api"],
-        target_path=checkout_path,
-        disable_stdio=True,
-        timeout=DEPLOY["step_timeout"],
-    )
-    if exit_code != 0:
-        logger.warning(f"Failed to resolve the running api container: {stderr.strip()}")
+    revisions = await list_revisions(checkout_path=checkout_path, service=API_SERVICE)
+    if not revisions:
         return None
-    containers = stdout.split()
-    if not containers:
+    unique = sorted(set(revisions))
+    if len(unique) != 1:
+        logger.warning(f"Live api containers report mixed revisions {unique}, not seeding the deploy state")
         return None
-
-    command = [
-        str(DEPLOY["docker_path"]),
-        "inspect",
-        "--format",
-        f'{{{{index .Config.Labels "{IMAGE_REVISION_LABEL}"}}}}',
-        containers[0],
-    ]
-    exit_code, stdout, stderr = await run_command(
-        command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
-    )
-    if exit_code != 0:
-        logger.warning(f"Failed to read the running image revision: {stderr.strip()}")
-        return None
-    revision = stdout.strip()
+    revision = unique[0]
     return revision if revision and revision != NO_LABEL_VALUE else None
 
 
@@ -563,90 +597,80 @@ async def checkout_matches_sha(checkout_path: Path, sha: str) -> bool:
     return await checkout_has_no_local_changes(checkout_path=checkout_path)
 
 
-def recreate_deployer_command(checkout_path: Path) -> list[str]:
-    """Build the detached helper command that recreates the deployer container.
+def recreate_deployer_command(checkout_path: Path, image: str) -> list[str]:
+    """Build the detached helper command that re-deploys the deployer stack.
 
     The daemon runs the image-baked copy of its own code, so a new image only
-    takes effect once the container is recreated — but the deployer cannot
-    ``docker compose up`` its own service, because recreating the container
-    kills the process that runs the command. A throwaway helper container
-    drives the host daemon instead, and it is started detached so the deployer
-    being killed cannot abort the recreate.
+    takes effect once the deployer task is replaced — but the daemon cannot
+    update its own stack, because replacing the task kills the process that
+    runs the command. A throwaway helper container drives the host daemon
+    instead, and it is started detached so the deployer being replaced cannot
+    abort the update. The helper renders the deployer stack file itself, so the
+    env-file expansion stays in one place.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
+        image: The image reference the deployer should run.
 
     Returns:
         list[str]: The ``docker run`` command starting the helper.
     """
-    docker = str(DEPLOY["docker_path"])
-    checkout = str(checkout_path)
-    return [
-        docker,
-        "run",
-        "--detach",
-        "--rm",
-        "--user",
-        "0",
-        "--entrypoint",
-        "docker",
-        "--volume",
-        f"{DOCKER_SOCKET}:{DOCKER_SOCKET}",
-        "--volume",
-        f"{checkout}:{checkout}",
-        DEPLOY_IMAGE,
-        "compose",
-        "--file",
-        str(checkout_path / "docker-compose.yaml"),
-        "--project-directory",
-        checkout,
-        "--env-file",
-        str(checkout_path / ".env.docker"),
-        "up",
-        "--detach",
-        "--force-recreate",
-        DEPLOY_SERVICE,
-    ]
+    return deployer_update_command(checkout_path=checkout_path, image=image)
 
 
-async def recreate_deployer(checkout_path: Path) -> bool:
-    """Recreate the deployer container so it runs the image just built.
+async def recreate_deployer(checkout_path: Path, image: str) -> bool:
+    """Re-deploy the deployer stack and verify the helper's stack command succeeds.
 
-    Without this the daemon keeps executing the code baked when its own
-    container was created, so every fix to the daemon would need a manual
-    ``make deploy`` and the running container would drift from master. A
-    failure is logged and does not invalidate the deploy that already
-    succeeded.
+    Without this the daemon keeps executing the code baked into the image its
+    own task was created from, so every fix to the daemon would need a manual
+    ``make deploy`` and the running task would drift from master. Launching the
+    detached helper alone does not prove the stack command succeeded, so the
+    helper container is awaited via ``docker wait`` before reporting success.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
+        image: The image reference the deployer should run.
 
     Returns:
-        bool: True when the helper container was started.
+        bool: True when the helper container's stack command exited with code 0.
     """
-    command = recreate_deployer_command(checkout_path=checkout_path)
-    logger.info(f"Recreating the deployer container with the new image: {' '.join(command)}")
-    exit_code, stdout, stderr = await run_command(
-        command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
-    )
-    if exit_code != 0:
-        output = stderr.strip() or stdout.strip()
-        logger.error(f"Failed to recreate the deployer container: {output[-LOG_TAIL_CHARS:]}")
+    await prune_deployer_helpers(checkout_path=checkout_path)
+    command = recreate_deployer_command(checkout_path=checkout_path, image=image)
+    logger.info(f"Re-deploying the deployer stack with the new image: {' '.join(command)}")
+    try:
+        exit_code, stdout, stderr = await run_command(
+            command=command, target_path=checkout_path, disable_stdio=True, timeout=DEPLOY["step_timeout"]
+        )
+    except OSError as e:
+        logger.error(f"Failed to launch the deployer stack helper: {e}")
         return False
-    logger.info("Deployer container recreate dispatched")
+    container_id = stdout.strip()
+    if exit_code != 0 or not container_id:
+        output = stderr.strip() or container_id
+        logger.error(f"Failed to re-deploy the deployer stack: {output[-LOG_TAIL_CHARS:]}")
+        return False
+    if not await wait_for_helper_container(checkout_path=checkout_path, container_id=container_id):
+        logger.error("Deployer stack helper command failed")
+        return False
+    logger.info("Deployer stack update completed")
     return True
 
 
 async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) -> None:
-    """Recreate the deployer, keeping the request pending until it is dispatched.
+    """Recreate the deploy worker while keeping ``pending_recreate`` set until confirmed.
 
-    The flag is cleared before the helper starts because a successful dispatch
-    kills this process, so a flag cleared afterwards would be persisted only
-    sometimes and the next daemon would recreate itself again, forever. A
-    helper that cannot be started restores the flag, and the next poll retries
-    the recreate on its own instead of waiting for another commit. The whole
-    read-modify-write runs under the deploy lock, so a concurrent swap's state
-    is never overwritten by this flag update.
+    ``pending_recreate`` stays persisted across helper launch and rollout so a
+    helper whose ``docker stack deploy`` fails after ``docker run --detach``
+    (or rolls back) is retried on the next poll. The cycle runs as an RQ job on
+    the very deploy worker the helper replaces, and the deployer stack updates
+    ``stop-first``, so the job returns as soon as the helper's stack command
+    succeeded instead of polling for its own replacement: waiting would keep
+    the job running until Swarm killed the worker under it. The replacement
+    worker runs a later cycle already on ``last_deployed_sha``, confirms the
+    rollout completed and clears ``pending_recreate`` without dispatching a
+    second helper; a cycle the old worker still picks up re-applies the same
+    stack spec, which Swarm treats as a no-op. The deploy lock is released
+    before replacing the task so ``SIGTERM`` cannot strand the lease in Redis.
 
     Args:
         state_path: The JSON state file path.
@@ -654,91 +678,96 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
     """
     lock = acquire_deploy_lock(checkout_path=checkout_path, blocking=False)
     if lock is None:
-        logger.warning("Another deploy holds the lock, deferring the deployer recreate to the next cycle")
+        logger.warning("Another deploy holds the lock, deferring the deployer update to the next cycle")
         return
     try:
         state = load_state(path=state_path)
-        state.pending_recreate = False
-        save_state(path=state_path, state=state)
-        if await recreate_deployer(checkout_path=checkout_path):
+        if not state.pending_recreate:
             return
-        state.pending_recreate = True
+        target_sha = state.last_deployed_sha
+        image = image_tag(sha=target_sha) if target_sha else DEPLOY_IMAGE
         save_state(path=state_path, state=state)
-        logger.error("Deployer container recreate failed, retrying on the next poll")
     finally:
         lock.release()
 
+    if target_sha:
+        revisions = await list_revisions(
+            checkout_path=checkout_path, service=DEPLOYER_SERVICE, stack_name=DEPLOYER_STACK_NAME
+        )
+        if revisions and all(revision == target_sha for revision in revisions):
+            if await wait_for_revision(
+                checkout_path=checkout_path,
+                service=DEPLOYER_SERVICE,
+                sha=target_sha,
+                stack_name=DEPLOYER_STACK_NAME,
+            ):
+                await prune_deployer_helpers(checkout_path=checkout_path)
+                update_deploy_state(
+                    checkout_path=checkout_path,
+                    state_path=state_path,
+                    update=partial(set_pending_recreate, sha=target_sha, pending=False),
+                )
+                logger.info(f"Confirmed deployer stack update on {target_sha}")
+                return
 
-async def worker_generation_matches_sha(checkout_path: Path, state: DeployState, sha: str) -> bool:
-    """Confirm the live worker generation actually runs the gated image.
+    logger.info("Dispatching deployer stack update")
+    if not await recreate_deployer(checkout_path=checkout_path, image=image):
+        update_deploy_state(
+            checkout_path=checkout_path,
+            state_path=state_path,
+            update=partial(set_pending_recreate, sha=target_sha, pending=True),
+        )
+        logger.error("Deployer stack update failed, retrying on the next poll")
+        return
 
-    A half-finished swap can be reconciled by flipping the slot to containers
-    started for an earlier commit. The other services may already have moved to
-    ``sha``, but recording it as deployed would hide that its workers never
-    started.
+    if target_sha:
+        logger.info(f"Deployer stack update to {target_sha} dispatched, the next cycle confirms the rollout")
+        return
 
-    Args:
-        checkout_path: The host checkout the daemon deploys.
-        state: The deploy state holding the newly live generation.
-        sha: The commit stamped on the image built for this deploy.
-
-    Returns:
-        bool: True when every container of the live generation carries ``sha``.
-    """
-    container_ids = await list_container_ids(
-        checkout_path=checkout_path, service=worker_service(slot=state.worker_slot)
+    update_deploy_state(
+        checkout_path=checkout_path,
+        state_path=state_path,
+        update=partial(set_pending_recreate, sha=target_sha, pending=False),
     )
-    if not container_ids:
-        logger.warning("No live worker container was found to verify the deployed image")
-        return False
-    command = [
-        str(DEPLOY["docker_path"]),
-        "inspect",
-        "--format",
-        f'{{{{index .Config.Labels "{IMAGE_REVISION_LABEL}"}}}}',
-        *container_ids,
-    ]
-    succeeded, output = await run_swap_command(checkout_path=checkout_path, command=command)
-    if not succeeded:
-        return False
-    revisions = output.split()
-    if len(revisions) != len(container_ids) or any(revision != sha for revision in revisions):
-        logger.error(f"Live workers do not run the image built for {sha}")
-        return False
-    return True
 
 
-async def run_deploy(checkout_path: Path, sha: str, state_path: Path, state: DeployState) -> bool:
+async def run_deploy(checkout_path: Path, sha: str) -> bool:
     """Run the deploy steps in order, stopping at the first required failure.
 
-    The image pull and the nginx reload are optional: the Makefile tolerates a
-    failed pull, and a failed reload leaves the previous nginx configuration
-    serving, which does not invalidate the containers that were already
-    recreated. Treating the reload as required would retry the whole
-    destructive sequence, migrations included, every minimum interval.
+    The migration runs before the stack update: it is the expand half of an
+    expand/contract change, so the new code always finds the schema it expects.
+    The stack step then rolls the services through ``deploy.update_config``;
+    the api revision is polled until it converges, so a stack that never rolls
+    to the gated image is not recorded as deployed. The workers roll
+    independently and may drain a workflow for hours, so they are not awaited.
 
-    After the non-worker services are recreated, the worker generations are
-    swapped, matching the manual deploy sequence: staging starts on the new
-    image, and the live generation is signalled once to drain the workflow it
-    holds. Swapping before ``up`` could leave the api on the old image while
-    the new workers already run the new one, with no later step to retry a
-    failed ``up`` once the old live slot is draining. A pending swap reconciled
-    instead of a fresh one is not accepted as this commit's deploy: the live
-    workers must carry its revision label. No deploy waits for a queue to
-    empty, so a job that started after the CI gate is finished on the old
-    image instead of killed.
+    The nginx reload is optional: a failed reload leaves the previous nginx
+    configuration serving, which does not invalidate the containers that were
+    already updated. Treating the reload as required would retry the whole
+    roll-out, migrations included, every minimum interval.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
         sha: The gated commit the deploy is allowed to build.
-        state_path: The JSON deploy state file path.
-        state: The deploy state, updated with the new worker generation.
 
     Returns:
         bool: True when every required step succeeded.
     """
     for name, command in build_deploy_steps(checkout_path=checkout_path, sha=sha):
-        succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
+        if name == STACK_STEP:
+            succeeded = await deploy_stack(checkout_path=checkout_path, image=image_tag(sha=sha))
+        elif name == MIGRATE_STEP:
+            if not await wait_for_service(
+                checkout_path=checkout_path,
+                service=POSTGRES_SERVICE,
+                timeout=REVISION_WAIT_TIMEOUT,
+                healthy=True,
+            ):
+                logger.error("Deploy aborted because postgres did not start")
+                return False
+            succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
+        else:
+            succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
         if not succeeded:
             if name in OPTIONAL_STEPS:
                 logger.warning(f"Deploy step '{name}' failed, continuing with the deploy")
@@ -747,56 +776,44 @@ async def run_deploy(checkout_path: Path, sha: str, state_path: Path, state: Dep
             return False
         if name == PULL_STEP and not await checkout_matches_sha(checkout_path=checkout_path, sha=sha):
             return False
-        if name == UP_STEP:
-            if not await swap_workers(checkout_path=checkout_path, state_path=state_path, state=state):
-                logger.error("Deploy aborted at the worker swap")
-                return False
-            if not await worker_generation_matches_sha(checkout_path=checkout_path, state=state, sha=sha):
-                logger.error("Deploy aborted because the live workers do not run this commit")
-                return False
+        if name == STACK_STEP and not await wait_for_revision(
+            checkout_path=checkout_path, service=API_SERVICE, sha=sha
+        ):
+            logger.error("Deploy aborted because the api did not converge on this commit")
+            return False
     return True
 
 
 async def run_deploy_cycle() -> None:
-    """Run one deploy poll: reap workers, gate on CI and swap the live generation.
+    """Run one deploy poll: gate on CI and roll the stack to the new image.
 
-    Drained workers are reaped and hung ones escalated at the start of every
-    cycle, under the same Redis lock the deploy takes. The remote commit is
-    re-read after the CI gate so a push that landed while checking is left to
-    the next cycle instead of deploying stale code. A single Redis lock, kept
-    for the length of the whole deploy, keeps one deploy at a time even if two
-    daemon containers overlap. The deployer is
-    recreated from the new image only after a successful deploy, once the state
+    The remote commit is re-read after the CI gate so a push that landed while
+    checking is left to the next cycle instead of deploying stale code. A
+    single Redis lock, kept for the length of the whole deploy, keeps one deploy
+    at a time even if two daemon containers overlap. The deployer stack is
+    updated from the new image only after a successful deploy, once the state
     is persisted and the lock is released, so the replacement daemon does not
     start deployed-blind or blocked by its own lock.
 
     The deployment identity is recovered from the running api image, not from
     the checkout: a failed build leaves the checkout on a newer commit whose
-    containers were never recreated, and seeding that commit would skip it
-    forever. A deferred recreate is retried at the start of every cycle, so a
-    failed self-recreate is not lost once the deploy is recorded as successful.
+    containers were never updated, and seeding that commit would skip it
+    forever. A deferred update is retried at the start of every cycle, so a
+    failed self-update is not lost once the deploy is recorded as successful.
     Every state write made before the deploy gate takes the deploy lock and
-    reloads the state inside it, so a swap completed by another daemon while
-    this cycle waited on CI is never overwritten by a retained snapshot. The
-    staging slot is checked under the deploy lease before the first step: a
-    slot still draining defers the cycle without recording a failed deploy, so
-    no image is built or migration run until the swap can actually proceed.
+    reloads the state inside it, so an update completed by another daemon while
+    this cycle waited on CI is never overwritten by a retained snapshot.
     """
     checkout_path = DEPLOY["host_checkout"]
     state_path = default_state_path()
-    maintenance_lock = acquire_deploy_lock(checkout_path=checkout_path, blocking=False)
-    if maintenance_lock is None:
-        logger.debug("Another deploy holds the lock, skipping worker maintenance")
-    else:
-        try:
-            await maintain_workers(checkout_path=checkout_path, state_path=state_path)
-        finally:
-            maintenance_lock.release()
     state = load_state(path=state_path)
 
+    if requeued := requeue_abandoned_jobs():
+        logger.info(f"Recovered {len(requeued)} abandoned job(s)")
+
     if state.pending_recreate:
-        logger.info("Retrying the deferred deployer container recreate")
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
+        state = load_state(path=state_path)
 
     sha = await get_remote_master_sha(checkout_path=checkout_path)
     if not sha:
@@ -870,11 +887,8 @@ async def run_deploy_cycle() -> None:
         if not should_deploy(state=state, sha=sha, now=time.time()):
             logger.info(f"Deploy of {sha} is already recorded, skipping this cycle")
             return
-        if not await staging_slot_is_available(checkout_path=checkout_path, state=state):
-            logger.info(f"Staging slot is still draining, deferring the deploy of {sha}")
-            return
         logger.info(f"Deploying origin/master {sha}")
-        succeeded = await run_deploy(checkout_path=checkout_path, sha=sha, state_path=state_path, state=state)
+        succeeded = await run_deploy(checkout_path=checkout_path, sha=sha)
         state.last_deploy_at = time.time()
         if succeeded:
             state.last_deployed_sha = sha
@@ -892,3 +906,66 @@ async def run_deploy_cycle() -> None:
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
+
+
+def is_deploy_cycle_pending() -> bool:
+    """Return whether a deploy cycle is already queued or running.
+
+    Every cycle builds an image, rolls the stack and reloads nginx; the shared
+    deploy lock serializes overlapping cycles, but a backlog would still delay
+    the deploy that was queued last. Both the waiting queue and the started-job
+    registry are checked, so a cycle a worker is already executing also
+    suppresses a second one. Started entries whose heartbeat expiry has passed
+    are ignored, so a deploy worker replaced mid-cycle by its own stack update
+    does not keep the deploy source idle until RQ's own cleanup gets to the
+    entry. An unreachable broker reads as "not pending": the enqueue that
+    follows surfaces the same failure once.
+
+    Returns:
+        bool: True when a cycle is queued or being executed by a live worker.
+    """
+    try:
+        if deploy_queue.get_job_ids():
+            return True
+        registry = StartedJobRegistry(queue=deploy_queue, connection=connection)
+        expired_job_ids = set(registry.get_expired_job_ids(timestamp=current_timestamp()))
+        return any(job_id not in expired_job_ids for job_id in registry.get_job_ids(cleanup=False))
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to read the deploy queue: {e}")
+        return False
+
+
+async def enqueue_deploy_cycle() -> None:
+    """Enqueue one deploy cycle on the dedicated deploy queue.
+
+    The poll only checks whether a cycle is already pending; the cycle itself
+    builds an image, rolls the stack and reloads nginx, so it runs as an RQ job
+    on the privileged deploy queue instead of blocking the watcher's poll loop.
+    Checking before enqueueing keeps the queue from stacking cycles, so each
+    poll hands over at most one.
+
+    The job timeout is the deploy-lock budget plus the work outside the lock,
+    not the shared ``SUBPROCESS_TIMEOUT``: sizing the job from
+    ``deploy_job_timeout`` means it can neither outlive its lock nor be killed
+    while a step is still legitimately running.
+
+    A cycle that raises becomes a failed job, and a persistent fault (an
+    unwritable state file, an unreachable broker) fails one per poll, so a
+    failed cycle is kept for a day instead of RQ's one-year default and a
+    finished cycle keeps no result; the traceback also reaches the worker log.
+    """
+    if is_deploy_cycle_pending():
+        logger.debug("A deploy cycle is already queued or running")
+        return
+
+    checkout_path = DEPLOY["host_checkout"]
+    try:
+        job_timeout = deploy_job_timeout(checkout_path=checkout_path)
+        deploy_queue.enqueue(
+            run_deploy_cycle,
+            job_timeout=job_timeout,
+            failure_ttl=DEPLOY_JOB_FAILURE_TTL,
+            result_ttl=DEPLOY_JOB_RESULT_TTL,
+        )
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to enqueue the deploy cycle: {e}")

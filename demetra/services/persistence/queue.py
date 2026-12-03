@@ -16,6 +16,14 @@ logger = logging.getLogger(__name__)
 connection = Redis.from_url(url=REDIS_URL)
 queue = Queue(connection=connection, default_timeout=SUBPROCESS_TIMEOUT)
 
+DEPLOY_QUEUE_NAME = "deploy"
+
+# The deploy cycle sets its own job_timeout (the deploy-lock budget, see
+# enqueue_deploy_cycle), so this default only guards a caller that forgot it.
+# It is deliberately not SUBPROCESS_TIMEOUT: a four-hour default would kill a
+# live cycle mid-step, skipping the lock release it holds.
+deploy_queue = Queue(name=DEPLOY_QUEUE_NAME, connection=connection)
+
 WORKFLOW_JOB_PATH = "demetra.services.daemons.watcher.run_workflow"
 
 WORKFLOW_RETRIES = 1
@@ -241,7 +249,7 @@ def get_live_task_ids() -> list[str]:
 def requeue_abandoned_jobs() -> list[str]:
     """Recover started jobs whose worker heartbeat has expired.
 
-    A worker killed by the deploy watchdog leaves its job in the started-job
+    A worker killed by the orchestrator leaves its job in the started-job
     registry with a stale expiry. Recovery goes through RQ's own
     ``StartedJobRegistry.cleanup()``, the same path a worker's registry cleanup
     takes, instead of a second claim-and-enqueue implementation. Both paths

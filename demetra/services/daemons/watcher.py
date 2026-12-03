@@ -6,10 +6,11 @@ from collections.abc import Sequence
 
 from rq.job import Job
 
-from demetra.library.exceptions import EnvironmentConfigError
+from demetra.library.exceptions import EnvironmentConfigError, StreamLineLimitError
 from demetra.library.models import SessionEnvironment, Task
 from demetra.services.chat import is_chat_task, record_chat_message, record_chat_status
 from demetra.services.linear import (
+    get_todo_issues,
     get_user_environments_decrypted,
     post_comment,
     record_linear_comment,
@@ -141,12 +142,37 @@ async def handle_exhausted_attempts(
     await mark_attempts_exhausted(task_id=task_id)
 
 
+async def forward_streams(*, stdout: asyncio.StreamReader, stderr: asyncio.StreamReader) -> None:
+    """Forward a workflow's stdout and stderr to the log until both reach EOF.
+
+    When one reader raises, the other is cancelled and awaited before the error
+    propagates, so no reader outlives the run and no reader exception is left
+    unretrieved.
+
+    Args:
+        stdout: The workflow's stdout stream, logged at INFO.
+        stderr: The workflow's stderr stream, logged at ERROR.
+    """
+    readers = [
+        asyncio.create_task(log_stream(stream=stdout, logger_callable=logger.info)),
+        asyncio.create_task(log_stream(stream=stderr, logger_callable=logger.error)),
+    ]
+    try:
+        await asyncio.gather(*readers)
+    finally:
+        for reader in readers:
+            reader.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+
+
 async def run_workflow(project_name: str, task_id: str) -> bool:
     """Run the main workflow for a task as a subprocess.
 
     Enforces the run-attempt limit, spawns ``main.py`` with the project name
     and task id, streams its logs, and increments the run-attempt counter on
-    failure. Tasks that exceed the limit are moved to Awaiting Input.
+    failure. Tasks that exceed the limit are moved to Awaiting Input. The
+    timeout covers the log streaming as well as the exit, so a workflow that
+    hangs with its pipes open is killed instead of blocking the job.
 
     Args:
         project_name: The name of the project the task belongs to.
@@ -192,21 +218,24 @@ async def run_workflow(project_name: str, task_id: str) -> bool:
             cwd=str(BASE_PATH),
         )
 
-        if process.stdout and process.stderr:
-            await asyncio.gather(
-                log_stream(process.stdout, logger_callable=logger.info),
-                log_stream(process.stderr, logger_callable=logger.error),
-            )
-
-        _, stderr = await asyncio.wait_for(process.communicate(), timeout=TIMEOUT)
-        if process.returncode == 0:
+        async with asyncio.timeout(TIMEOUT):
+            if process.stdout and process.stderr:
+                await forward_streams(stdout=process.stdout, stderr=process.stderr)
+            returncode = await process.wait()
+        if returncode == 0:
             logger.info(f"Workflow completed successfully for task: {task_id}")
             return True
 
-        logger.error(f"Workflow failed for task {task_id}: {stderr.decode()}")
+        logger.error(f"Workflow failed for task {task_id} with exit code {returncode}")
 
     except TimeoutError:
         logger.error(f"Workflow timed out for task {task_id} after {TIMEOUT}s")
+        if process:
+            process.kill()
+            await process.wait()
+
+    except StreamLineLimitError as e:
+        logger.error(f"Workflow for task {task_id} was stopped: {e}")
         if process:
             process.kill()
             await process.wait()
@@ -299,3 +328,13 @@ async def process_tasks(tasks: Sequence[Task]) -> None:
 
         logger.info(f"Starting workflow for {task.project_name} (task: {task.id})")
         await delay_run_workflow(project_name=task.project_name, task_id=task.id)
+
+
+async def poll_todo_issues() -> None:
+    """Poll Linear for TODO issues and enqueue a workflow run for each."""
+    logger.debug("Polling Linear API for TODO issues")
+    tasks = await get_todo_issues()
+    if tasks:
+        await process_tasks(tasks=tasks)
+    else:
+        logger.info("No TODO issues found")

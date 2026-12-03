@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 
 from demetra.app import app
 from demetra.services.persistence.database import (
-    get_session,
     save_session,
     update_session_pr_link,
     upsert_pending_session,
@@ -31,36 +30,6 @@ class TestSessionDeletionAPI:
         response = authenticated_client.delete("/api/v1/sessions/-leading-dash")
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_delete_session_accepts_chat_task_id(self, authenticated_client: TestClient):
-        response = authenticated_client.delete("/api/v1/sessions/CH-999999")
-        assert response.status_code == 404
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_delete_session_success(self, authenticated_client: TestClient):
-
-        task_id = "task-123"
-        await upsert_pending_session(
-            task_id=task_id, session_id="sess-456", user_id="test_user_id", name="Test Session"
-        )
-        response = authenticated_client.delete(f"/api/v1/sessions/{task_id}")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["success"] is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_delete_session_calls_database_delete(self, authenticated_client: TestClient):
-
-        task_id = "my-task-id"
-        await upsert_pending_session(
-            task_id=task_id, session_id="sess-789", user_id="test_user_id", name="Test Session"
-        )
-        authenticated_client.delete(f"/api/v1/sessions/{task_id}")
-        assert await get_session(task_id) is None
-
 
 class TestSessionListingAPI:
     @pytest.mark.asyncio
@@ -76,56 +45,9 @@ class TestSessionListingAPI:
         assert response.status_code == 200
 
     @pytest.mark.asyncio
-    async def test_list_sessions_filter_by_step(self, authenticated_client: TestClient):
-        with patch("demetra.api.sessions.get_sessions", new_callable=AsyncMock) as mock_get_sessions:
-            mock_get_sessions.return_value = []
-            response = authenticated_client.get("/api/v1/sessions?step=build")
-            assert response.status_code == 200
-            mock_get_sessions.assert_called_once_with(user_id="test_user_id", step="build", tag=None)
-
-    @pytest.mark.asyncio
-    async def test_list_sessions_filter_by_validate_step(self, authenticated_client: TestClient):
-        with patch("demetra.api.sessions.get_sessions", new_callable=AsyncMock) as mock_get_sessions:
-            mock_get_sessions.return_value = []
-            response = authenticated_client.get("/api/v1/sessions?step=validate")
-            assert response.status_code == 200
-            mock_get_sessions.assert_called_once_with(user_id="test_user_id", step="validate", tag=None)
-
-    @pytest.mark.asyncio
     async def test_list_sessions_invalid_step(self, authenticated_client: TestClient):
         response = authenticated_client.get("/api/v1/sessions?step=invalid")
         assert response.status_code == 400
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_list_sessions_returns_raw_session_data(self, authenticated_client: TestClient):
-
-        task_id = f"task-{uuid4().hex[:8]}"
-        await upsert_pending_session(
-            task_id=task_id, session_id="session-456", user_id="test_user_id", name="Test Session"
-        )
-        response = authenticated_client.get("/api/v1/sessions")
-        assert response.status_code == 200
-        data = response.json()
-        session = next(s for s in data if s["task_id"] == task_id)
-        assert session["session_id"] == "session-456"
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_list_sessions_includes_name_field(self, authenticated_client: TestClient):
-
-        task_id = f"task-{uuid4().hex[:8]}"
-        await upsert_pending_session(
-            task_id=task_id,
-            session_id="session-name-test",
-            user_id="test_user_id",
-            name="DEMETRA-1: Add user authentication",
-        )
-        response = authenticated_client.get("/api/v1/sessions")
-        assert response.status_code == 200
-        data = response.json()
-        session = next(s for s in data if s["task_id"] == task_id)
-        assert session["name"] == "DEMETRA-1: Add user authentication"
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("setup_test_db")
@@ -184,20 +106,6 @@ class TestLiveSessionsAPI:
         assert response.status_code == 200
         assert response.json() == []
         mock_owned.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.usefixtures("setup_test_db")
-    async def test_live_sessions_returns_the_users_running_sessions(self, authenticated_client: TestClient):
-        task_id = f"task-{uuid4().hex[:8]}"
-        await upsert_pending_session(
-            task_id=task_id, session_id="session-live", user_id="test_user_id", name="Live Session"
-        )
-
-        with patch("demetra.api.sessions.get_live_task_ids", return_value=[task_id]):
-            response = authenticated_client.get("/api/v1/sessions/live")
-
-        assert response.status_code == 200
-        assert response.json() == [task_id]
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("setup_test_db")

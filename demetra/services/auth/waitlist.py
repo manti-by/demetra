@@ -298,7 +298,7 @@ async def waitlist_list(status: str | None = None) -> int:
             entry["created_at"].isoformat(),
             entry["approved_at"].isoformat() if entry.get("approved_at") else "",
         )
-    Console(width=200).print(table)
+    Console(width=200, height=25).print(table)
     return 0
 
 

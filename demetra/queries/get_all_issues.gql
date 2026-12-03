@@ -1,5 +1,9 @@
-query GetIssues($state_id: ID!) {
-  issues(first: 100, filter: {state: {id: {eq: $state_id}}}) {
+query GetIssues($state_id: ID!, $after: String) {
+  issues(first: 100, after: $after, orderBy: updatedAt, filter: {state: {id: {eq: $state_id}}}) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
     nodes {
       id
       identifier

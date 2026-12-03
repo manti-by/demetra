@@ -165,10 +165,10 @@ def console_only_logging():
     """Keep test logs on the console and out of production/session log files.
 
     ``demetra.services.runtime.tui`` and the CLI entrypoints (``main.py``,
-    ``demetra.listener``, ``demetra.watcher``, ``demetra.mcp_server``, ...)
+    ``demetra.watcher``, ``demetra.worker``, ``demetra.mcp_server``, ...)
     call ``logging.config.dictConfig(LOGGING)`` at import time, which installs
     a ``FileHandler`` on the root logger pointed at the production log (e.g.
-    ``/var/log/demetra/demetra.log``). ``main``/``listener`` are imported
+    ``/var/log/demetra/demetra.log``). ``main``/``watcher`` are imported
     lazily from inside tests, so ``dictConfig`` can run mid-session. Wrap it
     to drop the ``file`` handler and strip any already-installed file handler
     so the suite never writes into the app log or session log files.
@@ -325,17 +325,6 @@ def linear_graphql_response_success(linear_issue_id: str, linear_identifier: str
                     "identifier": linear_identifier,
                     "title": fake.sentence(nb_words=4),
                 },
-            }
-        }
-    }
-
-
-@pytest.fixture
-def linear_graphql_response_failure() -> dict:
-    return {
-        "data": {
-            "issueCreate": {
-                "success": False,
             }
         }
     }
@@ -657,17 +646,6 @@ def mock_linked_projects():
 
 
 @pytest.fixture
-def graphql_update_failure_response() -> dict:
-    return {
-        "data": {
-            "issueUpdate": {
-                "success": False,
-            }
-        }
-    }
-
-
-@pytest.fixture
 def graphql_comment_success_response() -> dict:
     return {
         "data": {
@@ -729,16 +707,6 @@ def graphql_create_ticket_no_issue_response() -> dict:
             }
         }
     }
-
-
-@pytest.fixture
-def graphql_get_issue_by_id_response(linear_task_data_demetra: dict) -> dict:
-    return {"data": {"issue": linear_task_data_demetra}}
-
-
-@pytest.fixture
-def graphql_get_issue_by_id_response_with_labels(linear_task_data_with_labels: dict) -> dict:
-    return {"data": {"issue": linear_task_data_with_labels}}
 
 
 @pytest.fixture

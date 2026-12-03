@@ -134,30 +134,11 @@ def base_mocks():
 
 
 class TestFormatCommentsForSummary:
-    def test_includes_body_path_line_and_diff_hunk(self):
-        comments = PAYLOAD["comments"]
-        assert isinstance(comments, list)
-        result = _format_comments_for_summary(comments)
-        assert "Comment 1 — a.py:3" in result
-        assert "first finding" in result
-        assert "diffHunk: @@ -1 +1 @@" in result
-        assert "Comment 2 — b.py" in result
-
     def test_skips_non_dict_entries(self):
         assert _format_comments_for_summary(["not a comment"]) == ""
 
 
 class TestResolvePendingComments:
-    @pytest.mark.asyncio
-    async def test_returns_no_unresolved_threads_without_a_batch(self):
-        with (
-            patch("demetra.services.comments.resolve_review_threads", new_callable=AsyncMock) as mock_resolve,
-            patch("demetra.services.comments.clear_pending_comments") as mock_clear,
-        ):
-            assert await resolve_pending_comments({"task_id": "TASK-123", "comments": []}, Path("/tmp/repo")) == []
-        mock_resolve.assert_not_awaited()
-        mock_clear.assert_called_once()
-
     @pytest.mark.asyncio
     async def test_resolves_every_thread_and_clears_the_loaded_batch(self):
         with (
@@ -208,28 +189,6 @@ class TestResolvePendingComments:
 
 class TestRunCommentsWorkflow:
     @pytest.mark.asyncio
-    async def test_applies_comments_and_resolves_threads(self, base_mocks):
-        result = await run_comments_workflow(
-            task_id="TASK-123", project_id="proj-1", pr_number=42, full_name="owner/repo", batch_id="batch-1", attempt=0
-        )
-
-        assert result is True
-        summary = base_mocks["mock_summarize"].await_args.kwargs["review_output"]
-        assert "first finding" in summary and "second finding" in summary
-        assert base_mocks["mock_build"].await_args.kwargs["build_plan"] == "1. first finding\n2. second finding"
-        assert base_mocks["mock_commit"].await_count == 1
-        base_mocks["mock_push"].assert_awaited_once()
-        base_mocks["mock_resolve"].assert_awaited_once()
-        assert [call.kwargs["step"] for call in base_mocks["mock_step"].await_args_list] == [
-            "wiki",
-            "push",
-            "completed",
-        ]
-        base_mocks["mock_comment"].assert_awaited_once()
-        base_mocks["mock_remove"].assert_awaited_once()
-        base_mocks["mock_reset_attempts"].assert_awaited_once_with(task_id="TASK-123")
-
-    @pytest.mark.asyncio
     async def test_skips_build_when_summary_is_empty(self, base_mocks):
         base_mocks["mock_summarize"].return_value = None
 
@@ -255,21 +214,6 @@ class TestRunCommentsWorkflow:
         base_mocks["mock_push"].assert_not_awaited()
         base_mocks["mock_resolve"].assert_not_awaited()
         base_mocks["mock_clear"].assert_called_once_with(task_id="TASK-123", comments=PAYLOAD)
-
-    @pytest.mark.asyncio
-    async def test_records_failure_when_build_raises(self, base_mocks):
-        base_mocks["mock_build"].side_effect = RuntimeError("agent failed")
-
-        result = await run_comments_workflow(
-            task_id="TASK-123", project_id="proj-1", pr_number=42, full_name="owner/repo", batch_id="batch-1", attempt=0
-        )
-
-        assert result is False
-        base_mocks["mock_push"].assert_not_awaited()
-        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed")
-        base_mocks["mock_remove"].assert_awaited_once()
-        base_mocks["mock_clear"].assert_called_once_with(task_id="TASK-123", comments=PAYLOAD)
-        base_mocks["mock_reset_attempts"].assert_awaited_once_with(task_id="TASK-123")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

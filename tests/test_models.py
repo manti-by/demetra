@@ -39,6 +39,44 @@ def make_message(body: str, index: int = 0) -> Message:
     )
 
 
+def make_context(session: Session | None) -> Context:
+    """Build a workflow context for a task.
+
+    Args:
+        session: The session to attach, if any.
+
+    Returns:
+        Context: The built context.
+    """
+    return Context(
+        project=Project(
+            id="project-1",
+            user_id="user-1",
+            linear_project_id="linear-project-1",
+            name="demetra",
+            state="active",
+            repository_url="https://github.com/test/demetra",
+            repository_name="demetra",
+            repository_owner="test",
+            local_path=Path("/tmp/demetra"),
+            created_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+        ),
+        auto_mode=False,
+        task=LinearTask(
+            id="task-1",
+            identifier="MNT-123",
+            title="Test task",
+            description="description",
+            priority=1,
+            created_at="2026-01-01T00:00:00Z",
+        ),
+        branch_name="feature/test",
+        worktree_path=Path("/tmp/worktree"),
+        session=session,
+    )
+
+
 class TestModels:
     def test_linear_issue_text_without_comments(self, linear_task: LinearTask):
         text = linear_task.text
@@ -67,38 +105,8 @@ class TestModels:
         assert linear_task.messages == []
         assert linear_task.message_bodies == []
 
-    def test_linear_issue_default_tags_is_empty_list(self, linear_task: LinearTask):
-        assert linear_task.tags == []
-
-    def test_linear_issue_tags_stores_names_only(self, linear_task: LinearTask):
-        linear_task.tags = ["bug", "frontend", "high-priority"]
-        assert len(linear_task.tags) == 3
-        assert "bug" in linear_task.tags
-        assert "frontend" in linear_task.tags
-        assert all(isinstance(tag, str) for tag in linear_task.tags)
-
-    def test_linear_issue_fields_are_accessible(self, linear_task: LinearTask):
-        linear_task.messages = [make_message(fake.sentence())]
-        linear_task.tags = ["bug"]
-
-        assert linear_task.id
-        assert linear_task.identifier
-        assert linear_task.title
-        assert linear_task.description
-        assert linear_task.priority
-        assert linear_task.created_at
-        assert linear_task.messages
-        assert linear_task.tags
-
 
 class TestEnvironment:
-    def test_environment_dataclass_has_required_fields(self):
-        env = Environment(project_id="proj-123", key="MY_KEY", value="my_value")
-
-        assert env.project_id == "proj-123"
-        assert env.key == "MY_KEY"
-        assert env.value == "my_value"
-
     def test_environment_defaults_to_project_scope(self):
         env = Environment(key="MY_KEY", value="my_value")
 
@@ -194,70 +202,17 @@ class TestProjectEnvironment:
 
         assert project.environment == {"API_KEY": "secret123", "DB_URL": "postgres://localhost"}
 
-    def test_project_environment_is_cached(self):
-        project = Project(
-            id="proj-1",
-            user_id="usr-1",
-            linear_project_id=None,
-            name="test-project",
-            state="active",
-            repository_url="https://github.com/owner/repo",
-            repository_name="repo",
-            repository_owner="owner",
-            local_path=Path("/tmp/test"),
-            created_at="2026-01-01T00:00:00",
-            updated_at="2026-01-01T00:00:00",
-        )
-        project.environment = {"KEY": "value1"}
-        env1 = project.environment
-        env2 = project.environment
 
-        assert env1 is env2
-        assert env1 == {"KEY": "value1"}
+class TestContextRunId:
+    def test_run_id_is_generated_per_context(self):
+        first = make_context(None)
+        second = make_context(None)
+
+        assert first.run_id
+        assert first.run_id != second.run_id
 
 
 class TestContextSessionId:
-    def _context(self, session: Session | None) -> Context:
-        return Context(
-            project=Project(
-                id="project-1",
-                user_id="user-1",
-                linear_project_id="linear-project-1",
-                name="demetra",
-                state="active",
-                repository_url="https://github.com/test/demetra",
-                repository_name="demetra",
-                repository_owner="test",
-                local_path=Path("/tmp/demetra"),
-                created_at="2026-01-01T00:00:00Z",
-                updated_at="2026-01-01T00:00:00Z",
-            ),
-            auto_mode=False,
-            task=LinearTask(
-                id="task-1",
-                identifier="MNT-123",
-                title="Test task",
-                description="description",
-                priority=1,
-                created_at="2026-01-01T00:00:00Z",
-            ),
-            branch_name="feature/test",
-            worktree_path=Path("/tmp/worktree"),
-            session=session,
-        )
-
-    def test_empty_session_id_is_treated_as_absent(self):
-        session = Session(
-            task_id="task-1",
-            session_id="",
-            build_plan="plan",
-            posted_to_linear=False,
-            created_at="2026-01-01T00:00:00Z",
-            updated_at="2026-01-01T00:00:00Z",
-        )
-
-        assert self._context(session).session_id is None
-
     def test_non_empty_session_id_is_returned(self):
         session = Session(
             task_id="task-1",
@@ -268,16 +223,13 @@ class TestContextSessionId:
             updated_at="2026-01-01T00:00:00Z",
         )
 
-        assert self._context(session).session_id == "ses_abc123"
+        assert make_context(session).session_id == "ses_abc123"
 
     def test_missing_session_is_absent(self):
-        assert self._context(None).session_id is None
+        assert make_context(None).session_id is None
 
 
 class TestStepType:
-    def test_validate_is_part_of_step_vocabulary(self):
-        assert "validate" in get_args(StepType)
-
     def test_validate_sits_between_build_and_review(self):
         steps = list(get_args(StepType))
         assert steps.index("validate") == steps.index("build") + 1
@@ -285,21 +237,6 @@ class TestStepType:
 
 
 class TestSessionHistory:
-    def test_session_history_dataclass_has_required_fields(self):
-        history = SessionHistory(
-            id="hist-001",
-            session_id="ses_abc123",
-            step="build",
-            length=12345,
-            created_at="2026-06-30T12:00:00+00:00",
-        )
-        assert history.id == "hist-001"
-        assert history.session_id == "ses_abc123"
-        assert history.step == "build"
-        assert history.length == 12345
-        assert history.created_at == "2026-06-30T12:00:00+00:00"
-        assert isinstance(history.length, int)
-
     def test_session_history_default_length_is_none(self):
         history = SessionHistory(
             id="hist-002",

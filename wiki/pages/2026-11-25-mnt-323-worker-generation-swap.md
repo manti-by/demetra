@@ -3,7 +3,7 @@ title: 'MNT-323: Swap RQ workers between two generations on deploy'
 generated: {by: demetra, at: '2026-11-25T17:35:09Z'}
 description: Implements a blue/green worker swap in the deploy daemon and manual deploy path, with exactly-once drain signals, later-cycle reaping and a hung-workflow watchdog that requeues abandoned jobs.
 type: implementation
-status: stable
+status: deprecated
 session_id: ses_dec5c8c34ffeC0aGwaqNcUVfpE
 services: [.env.docker, AGENTS, Makefile, README, library, daemons/deploy_lock, daemons/deploy_support, daemons/deployer, daemons/worker_swap, persistence/queue, settings, worker_swap.py, docker-compose, pyproject, test_deploy_lock, test_deployer, test_docker_compose, test_entrypoints, test_queue, test_worker_swap, uv, .sessions, INDEX]
 branch: mnt-323-swap-rq-workers-between-two-generations-on-deploy
@@ -13,6 +13,8 @@ related: [2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-12-scale-work
 ---
 
 # MNT-323: Swap RQ workers between two generations on deploy
+
+> **Superseded (2026-12-02):** the blue/green Compose worker swap was replaced by a single-node Docker Swarm stack with a native rolling update — see [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md). This page is kept as the record of the MNT-323 design and its review history. The rolling update relies on the same RQ warm-shutdown behaviour and the same expand/contract expectation, but no longer needs `worker_slot`, `draining_workers`, the swap one-shot or the reaping/watchdog bookkeeping.
 
 ## TL;DR
 

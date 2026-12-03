@@ -8,7 +8,7 @@ const LIVE_POLL_INTERVAL = 5000;
 
 const ACTIVE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const COMPLETED_STEPS = new Set(["completed", "researched"]);
+const COMPLETED_STEPS = new Set(["completed", "researched", "merged"]);
 
 const isCompletedStep = (step: string | null | undefined): boolean =>
   COMPLETED_STEPS.has(step ?? "");

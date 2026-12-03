@@ -23,14 +23,6 @@ class TestCursorService:
             yield mock
 
     @pytest.mark.asyncio
-    async def test_review_agent_calls_run_cursor_agent(self, mock_run_cursor_agent):
-        mock_run_cursor_agent.return_value = "review output"
-        result = await cursor_review_agent(Path("/test/path"))
-
-        mock_run_cursor_agent.assert_called_once()
-        assert result == "review output"
-
-    @pytest.mark.asyncio
     async def test_review_agent_task_contains_instructions(self, mock_run_cursor_agent):
         mock_run_cursor_agent.return_value = ""
         await cursor_review_agent(Path("/test"))

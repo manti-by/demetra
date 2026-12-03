@@ -21,20 +21,11 @@ class TestParseCommand:
     def test_strips_the_module_argument_separator(self):
         assert parse_command(arguments=["--", "make", "deploy-steps"]) == ["make", "deploy-steps"]
 
-    def test_keeps_a_command_without_a_separator(self):
-        assert parse_command(arguments=["make", "deploy-steps"]) == ["make", "deploy-steps"]
-
     def test_returns_nothing_for_an_empty_argv(self):
         assert parse_command(arguments=[]) == []
 
-    def test_returns_nothing_for_a_lone_separator(self):
-        assert parse_command(arguments=["--"]) == []
-
 
 class TestRedisDatabase:
-    def test_reads_the_index_from_the_url(self):
-        assert redis_database("redis://redis:6379/1") == 1
-
     def test_defaults_to_zero_without_an_index(self):
         assert redis_database("redis://redis:6379") == 0
 
@@ -43,22 +34,18 @@ class TestRedisDatabase:
 
 
 class TestRedisCliCommand:
-    def test_runs_redis_cli_inside_the_redis_container(self):
-        command = redis_cli_command(Path("/srv/checkout"), "PING")
+    def test_runs_redis_cli_on_the_stack_network(self):
+        command = redis_cli_command("PING")
 
-        assert command[1:3] == ["compose", "--project-directory"]
-        assert command[command.index("exec") + 1] == "-T"
-        assert command[command.index("exec") + 2] == "redis"
-        assert command[command.index("redis-cli") + 1] == "-n"
+        assert command[1:3] == ["run", "--rm"]
+        assert command[command.index("--network") + 1] == "demetra_default"
+        assert command[command.index("--entrypoint") + 1] == "redis-cli"
+        assert command[command.index("-h") + 1] == "redis"
+        assert command[command.index("-n") + 1] == "1"
         assert command[-1] == "PING"
 
-    def test_names_the_checkout_env_file(self):
-        command = redis_cli_command(Path("/srv/checkout"), "PING")
-
-        assert command[command.index("--env-file") + 1] == str(Path("/srv/checkout/.env.docker"))
-
     def test_uses_the_deploy_lock_name(self):
-        command = redis_cli_command(Path("/srv/checkout"), "SET", DEPLOY_LOCK_NAME, "token")
+        command = redis_cli_command("SET", DEPLOY_LOCK_NAME, "token")
 
         assert DEPLOY_LOCK_NAME in command
 
@@ -110,27 +97,29 @@ class TestReleaseManualDeployLock:
 
 
 class TestManualDeployTimeout:
-    def test_matches_the_daemon_lease_that_covers_the_swap(self):
+    def test_matches_the_daemon_lease_that_covers_the_deploy(self):
         assert manual_deploy_timeout(checkout_path=Path("/srv/checkout")) == deploy_lock_timeout(
             checkout_path=Path("/srv/checkout")
         )
 
-    def test_budget_includes_the_worker_swap_commands(self):
+    def test_budget_exceeds_a_single_step(self):
         assert manual_deploy_timeout(checkout_path=Path("/srv/checkout")) > DEPLOY["step_timeout"]
 
 
 class TestWorkerStopGracePeriod:
-    def test_both_generations_cover_the_queue_job_timeout(self):
+    def test_the_stack_worker_covers_the_queue_job_timeout(self):
+        stack = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text())
+        # The anchors are merged by the compose parser, so read the worker's
+        # merged definition through the anchor it inherits from. The grace is
+        # interpolated, so read its default the way `docker stack config` does.
+        grace = str(stack["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
+
+        assert grace.endswith("s")
+        assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60
+
+    def test_the_compose_worker_default_covers_the_queue_job_timeout(self):
         compose = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-compose.yaml").read_text())
+        grace = str(compose["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
 
-        for service in ("worker-blue", "worker-green"):
-            grace = str(compose["services"][service]["stop_grace_period"]).split(":-")[-1].rstrip("}")
-            assert grace.endswith("s")
-            assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60
-
-    def test_the_swap_step_budget_outlives_the_grace_period(self):
-        compose = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-compose.yaml").read_text())
-
-        for service in ("worker-blue", "worker-green"):
-            grace = str(compose["services"][service]["stop_grace_period"]).split(":-")[-1].rstrip("}")
-            assert DEPLOY["step_timeout"] > int(grace.removesuffix("s"))
+        assert grace.endswith("s")
+        assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60

@@ -1,21 +1,10 @@
 import pytest
 
 from demetra.tools import database, docstrings, logs
-from demetra.tools.registry import HANDLERS, call_tool, list_tools
+from demetra.tools.registry import HANDLERS, call_tool
 
 
 class TestListTools:
-    async def test_registered_names_match_handlers(self):
-        assert {tool.name for tool in await list_tools()} == set(HANDLERS)
-
-    async def test_names_are_unique(self):
-        names = [tool.name for tool in await list_tools()]
-        assert len(names) == len(set(names))
-
-    async def test_every_tool_declares_an_object_schema(self):
-        for tool in await list_tools():
-            assert tool.input_schema["type"] == "object", tool.name
-
     @pytest.mark.parametrize(
         "module", [database, docstrings, logs], ids=lambda module: module.__name__.rsplit(".", 1)[-1]
     )

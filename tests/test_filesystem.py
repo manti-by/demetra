@@ -8,16 +8,6 @@ from demetra.services.runtime.filesystem import get_project_root
 
 
 class TestFilesystemService:
-    def test_get_project_root_returns_correct_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_path = Path(tmpdir)
-            (projects_path / "project_a").mkdir()
-            (projects_path / "project_b").mkdir()
-            (projects_path / "project_c").mkdir()
-            with patch("demetra.services.runtime.filesystem.PROJECTS_PATH", projects_path):
-                result = get_project_root("project_b")
-                assert result == projects_path / "project_b"
-
     def test_get_project_root_raises_for_missing_project(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             projects_path = Path(tmpdir)

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from demetra.library.constants import OS_ENV_ALLOWLIST
+from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.utils import live_stream
 from demetra.settings import OS_ENV_PROJECT_OPTINS, SUBPROCESS_READ_LIMIT, SUBPROCESS_TIMEOUT
@@ -115,7 +116,12 @@ async def run_command(
     """Run a command as a subprocess and capture its output.
 
     Streams stdout and stderr while the process runs, optionally suppressing
-    live output, and returns the exit code and captured streams. When
+    live output, and returns the exit code and captured streams. Streams are
+    consumed in fixed-size chunks rather than line by line, so a command that
+    emits an oversized line (a large JSON payload, for instance) is read in
+    full instead of aborting on a reader limit. A line that buffers past
+    ``SUBPROCESS_LINE_LIMIT`` kills and reaps the process instead, so a child
+    that writes without ever emitting a newline cannot exhaust memory. When
     ``input_text`` is given it is piped to the process on stdin, which lets
     callers deliver large payloads (e.g. prompts) without command-line length
     limits.
@@ -158,17 +164,18 @@ async def run_command(
         raise AttributeError("stdout/stderr is None")
 
     result, error = [], []
+    streams: list[asyncio.Task] = []
     try:
         async with asyncio.timeout(timeout):
             streams = [
-                live_stream(process.stdout, result=result, disable_stdio=disable_stdio),
-                live_stream(process.stderr, result=error, disable_stdio=disable_stdio),
+                asyncio.ensure_future(live_stream(process.stdout, result=result, disable_stdio=disable_stdio)),
+                asyncio.ensure_future(live_stream(process.stderr, result=error, disable_stdio=disable_stdio)),
             ]
             if input_text is not None:
                 if process.stdin is None:
                     process.kill()
                     raise AttributeError("stdin is None")
-                streams.append(pipe_stdin_input(stdin=process.stdin, text=input_text))
+                streams.append(asyncio.ensure_future(pipe_stdin_input(stdin=process.stdin, text=input_text)))
             await asyncio.gather(*streams)
 
             exit_code = await process.wait()
@@ -177,6 +184,12 @@ async def run_command(
         await process.wait()
         exit_code = -1
         error.append("Command timed out\n")
+    except StreamLineLimitError as e:
+        process.kill()
+        await process.wait()
+        await asyncio.gather(*streams, return_exceptions=True)
+        exit_code = -1
+        error.append(f"{e}\n")
     except asyncio.CancelledError:
         process.kill()
         await process.wait()
@@ -246,6 +259,11 @@ async def run_command_to_file(
                 await process.wait()
                 exit_code = -1
                 error.append("Command timed out\n")
+            except StreamLineLimitError as e:
+                process.kill()
+                await process.wait()
+                exit_code = -1
+                error.append(f"{e}\n")
 
         stdout_data = tmp_path.read_bytes().decode(errors="replace")
     finally:

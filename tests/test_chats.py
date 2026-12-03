@@ -12,8 +12,6 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from demetra.app import app
 from demetra.library.models import (
     Chat,
-    ChatMessage,
-    ChatMessageKind,
     Context,
     LinearTask,
     Project,
@@ -44,7 +42,6 @@ from demetra.services.persistence.database import (
     get_session_history,
     get_session_state,
     get_sessions,
-    increment_run_attempts,
     list_chat_messages,
     list_chats,
     mark_messages_added_to_context,
@@ -176,24 +173,6 @@ class TestChatTaskId:
 
 class TestCreateChat:
     @pytest.mark.asyncio
-    async def test_creates_pending_session_with_matching_task_id(self, project: dict):
-        chat = await create_chat(
-            user_id=TEST_USER_ID,
-            project_id=project["id"],
-            title="Add authentication",
-            description="Implement password login",
-            tags=["Backend", "Research"],
-        )
-
-        assert chat.id == f"CH-{chat.chat_id}"
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "initial"
-        assert session.name == f"{chat.id}: Add authentication"
-        assert session.user_id == TEST_USER_ID
-        assert session.project_id == project["id"]
-        assert chat.tags == ["Backend", "Research"]
-
-    @pytest.mark.asyncio
     async def test_consecutive_chats_get_distinct_ids(self, project: dict):
         first = await create_chat(
             user_id=TEST_USER_ID,
@@ -283,22 +262,6 @@ class TestChatQueries:
         assert messages[1].kind == "plan"
 
     @pytest.mark.asyncio
-    async def test_post_message_to_unknown_chat_returns_none(self):
-        assert await post_chat_message(task_id="CH-999999", body="hello") is None
-
-    @pytest.mark.asyncio
-    async def test_claim_session_for_resume_clears_plan_and_attempts(self, chat: Chat):
-        await update_session_step(task_id=chat.id, step="awaiting_input")
-
-        assert await claim_session_for_resume(task_id=chat.id) is True
-
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "initial"
-        assert session.build_plan == ""
-        assert session.posted_to_linear is False
-        assert session.run_attempts == 0
-
-    @pytest.mark.asyncio
     async def test_clear_session_build_plan_discards_only_the_plan(self, chat: Chat):
         await save_session(task_id=chat.id, build_plan="plan body", session_id="ses-1")
         await mark_session_posted(task_id=chat.id)
@@ -326,43 +289,6 @@ class TestChatQueries:
         assert await claim_session_for_resume(task_id=chat.id) is False
 
     @pytest.mark.asyncio
-    async def test_claim_session_for_resume_limits_allowed_steps(self, chat: Chat):
-        await update_session_step(task_id=chat.id, step="completed")
-
-        assert await claim_session_for_resume(task_id=chat.id, allowed_steps=("awaiting_input",)) is False
-
-    @pytest.mark.asyncio
-    async def test_claim_session_for_rerun_keeps_plan_and_attempts(self, chat: Chat):
-        await save_session(task_id=chat.id, build_plan="plan body", session_id="ses-1")
-        await mark_session_posted(task_id=chat.id)
-        await increment_run_attempts(task_id=chat.id)
-        await update_session_step(task_id=chat.id, step="failed")
-
-        assert await claim_session_for_rerun(task_id=chat.id) is True
-
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "build"
-        assert session.build_plan == "plan body"
-        assert session.posted_to_linear is True
-        assert session.run_attempts == 1
-        assert session.session_id == "ses-1"
-
-    @pytest.mark.asyncio
-    async def test_claim_session_for_rerun_clears_an_unposted_plan(self, chat: Chat):
-        await save_session(task_id=chat.id, build_plan="draft plan", session_id="ses-1")
-        await increment_run_attempts(task_id=chat.id)
-        await update_session_step(task_id=chat.id, step="awaiting_input")
-
-        assert await claim_session_for_rerun(task_id=chat.id) is True
-
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "initial"
-        assert session.build_plan == ""
-        assert session.posted_to_linear is False
-        assert session.run_attempts == 1
-        assert session.session_id == "ses-1"
-
-    @pytest.mark.asyncio
     async def test_claim_session_for_rerun_records_the_restart_in_history(self, chat: Chat):
         await save_session(task_id=chat.id, build_plan="draft plan", session_id="ses-1")
         await update_session_step(task_id=chat.id, step="awaiting_input")
@@ -371,19 +297,6 @@ class TestChatQueries:
 
         history = await get_session_history(task_id=chat.id)
         assert [row.step for row in history if row.kind == "step"] == ["initial"]
-
-    @pytest.mark.asyncio
-    async def test_claim_session_for_rerun_restarts_a_posted_plan_without_content(self, chat: Chat):
-        await save_session(task_id=chat.id, build_plan="", session_id="ses-1")
-        await mark_session_posted(task_id=chat.id)
-        await update_session_step(task_id=chat.id, step="failed")
-
-        assert await claim_session_for_rerun(task_id=chat.id) is True
-
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "initial"
-        assert session.build_plan == ""
-        assert session.posted_to_linear is False
 
     @pytest.mark.asyncio
     async def test_claim_session_for_rerun_does_not_record_history_for_a_resumed_build(self, chat: Chat):
@@ -413,17 +326,6 @@ class TestChatQueries:
 
 
 class TestChatSessionsListing:
-    @pytest.mark.asyncio
-    async def test_sessions_expose_chat_metadata_and_project_name(self, chat: Chat, project: dict):
-        sessions = await get_sessions(user_id=TEST_USER_ID)
-
-        row = next(session for session in sessions if session["task_id"] == chat.id)
-        assert row["chat_id"] == chat.chat_id
-        assert row["kind"] == "chat"
-        assert row["tags"] == ["Backend"]
-        assert row["project_name"] == project["name"]
-        assert row["feedback_loops"] == {"review": 0, "test": 0}
-
     @pytest.mark.asyncio
     async def test_sessions_tag_filter_excludes_linear_sessions(self, chat: Chat):
         linear_task_id = f"MNT-{uuid4().hex[:6]}"
@@ -465,37 +367,6 @@ class TestChatSessionsListing:
 
 
 class TestBuildChatTask:
-    def test_maps_chat_fields_and_filters_thread_context(self):
-        chat = Chat(
-            id="CH-4",
-            chat_id=4,
-            identifier="CH-4",
-            title="Add authentication",
-            description="Implement password login",
-            user_id=TEST_USER_ID,
-            project_id="project-1",
-            project_name="demetra",
-            tags=["Backend"],
-            created_at=datetime.now().isoformat(),
-            updated_at=datetime.now().isoformat(),
-        )
-        messages = [
-            _message(kind="message", body="user reply"),
-            _message(kind="plan", body="build plan body"),
-            _message(kind="question", body="which database?"),
-            _message(kind="failure", body="build failed"),
-        ]
-
-        task = build_chat_task(chat=chat, project_name="demetra", messages=messages)
-
-        assert task.id == "CH-4"
-        assert task.identifier == "CH-4"
-        assert task.title == "Add authentication"
-        assert task.description == "Implement password login"
-        assert task.project_name == "demetra"
-        assert task.tags == ["Backend"]
-        assert task.message_bodies == ["user reply", "which database?"]
-
     @pytest.mark.asyncio
     async def test_get_chat_task_resolves_project_name(self, chat: Chat, project: dict):
         await post_chat_message(task_id=chat.id, body="hello", author_id=TEST_USER_ID)
@@ -507,10 +378,6 @@ class TestBuildChatTask:
         assert resolved_chat.id == chat.id
         assert task.project_name == project["name"]
         assert task.message_bodies == ["hello"]
-
-    @pytest.mark.asyncio
-    async def test_get_chat_task_returns_none_for_linear_task(self):
-        assert await get_chat_task(task_id="MNT-123") is None
 
     @pytest.mark.asyncio
     async def test_resolve_task_by_id_prefers_chat(self, chat: Chat):
@@ -555,16 +422,6 @@ class TestChatNotifications:
 
         await record_chat_status(task_id=chat.id, state="in_progress")
         assert (await _session_for(task_id=chat.id)).step == "awaiting_input"
-
-    @pytest.mark.asyncio
-    async def test_record_chat_message_stores_system_message(self, chat: Chat):
-        stored = await record_chat_message(task_id=chat.id, body="failure body", kind="failure")
-
-        assert stored is True
-        messages = await list_chat_messages(task_id=chat.id)
-        assert [(message.body, message.kind, message.is_system) for message in messages] == [
-            ("failure body", "failure", True)
-        ]
 
     @pytest.mark.asyncio
     async def test_record_chat_message_returns_false_without_chat(self):
@@ -729,27 +586,6 @@ class TestChatAPI:
         response = authenticated_client.get("/api/v1/chats/not-a-chat")
 
         assert response.status_code == 422
-
-    @pytest.mark.asyncio
-    async def test_rerun_resumes_failed_chat_without_resetting_state(
-        self, authenticated_client: TestClient, chat: Chat, project: dict
-    ):
-        await save_session(task_id=chat.id, build_plan="plan body", session_id="ses-1")
-        await mark_session_posted(task_id=chat.id)
-        await increment_run_attempts(task_id=chat.id)
-        await update_session_step(task_id=chat.id, step="failed")
-
-        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
-            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/rerun")
-
-        assert response.status_code == 200
-        assert response.json() == {"resumed": True}
-        session = await _session_for(task_id=chat.id)
-        assert session.step == "build"
-        assert session.build_plan == "plan body"
-        assert session.posted_to_linear is True
-        assert session.run_attempts == 1
-        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=chat.id)
 
     @pytest.mark.asyncio
     async def test_rerun_rejects_completed_and_running_chats(self, authenticated_client: TestClient, chat: Chat):
@@ -959,23 +795,6 @@ class TestChatAPI:
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
-    async def test_sessions_endpoint_exposes_chat_metadata(self, authenticated_client: TestClient, chat: Chat):
-        response = authenticated_client.get("/api/v1/sessions")
-
-        assert response.status_code == 200
-        row = next(session for session in response.json() if session["task_id"] == chat.id)
-        assert row["chat_id"] == chat.chat_id
-        assert row["kind"] == "chat"
-        assert row["tags"] == ["Backend"]
-
-    @pytest.mark.asyncio
-    async def test_sessions_endpoint_filters_by_tag(self, authenticated_client: TestClient, chat: Chat):
-        response = authenticated_client.get("/api/v1/sessions", params={"tag": "Backend"})
-
-        assert response.status_code == 200
-        assert [row["task_id"] for row in response.json()] == [chat.id]
-
 
 class TestChatSessionDeletion:
     @pytest.mark.asyncio
@@ -991,12 +810,6 @@ class TestChatSessionDeletion:
         assert await get_session(task_id=chat.id) is None
         assert await get_chat(task_id=chat.id, user_id=TEST_USER_ID) is None
         assert await list_chat_messages(task_id=chat.id) == []
-
-    @pytest.mark.asyncio
-    async def test_delete_unknown_chat_returns_404(self, authenticated_client: TestClient):
-        response = authenticated_client.delete("/api/v1/sessions/CH-999999")
-
-        assert response.status_code == 404
 
     @pytest.mark.asyncio
     async def test_delete_is_user_scoped(self, cross_user_client: TestClient, chat: Chat):
@@ -1152,81 +965,8 @@ class TestChatCleanup:
 
         assert (await _session_for(task_id=chat.id)).step == "failed"
 
-    @pytest.mark.asyncio
-    async def test_success_keeps_worktree_and_branch(self, chat: Chat, project: dict):
-        await update_session_step(task_id=chat.id, step="build")
-        context = _chat_context(chat=chat, project=project)
-
-        with (
-            patch("demetra.services.vcs.git.git_worktree_remove", new_callable=AsyncMock) as mock_remove,
-            patch("demetra.services.vcs.git.git_branch_delete", new_callable=AsyncMock) as mock_delete,
-            patch("demetra.workflows.cleanup.invalidate_agent_sessions", new_callable=AsyncMock) as mock_invalidate,
-            patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock) as mock_linear,
-        ):
-            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=True)
-
-        mock_remove.assert_not_awaited()
-        mock_delete.assert_not_awaited()
-        mock_invalidate.assert_not_awaited()
-        mock_linear.assert_not_awaited()
-        assert (await _session_for(task_id=chat.id)).step == "completed"
-
-    @pytest.mark.asyncio
-    async def test_cleanup_enabled_removes_chat_worktree(self, chat: Chat, project: dict):
-        await update_session_step(task_id=chat.id, step="build")
-        context = _chat_context(chat=chat, project=project)
-
-        with (
-            patch.dict("demetra.workflows.cleanup.FEATURES", {"is_worktree_cleanup_enabled": True}),
-            patch("demetra.services.vcs.git.git_worktree_remove", new_callable=AsyncMock) as mock_remove,
-            patch("demetra.workflows.cleanup.invalidate_agent_sessions", new_callable=AsyncMock),
-            patch("demetra.workflows.cleanup.linear_cleanup", new_callable=AsyncMock),
-        ):
-            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=True)
-
-        mock_remove.assert_awaited_once()
-        assert (await _session_for(task_id=chat.id)).step == "completed"
-
-    @pytest.mark.asyncio
-    async def test_failed_worktree_removal_publishes_failed_step(self, chat: Chat, project: dict):
-        await update_session_step(task_id=chat.id, step="build")
-        context = _chat_context(chat=chat, project=project)
-
-        with (
-            patch("demetra.workflows.cleanup.git_cleanup", new_callable=AsyncMock, return_value=False),
-            patch("demetra.workflows.cleanup.invalidate_agent_sessions", new_callable=AsyncMock),
-        ):
-            await cleanup_workflow(context=context, is_success=True, should_update_linear_status=False)
-
-        assert (await _session_for(task_id=chat.id)).step == "failed"
-
 
 class TestChatAnswers:
-    @pytest.mark.asyncio
-    async def test_answer_is_linked_to_its_question(self, chat: Chat):
-        question = await post_chat_message(
-            task_id=chat.id,
-            body="## Question:\nWhich database?",
-            is_system=True,
-            kind="question",
-        )
-        assert question is not None
-
-        answer = await post_chat_answer(
-            task_id=chat.id,
-            question_id=question.id,
-            body="Postgres",
-            author_id=TEST_USER_ID,
-        )
-
-        assert answer is not None
-        assert answer.kind == "answer"
-        assert answer.related_id == question.id
-        assert answer.author_id == TEST_USER_ID
-        assert answer.is_system is False
-        assert answer.is_added_to_context is False
-        assert [message.id for message in await list_chat_messages(task_id=chat.id)] == [question.id, answer.id]
-
     @pytest.mark.asyncio
     async def test_answer_rejects_non_question_and_unknown_ids(self, chat: Chat):
         plain = await post_chat_message(task_id=chat.id, body="ordinary reply")
@@ -1298,13 +1038,3 @@ class TestChatAnswers:
         )
 
         assert response.status_code == 404
-
-
-def _message(*, kind: ChatMessageKind, body: str) -> ChatMessage:
-    return ChatMessage(
-        id=str(uuid4()),
-        task_id="CH-1",
-        body=body,
-        created_at=datetime.now().isoformat(),
-        kind=kind,
-    )

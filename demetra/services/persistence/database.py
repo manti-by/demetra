@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1716,6 +1716,51 @@ async def record_session_step(
     return record
 
 
+async def update_session_step_with_history(*, task_id: str, step: str, from_steps: Collection[str]) -> bool:
+    """Move a session to a step and record its history row in one transaction.
+
+    Used by the Linear status listener when a ticket reaches Done: that
+    transition is written once and a session already at ``merged`` is skipped
+    by every later poll, so a step that committed without its history row
+    would never be repaired and the session view would show no merge event.
+    Both statements run inside ``get_transaction``, since the engine's
+    ``AUTOCOMMIT`` isolation would otherwise commit each one on its own.
+
+    The update only applies while the session is still in one of
+    ``from_steps``, so a step another writer moved after the caller read it is
+    never overwritten. A history row is recorded for every transition that
+    applied, so a session that is re-run and reaches the step again gets a
+    fresh row instead of reusing the first run's.
+
+    Args:
+        task_id: The Linear task identifier.
+        step: The new step value.
+        from_steps: The steps the session must currently be in to move.
+
+    Returns:
+        bool: True when the session moved and its history row was recorded.
+    """
+    now = datetime.now(UTC)
+    async with get_transaction() as connection:
+        result = await connection.execute(
+            sessions.update()
+            .where((sessions.c.task_id == task_id) & sessions.c.step.in_(list(from_steps)))
+            .values(step=step, updated_at=now)
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            return False
+        await connection.execute(
+            insert(session_history).values(
+                id=str(uuid4()),
+                task_id=task_id,
+                kind="step",
+                step=step,
+                created_at=now,
+            )
+        )
+    return True
+
+
 async def record_llm_call(
     *,
     task_id: str,
@@ -2367,6 +2412,29 @@ async def get_exhausted_session_task_ids(task_ids: list[str]) -> set[str]:
         )
         rows = result.fetchall()
     return {row.task_id for row in rows}
+
+
+async def get_session_steps(task_ids: list[str]) -> dict[str, str]:
+    """Return the current workflow step of each session among the given task ids.
+
+    Used by the Linear status listener to recognise a session that already
+    reached the target step and to skip task ids that have no session, in one
+    query instead of one lookup per polled issue.
+
+    Args:
+        task_ids: The task ids to look up.
+
+    Returns:
+        dict[str, str]: The step of each existing session, keyed by task id.
+    """
+    if not task_ids:
+        return {}
+    async with get_connection() as connection:
+        result = await connection.execute(
+            select(sessions.c.task_id, sessions.c.step).where(sessions.c.task_id.in_(task_ids))
+        )
+        rows = result.fetchall()
+    return {row.task_id: row.step or "initial" for row in rows}
 
 
 async def create_user(

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { memo, useCallback } from "react";
 import {
   ProjectEnvironmentEntry,
   getProjectEnvironment,
@@ -14,7 +14,7 @@ interface EnvSettingsProps {
   projectName: string;
 }
 
-export function EnvSettings({
+export const EnvSettings = memo(function EnvSettings({
   isOpen,
   onClose,
   projectId,
@@ -46,4 +46,4 @@ export function EnvSettings({
       deleteEntry={deleteEntry}
     />
   );
-}
+});

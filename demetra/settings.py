@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 from demetra.library.exceptions import SettingsError
@@ -37,6 +38,7 @@ PARENT_HOME: Path | None = env_get_path("PARENT_HOME", None)
 
 PROJECTS_PATH = env_get_path("PROJECTS_PATH", HOME_PATH / "www")
 WORKTREE_PATH = HOME_PATH / ".demetra" / "projects"
+PLAN_FILE_PATH = env_get_path("PLAN_FILE_PATH", Path(tempfile.gettempdir()) / "demetra")
 
 DATABASE: DBConfig = {
     "host": env_get_str("DB_HOST", "localhost"),
@@ -60,6 +62,7 @@ MAX_ATTEMPTS: dict = {
 
 SUBPROCESS_TIMEOUT = env_get_int("SUBPROCESS_TIMEOUT", 4 * 60 * 60)
 SUBPROCESS_READ_LIMIT = env_get_int("SUBPROCESS_READ_LIMIT", 16 * 1024 * 1024)
+SUBPROCESS_LINE_LIMIT = env_get_int("SUBPROCESS_LINE_LIMIT", 16 * 1024 * 1024)
 CONTEXT_COMPACTION_THRESHOLD = env_get_int("CONTEXT_COMPACTION_THRESHOLD", 100_000)
 
 MAX_AGENT_NETWORK_ATTEMPTS = env_get_int("MAX_AGENT_NETWORK_ATTEMPTS", 5)
@@ -235,7 +238,6 @@ DEPLOY: DeployConfig = {
     "git_path": GIT["path"],
     "github_path": GITHUB["path"],
     "nginx_reload_command": env_get_str("DEPLOY_NGINX_RELOAD_COMMAND", "nsenter -t 1 -m -p -- service nginx reload"),
-    "compose_services": ("api", "watcher", "listener", "rq-dashboard"),
 }
 
 JWT: JWTConfig = {

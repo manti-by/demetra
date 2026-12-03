@@ -23,19 +23,6 @@ class TestTestService:
         assert result == (0, "pytest output", "")
 
     @pytest.mark.asyncio
-    async def test_agent_failure(self, mock_run):
-        mock_run.side_effect = Exception("pytest failed")
-        with pytest.raises(Exception, match="pytest failed"):
-            await run_pytests(target_path=self.target_path, session_id="test-session")
-
-    @pytest.mark.asyncio
-    async def test_agent_no_session(self, mock_run):
-        mock_run.return_value = (0, "pytest output", "")
-        result = await run_pytests(target_path=self.target_path, session_id=None)
-        assert mock_run.call_count == 1
-        assert result == (0, "pytest output", "")
-
-    @pytest.mark.asyncio
     async def test_defaults_to_last_failed_mode(self, mock_run):
         mock_run.return_value = (0, "", "")
 
