@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — Implementation of MNT-330: Replace per-connection websocket polling with a shared status broadcaster (2026-12-03)
 - [WI page-not-found is not a transport failure](pages/2026-11-30-wi-page-not-found-state.md) — All 19 recorded WI MCP failures were genuine missing pages (`README.md`, `QUESTIONS.md`, renamed and archived pages), not transport faults; the fused "not found or path outside wiki directory" error was split into two messages in WI and the Python reference so absence no longer reads like a server error. (2026-11-30)
 - [MNT-256 — Mobile template update: sessions as the main screen and settings as a list](pages/2026-11-30-mnt-256-mobile-template-update.md) — MNT-256 made the session list the mobile main screen, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, and stopped session polls from wiping an in-progress env form; 221 React tests, tsc and build pass. (2026-11-30)
 - [MNT-327: GitHub comments reply](pages/2026-11-27-mnt-327-github-comments-reply.md) — Implemented a GitHub comment reaction service using the GitHub CLI to post "eyes" reactions on merge/rebase/fix review comments, integrated with the listener daemon's notification processing flow, and added comprehensive tests for various scenarios. (2026-11-27)
@@ -159,8 +160,9 @@ _Newest first._
 - [Plan loop resolve agent received truncated context](pages/2026-08-04-fix-resolve-agent-truncated-context.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (20 pages)
+### React frontend / UI (21 pages)
 
+- [MNT-330 — Shared session-status broadcaster replaces per-connection websocket polling](pages/2026-12-02-mnt-330-shared-status-broadcaster.md)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md)
 - [Session list split into active, completed and backlog sections](pages/2026-11-15-session-list-three-sections.md)
 - [CH-12: Session list order](pages/2026-11-12-ch-12-session-list-order.md)
@@ -216,6 +218,7 @@ _Newest first._
 - [Wiki MCP Tools — Search, Read, and List Pages](pages/2026-08-03-wiki-mcp-tools.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
+- [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — 2026-12-03
 
 ### Deploy & infrastructure (13 pages)
 

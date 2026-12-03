@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from sqlalchemy import Column, Insert, and_, case, create_engine, delete, func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from demetra.library.models import (
@@ -50,6 +51,7 @@ from demetra.library.tables import (
     waitlist_entries,
 )
 from demetra.library.types import FeedbackLoops
+from demetra.services.persistence.status_bus import deleted_session_state, publish_session_status
 from demetra.services.pricing import calculate_cost
 from demetra.settings import DATABASE
 
@@ -773,6 +775,10 @@ async def upsert_pending_session(
     mutable fields while preserving the existing step. The referenced task row
     is created first so the session always points at a known task.
 
+    The session status is broadcast after the commit, so a watcher that was
+    opened before the row existed receives the ``initial`` status instead of
+    waiting for the first step transition.
+
     Args:
         task_id: The task identifier.
         session_id: The opencode session id; a falsy id is stored as NULL.
@@ -838,6 +844,8 @@ async def upsert_pending_session(
 
     if row is None:
         raise BaseException
+
+    await _broadcast_session_state(task_id=task_id)
 
     return Session(
         task_id=row.task_id,
@@ -1228,6 +1236,8 @@ async def save_session(
         result = await connection.execute(select(sessions).where(sessions.c.task_id == task_id))
         row = result.fetchone()
 
+    await _broadcast_session_state(task_id=task_id)
+
     if row:
         return Session(
             task_id=row.task_id,
@@ -1578,6 +1588,9 @@ async def update_session_step(*, task_id: str, step: str) -> None:
     :func:`record_agent_invocation` for agent steps. Keeping the two apart is
     what avoids the empty step rows that used to shadow the invocation rows.
 
+    The new status is broadcast after the commit so open watcher sockets see
+    the change without polling the database.
+
     Args:
         task_id: The Linear task identifier.
         step: The new step value.
@@ -1588,6 +1601,32 @@ async def update_session_step(*, task_id: str, step: str) -> None:
             sessions.update().where(sessions.c.task_id == task_id).values(step=step, updated_at=now)
         )
         await connection.commit()
+    await _broadcast_session_state(task_id=task_id)
+
+
+async def _broadcast_session_state(task_id: str) -> None:
+    """Publish a task's current session status to the watcher subscribers.
+
+    Best-effort by design: a watcher that misses a status only shows a stale
+    step until the next one, while raising here would fail a write that has
+    already committed — the step would look failed to the caller even though it
+    was persisted. A failed read is therefore logged and dropped, like the
+    publish leg.
+
+    Args:
+        task_id: The Linear task identifier.
+    """
+    try:
+        row = await _session_state_row(task_id=task_id)
+        if row is None:
+            return
+        loops = await _get_feedback_loops(task_ids=[task_id])
+    except (SQLAlchemyError, OSError) as e:
+        logger.warning(f"Failed to read the session state to broadcast for {task_id}: {e}")
+        return
+    await publish_session_status(
+        task_id=task_id, user_id=row.user_id, state=_session_state_from_row(row=row, task_id=task_id, loops=loops)
+    )
 
 
 async def record_session_step(
@@ -1604,6 +1643,10 @@ async def record_session_step(
     failure reason for terminal failure rows; on an existing row a new message
     overwrites the old one, while ``None`` keeps it.
 
+    A written row changes the feedback-loop counts of the session status, so the
+    status is broadcast once the row commits — otherwise a connected watcher
+    would keep the pre-step counts for the whole step.
+
     Args:
         task_id: The Linear task identifier.
         step: The workflow step name.
@@ -1614,6 +1657,7 @@ async def record_session_step(
         SessionHistory: The persisted history record.
     """
     now = datetime.now(UTC)
+    wrote_row = False
     async with get_connection() as connection:
         row = None
         if not repeat:
@@ -1631,7 +1675,7 @@ async def record_session_step(
                     session_history.update().where(session_history.c.id == row.id).values(message=message)
                 )
                 await connection.commit()
-            return SessionHistory(
+            record = SessionHistory(
                 id=row.id,
                 session_id=None,
                 task_id=task_id,
@@ -1640,29 +1684,33 @@ async def record_session_step(
                 message=message,
                 created_at=now.isoformat(),
             )
-
-        history_id = str(uuid4())
-        await connection.execute(
-            insert(session_history).values(
+        else:
+            history_id = str(uuid4())
+            await connection.execute(
+                insert(session_history).values(
+                    id=history_id,
+                    task_id=task_id,
+                    kind="step",
+                    step=step,
+                    message=message,
+                    created_at=now,
+                )
+            )
+            await connection.commit()
+            wrote_row = True
+            record = SessionHistory(
                 id=history_id,
+                session_id=None,
                 task_id=task_id,
                 kind="step",
                 step=step,
                 message=message,
-                created_at=now,
+                created_at=now.isoformat(),
             )
-        )
-        await connection.commit()
 
-    return SessionHistory(
-        id=history_id,
-        session_id=None,
-        task_id=task_id,
-        kind="step",
-        step=step,
-        message=message,
-        created_at=now.isoformat(),
-    )
+    if wrote_row:
+        await _broadcast_session_state(task_id=task_id)
+    return record
 
 
 async def record_llm_call(
@@ -1780,6 +1828,9 @@ async def record_agent_invocation(
     invocation watermark; they are written to ``session_tool_usage`` rows keyed
     by ``(history_id, tool_name)``, one set per invocation. A ``None``
     ``tool_usage`` (a failed export) writes no tool rows.
+
+    An invocation row is part of the feedback-loop history the session status is
+    derived from, so the status is broadcast once the row commits.
 
     Args:
         task_id: The Linear task identifier.
@@ -1992,7 +2043,7 @@ async def record_agent_invocation(
                 )
                 recorded_tools.append(recorded)
 
-    return SessionHistory(
+    history = SessionHistory(
         id=history_id,
         session_id=session_id,
         task_id=task_id,
@@ -2013,6 +2064,8 @@ async def record_agent_invocation(
         created_at=now.isoformat(),
         tool_usage=recorded_tools,
     )
+    await _broadcast_session_state(task_id=task_id)
+    return history
 
 
 async def invalidate_agent_sessions(task_id: str) -> None:
@@ -2035,6 +2088,55 @@ async def invalidate_agent_sessions(task_id: str) -> None:
         await connection.commit()
 
 
+async def _session_state_row(task_id: str, user_id: str | None = None):
+    """Fetch the session columns a status is derived from, optionally user-scoped.
+
+    Args:
+        task_id: The Linear task identifier.
+        user_id: Optional user id to scope the query to.
+
+    Returns:
+        The session row carrying the step, name, research flag, owner and task
+        kind, or None when the session does not exist.
+    """
+    query = (
+        select(
+            sessions.c.step,
+            sessions.c.name,
+            sessions.c.is_research,
+            sessions.c.user_id,
+            tasks.c.kind.label("kind"),
+        )
+        .join(tasks, tasks.c.id == sessions.c.task_id)
+        .where(sessions.c.task_id == task_id)
+    )
+    if user_id is not None:
+        query = query.where(sessions.c.user_id == user_id)
+    async with get_connection() as connection:
+        result = await connection.execute(query)
+        return result.fetchone()
+
+
+def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops]) -> SessionState:
+    """Build the status a session row and its feedback loops describe.
+
+    Args:
+        row: The row returned by :func:`_session_state_row`.
+        task_id: The Linear task identifier.
+        loops: The per-task feedback-loop counts.
+
+    Returns:
+        SessionState: The session status.
+    """
+    return SessionState(
+        step=row.step or "initial",
+        name=row.name or "",
+        is_research=bool(row.is_research),
+        is_chat=row.kind == "chat",
+        feedback_loops=loops.get(task_id, empty_feedback_loops()),
+    )
+
+
 async def get_session_state(task_id: str, user_id: str | None = None) -> SessionState | None:
     """Return the current step, name and flow of a session, optionally user-scoped.
 
@@ -2046,30 +2148,18 @@ async def get_session_state(task_id: str, user_id: str | None = None) -> Session
         SessionState | None: The step, name, research, chat and feedback-loop
             state, or None when the session does not exist.
     """
-    query = (
-        select(sessions.c.step, sessions.c.name, sessions.c.is_research, tasks.c.kind.label("kind"))
-        .join(tasks, tasks.c.id == sessions.c.task_id)
-        .where(sessions.c.task_id == task_id)
-    )
-    if user_id is not None:
-        query = query.where(sessions.c.user_id == user_id)
-    async with get_connection() as connection:
-        result = await connection.execute(query)
-        row = result.fetchone()
-    if not row:
+    row = await _session_state_row(task_id=task_id, user_id=user_id)
+    if row is None:
         return None
     loops = await _get_feedback_loops(task_ids=[task_id])
-    return SessionState(
-        step=row.step or "initial",
-        name=row.name or "",
-        is_research=bool(row.is_research),
-        is_chat=row.kind == "chat",
-        feedback_loops=loops.get(task_id, empty_feedback_loops()),
-    )
+    return _session_state_from_row(row=row, task_id=task_id, loops=loops)
 
 
 async def update_session_is_research(task_id: str, is_research: bool) -> None:
     """Update the research flow flag of a session.
+
+    The flag is part of the session status, so the new state is broadcast after
+    the commit.
 
     Args:
         task_id: The Linear task identifier.
@@ -2082,6 +2172,7 @@ async def update_session_is_research(task_id: str, is_research: bool) -> None:
             .values(is_research=is_research, updated_at=datetime.now(UTC))
         )
         await connection.commit()
+    await _broadcast_session_state(task_id=task_id)
 
 
 async def get_session_id_by_task_id(task_id: str, user_id: str | None = None) -> str | None:
@@ -3555,7 +3646,9 @@ async def create_chat(
     The serial id is reserved with ``nextval`` so the ``CH-<id>`` task id is
     known before any row exists. The generic task row is inserted first because
     both the session and the chat reference it, and all three are committed in
-    a single transaction so the worker never observes a partial chat.
+    a single transaction so the worker never observes a partial chat. The new
+    session status is broadcast after the commit, so a watcher opened before the
+    chat existed receives the ``initial`` status.
 
     Args:
         user_id: The owning user id.
@@ -3614,6 +3707,8 @@ async def create_chat(
         await connection.execute(insert(chats).values(id=chat_id, task_id=task_id))
         project_row = await connection.execute(select(projects.c.name).where(projects.c.id == project_id))
         project_name = project_row.scalar_one()
+
+    await _broadcast_session_state(task_id=task_id)
 
     return Chat(
         id=task_id,
@@ -3869,7 +3964,8 @@ async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] 
     run from overlapping an active one. Clears the build plan (so the plan step
     re-runs with the updated thread as task context), the posted flag and the
     run-attempt and review-round counters, then moves the session back to
-    ``initial``.
+    ``initial``. A claimed session broadcasts its new status, since the step is
+    part of what watchers display.
 
     Args:
         task_id: The task id.
@@ -3893,7 +3989,10 @@ async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] 
             )
         )
         await connection.commit()
-    return getattr(result, "rowcount", 0) > 0
+    claimed = getattr(result, "rowcount", 0) > 0
+    if claimed:
+        await _broadcast_session_state(task_id=task_id)
+    return claimed
 
 
 async def _remove_session_worktree(project: Project, branch_name: str) -> None:
@@ -3924,9 +4023,10 @@ async def delete_session(task_id: str, user_id: str) -> bool:
 
     The session, its history, its agent sessions and the chat task are
     deleted in one transaction, so a failure never leaves a chat task, a chat
-    row and its messages behind without a session. Worktree removal is
-    best-effort after the commit, so a worktree that cannot be removed does
-    not fail an otherwise successful deletion.
+    row and its messages behind without a session. The deletion is broadcast
+    after the commit so open watcher sockets learn that the session is gone.
+    Worktree removal is best-effort after the commit, so a worktree that cannot
+    be removed does not fail an otherwise successful deletion.
 
     Args:
         task_id: The Linear task identifier.
@@ -3958,6 +4058,8 @@ async def delete_session(task_id: str, user_id: str) -> bool:
         kind_row = kind.fetchone()
         if kind_row is not None and kind_row.kind == "chat":
             await connection.execute(delete(tasks).where(tasks.c.id == task_id))
+
+    await publish_session_status(task_id=task_id, user_id=user_id, state=deleted_session_state())
 
     if task is not None and project_row is not None and project_row.get("local_path"):
         project = Project(**project_row)

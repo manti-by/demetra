@@ -150,6 +150,26 @@ class TestWatcherWebSocketOwnership:
             )
 
     @pytest.mark.asyncio
+    async def test_websocket_does_not_subscribe_to_a_session_it_does_not_own(self):
+        with (
+            patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock) as mock_get_user,
+            patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock) as mock_step,
+            patch("demetra.api.watcher.subscribe_session_statuses") as mock_subscribe,
+        ):
+            mock_get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
+            mock_step.side_effect = [None, SessionState(step="initial", name="Other User Session")]
+
+            with TestClient(app).websocket_connect(
+                f"{self.WS_PATH}?task_id={self.TASK_ID}",
+                cookies={"auth_token": "valid_token"},
+            ) as ws:
+                message = ws.receive()
+                assert message["type"] == "websocket.close"
+                assert message["code"] == 4004
+
+            mock_subscribe.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_websocket_passes_user_id_to_step_lookup(self):
         import tempfile
         from pathlib import Path

@@ -150,6 +150,10 @@ LOGGING: dict = {
 
 REDIS_URL = env_get_str("REDIS_URL", "redis://localhost:6379/1")
 
+STATUS_BUS_CHANNEL = env_get_str("STATUS_BUS_CHANNEL", "demetra:session-status")
+
+STATUS_BUS_RECONNECT_MAX_DELAY = env_get_int("STATUS_BUS_RECONNECT_MAX_DELAY", 30)
+
 LINEAR: LinearConfig = {
     "api_url": "https://api.linear.app/graphql",
     "api_key": env_get_str("LINEAR_API_KEY", None),

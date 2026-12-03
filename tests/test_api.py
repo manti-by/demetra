@@ -1,5 +1,8 @@
 import asyncio
 import tempfile
+import time
+from concurrent.futures import CancelledError
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import cast
@@ -8,12 +11,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 
 from demetra.api.watcher import watcher_logs
 from demetra.app import app
 from demetra.library.exceptions import LinearError
 from demetra.library.models import SessionHistory, SessionState, ToolUsage, UserResponse
 from demetra.services.linear import create_linear_ticket
+from demetra.services.persistence.status_bus import deleted_session_state
 
 
 class TestLinearService:
@@ -203,91 +208,247 @@ class TestWatcherLogsWebSocket:
                     assert log_msg["type"] == "log"
                     assert log_msg["data"]["text"] == "early log line"
 
-    @pytest.mark.asyncio
-    async def test_websocket_emits_status_on_step_change(
-        self,
-        mock_create_linear_ticket: AsyncMock,
-    ):
+    @staticmethod
+    @contextmanager
+    def _watched_socket(statuses, *, broker_down: bool = False, session_hook=None):
+        """Open an authenticated socket over a temporary log dir and a fake subscription.
+
+        A deleted status makes the endpoint close the socket itself, which
+        starlette's test client reports as a cancellation while tearing the
+        websocket session down; that is the behaviour under test, so it is
+        ignored.
+
+        Args:
+            statuses: The async generator the subscription patch returns.
+            broker_down: Whether to patch the loop's sleep so the polling fallback runs hot.
+            session_hook: Optional side effect for the session-state lookup.
+        """
         with tempfile.TemporaryDirectory() as tmpdir:
             log_dir = Path(tmpdir)
             session_dir = log_dir / "sessions"
             session_dir.mkdir(parents=True, exist_ok=True)
-            log_file = session_dir / f"{self.TASK_ID}.log"
-            log_file.touch()
+            (session_dir / f"{TestWatcherLogsWebSocket.TASK_ID}.log").touch()
 
-            step_call_count = 0
+            with ExitStack() as stack:
+                stack.enter_context(patch("demetra.api.watcher.LOG_DIR", log_dir))
+                get_user = stack.enter_context(patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock))
+                get_state = stack.enter_context(patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock))
+                stack.enter_context(patch("demetra.api.watcher.subscribe_session_statuses", statuses))
+                if broker_down:
+                    stack.enter_context(patch("demetra.api.watcher.asyncio.sleep", new_callable=AsyncMock))
 
-            async def mock_step_side_effect(task_id: str, user_id: str | None = None):
-                nonlocal step_call_count
-                step_call_count += 1
-                if step_call_count <= 2:
-                    return SessionState(step="initial", name="Test Session")
-                return SessionState(step="build", name="Test Session")
+                get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
+                if session_hook is None:
+                    get_state.return_value = SessionState(step="initial", name="Test Session")
+                else:
+                    get_state.side_effect = session_hook
 
-            with (
-                patch("demetra.api.watcher.LOG_DIR", log_dir),
-                patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock) as mock_get_user,
-                patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock) as mock_step,
-                patch("demetra.api.watcher.asyncio.sleep", new_callable=AsyncMock),
-            ):
-                mock_get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
-                mock_step.side_effect = mock_step_side_effect
+                try:
+                    with TestClient(app).websocket_connect(
+                        f"{TestWatcherLogsWebSocket.WS_PATH}?task_id={TestWatcherLogsWebSocket.TASK_ID}",
+                        cookies={"auth_token": "valid_token"},
+                    ) as ws:
+                        yield ws, get_state
+                except CancelledError:
+                    pass
 
-                with TestClient(app).websocket_connect(
-                    f"{self.WS_PATH}?task_id={self.TASK_ID}",
-                    cookies={"auth_token": "valid_token"},
-                ) as ws:
-                    msg1 = ws.receive_json()
-                    assert msg1["type"] == "status"
-                    assert msg1["data"]["step"] == "initial"
-                    assert msg1["data"]["feedback_loops"] == {"review": 0, "test": 0}
+    @pytest.mark.asyncio
+    async def test_websocket_emits_published_status_change(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+            await asyncio.Event().wait()
 
-                    # After polling, should see the step change
-                    msg2 = ws.receive_json()
-                    assert msg2["type"] == "status"
-                    assert msg2["data"]["step"] == "build"
+        with self._watched_socket(published_statuses) as (ws, _):
+            msg1 = ws.receive_json()
+            assert msg1["type"] == "status"
+            assert msg1["data"]["step"] == "initial"
+            assert msg1["data"]["feedback_loops"] == {"review": 0, "test": 0}
+
+            msg2 = ws.receive_json()
+            assert msg2["type"] == "status"
+            assert msg2["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_ignores_statuses_of_another_task(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield ("00000000-0000-4000-8000-000000000009", "user-123", SessionState(step="review", name="Other"))
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            assert ws.receive_json()["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_ignores_statuses_owned_by_another_user(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A task can be watched before its session row exists, so ownership is
+        re-checked on every published status, not only at connect time."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, "other-user", SessionState(step="review", name="Other User Session"))
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            assert ws.receive_json()["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_does_not_poll_the_session_when_subscribed(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            await asyncio.Event().wait()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+
+        with self._watched_socket(published_statuses) as (ws, get_state):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            reads = get_state.await_count
+            time.sleep(1.2)
+
+            assert get_state.await_count == reads
+            get_state.assert_awaited_with(task_id=self.TASK_ID, user_id="user-123")
+
+    @pytest.mark.asyncio
+    async def test_websocket_snapshots_the_state_after_subscribing(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A transition committed while the connection was being set up must not
+        be lost: the snapshot is read only once the subscription is live."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            await asyncio.Event().wait()
+            yield (self.TASK_ID, "user-123", SessionState(step="completed", name="Test Session"))
+
+        read_count = 0
+
+        async def session_states(task_id: str, user_id: str | None = None):
+            nonlocal read_count
+            read_count += 1
+            step = "initial" if read_count == 1 else "completed"
+            return SessionState(step=step, name="Test Session")
+
+        with self._watched_socket(published_statuses, session_hook=session_states) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "completed"
 
     @pytest.mark.asyncio
     async def test_websocket_closes_when_session_deleted(
         self,
         mock_create_linear_ticket: AsyncMock,
     ):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            log_dir = Path(tmpdir)
-            session_dir = log_dir / "sessions"
-            session_dir.mkdir(parents=True, exist_ok=True)
-            log_file = session_dir / f"{self.TASK_ID}.log"
-            log_file.touch()
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, "user-123", deleted_session_state())
+            await asyncio.Event().wait()
 
-            step_call_count = 0
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
 
-            async def mock_step_side_effect(task_id: str, user_id: str | None = None):
-                nonlocal step_call_count
-                step_call_count += 1
-                if step_call_count <= 2:
-                    return SessionState(step="initial", name="Test Session")
-                return None
+            msg2 = ws.receive_json()
+            assert msg2["type"] == "status"
+            assert msg2["data"]["step"] == "deleted"
 
-            with (
-                patch("demetra.api.watcher.LOG_DIR", log_dir),
-                patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock) as mock_get_user,
-                patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock) as mock_step,
-                patch("demetra.api.watcher.asyncio.sleep", new_callable=AsyncMock),
-            ):
-                mock_get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
-                mock_step.side_effect = mock_step_side_effect
+    @pytest.mark.asyncio
+    async def test_websocket_polls_the_session_when_the_broker_is_unavailable(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        async def failing_statuses(*, on_ready=None):
+            raise RedisError("broker down")
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
 
-                with TestClient(app).websocket_connect(
-                    f"{self.WS_PATH}?task_id={self.TASK_ID}",
-                    cookies={"auth_token": "valid_token"},
-                ) as ws:
-                    msg1 = ws.receive_json()
-                    assert msg1["type"] == "status"
-                    assert msg1["data"]["step"] == "initial"
+        step_call_count = 0
 
-                    msg2 = ws.receive_json()
-                    assert msg2["type"] == "status"
-                    assert msg2["data"]["step"] == "deleted"
+        async def session_states(task_id: str, user_id: str | None = None):
+            nonlocal step_call_count
+            step_call_count += 1
+            step = "initial" if step_call_count <= 2 else "build"
+            return SessionState(step=step, name="Test Session")
+
+        with self._watched_socket(failing_statuses, broker_down=True, session_hook=session_states) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+
+            msg2 = ws.receive_json()
+            assert msg2["type"] == "status"
+            assert msg2["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_closes_when_the_session_is_deleted_while_connecting(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A session deleted after the ownership check must end the stream, since
+        its deletion publication can precede the subscription being registered."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            await asyncio.Event().wait()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+
+        read_count = 0
+
+        async def session_states(task_id: str, user_id: str | None = None):
+            nonlocal read_count
+            read_count += 1
+            return SessionState(step="initial", name="Test Session") if read_count == 1 else None
+
+        with self._watched_socket(published_statuses, session_hook=session_states) as (ws, _):
+            msg = ws.receive_json()
+            assert msg["type"] == "status"
+            assert msg["data"]["step"] == "deleted"
+
+    @pytest.mark.asyncio
+    async def test_websocket_polls_when_the_subscription_never_becomes_ready(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A broker that accepts the connection but never completes SUBSCRIBE must
+        still produce updates instead of a permanently stale stream."""
+
+        async def stalled_statuses(*, on_ready=None):
+            await asyncio.Event().wait()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+
+        step_call_count = 0
+
+        async def session_states(task_id: str, user_id: str | None = None):
+            nonlocal step_call_count
+            step_call_count += 1
+            step = "initial" if step_call_count <= 2 else "build"
+            return SessionState(step=step, name="Test Session")
+
+        with (
+            patch("demetra.api.watcher.SUBSCRIPTION_READY_TIMEOUT", 0.05),
+            self._watched_socket(stalled_statuses, broker_down=True, session_hook=session_states) as (ws, _),
+        ):
+            assert ws.receive_json()["data"]["step"] == "initial"
+
+            msg2 = ws.receive_json()
+            assert msg2["type"] == "status"
+            assert msg2["data"]["step"] == "build"
 
     @pytest.mark.asyncio
     async def test_websocket_stops_streaming_when_client_disconnects(self):
@@ -316,10 +477,17 @@ class TestWatcherLogsWebSocket:
             log_file = session_dir / f"{self.TASK_ID}.log"
             log_file.write_text("test log line\n")
 
+            async def published_statuses(*, on_ready=None):
+                if on_ready is not None:
+                    on_ready()
+                await asyncio.Event().wait()
+                yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+
             with (
                 patch("demetra.api.watcher.LOG_DIR", log_dir),
                 patch("demetra.api.watcher.get_current_user", new_callable=AsyncMock) as mock_get_user,
                 patch("demetra.api.watcher.get_session_state", new_callable=AsyncMock) as mock_step,
+                patch("demetra.api.watcher.subscribe_session_statuses", published_statuses),
             ):
                 mock_get_user.return_value = UserResponse(id="user-123", github_username="testuser", role="admin")
                 mock_step.return_value = SessionState(step="initial", name="Test Session")

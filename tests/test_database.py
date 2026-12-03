@@ -4,10 +4,13 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from demetra.library.models import ModelPrice, TokenUsage, ToolUsage
 from demetra.services.persistence.database import (
     _get_feedback_loops,
+    claim_session_for_resume,
+    create_chat,
     create_project,
     create_session,
     delete_session,
@@ -1291,6 +1294,128 @@ class TestUpdateSessionIsResearch:
 
         assert session.is_research is True
         assert session.step == "initial"
+
+
+class TestSessionStatusBroadcast:
+    @pytest.mark.asyncio
+    async def test_step_write_broadcasts_the_committed_state(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await update_session_step(task_id=db_task_id, step="build")
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["task_id"] == db_task_id
+        assert published.kwargs["state"].step == "build"
+
+    @pytest.mark.asyncio
+    async def test_step_write_survives_a_broadcast_read_failure(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+
+        with patch(
+            "demetra.services.persistence.database.get_session_state",
+            new_callable=AsyncMock,
+            side_effect=SQLAlchemyError("pool timeout"),
+        ):
+            await update_session_step(task_id=db_task_id, step="build")
+
+        state = await get_session_state(db_task_id)
+        assert state is not None
+        assert state.step == "build"
+
+    @pytest.mark.asyncio
+    async def test_recording_a_step_broadcasts_the_fresh_feedback_loops(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+        await record_session_step(task_id=db_task_id, step="review", repeat=True)
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await record_session_step(task_id=db_task_id, step="build", repeat=True)
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["state"].feedback_loops == {"review": 1, "test": 0}
+
+    @pytest.mark.asyncio
+    async def test_agent_invocation_broadcasts_the_session_state(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await record_agent_invocation(
+                task_id=db_task_id,
+                step="build",
+                session_id=db_session_id,
+                usage=TokenUsage(input=1000),
+            )
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["task_id"] == db_task_id
+
+    @pytest.mark.asyncio
+    async def test_creating_a_pending_session_broadcasts_the_initial_status(self, db_task_id: str, db_session_id: str):
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, user_id="owner-user")
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["task_id"] == db_task_id
+        assert published.kwargs["user_id"] == "owner-user"
+        assert published.kwargs["state"].step == "initial"
+
+    @pytest.mark.asyncio
+    async def test_creating_a_chat_broadcasts_the_initial_status(self, tmp_path: Path):
+        project = await create_project(
+            user_id=str(uuid4()),
+            name=f"broadcast-{uuid4().hex[:8]}",
+            repository_url="https://github.com/acme/demo.git",
+            repository_owner="acme",
+            repository_name="demo",
+            local_path=str(tmp_path / "checkout"),
+        )
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            chat = await create_chat(
+                user_id="owner-user",
+                project_id=project["id"],
+                title="Broadcast chat",
+                description="Body",
+            )
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["task_id"] == chat.id
+        assert published.kwargs["state"].step == "initial"
+
+    @pytest.mark.asyncio
+    async def test_claiming_a_resumed_session_broadcasts_the_reset_step(self, db_task_id: str, db_session_id: str):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, user_id="owner-user")
+        await update_session_step(task_id=db_task_id, step="awaiting_input")
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            assert await claim_session_for_resume(task_id=db_task_id) is True
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args
+        assert published is not None
+        assert published.kwargs["state"].step == "initial"
 
 
 class TestSessionIdNormalization:

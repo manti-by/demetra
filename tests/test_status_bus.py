@@ -1,0 +1,206 @@
+import json
+from dataclasses import asdict
+from unittest.mock import MagicMock, patch
+
+from redis.exceptions import RedisError
+
+from demetra.library.models import SessionState
+from demetra.services.persistence.status_bus import (
+    SOCKET_TIMEOUT,
+    connection,
+    decode_status,
+    deleted_session_state,
+    encode_status,
+    publish_session_status,
+    subscribe_session_statuses,
+)
+from demetra.settings import REDIS_URL, STATUS_BUS_CHANNEL
+
+
+class FakePubSub:
+    def __init__(self, messages: list[dict]) -> None:
+        self.messages = list(messages)
+        self.channel: str | None = None
+        self.closed = False
+
+    async def subscribe(self, channel: str) -> None:
+        self.channel = channel
+
+    async def get_message(self, *, ignore_subscribe_messages: bool, timeout: float | None) -> dict | None:
+        if not self.messages:
+            return None
+        return self.messages.pop(0)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeAsyncClient:
+    def __init__(self, pubsub: FakePubSub) -> None:
+        self.pubsub_instance = pubsub
+        self.closed = False
+
+    def pubsub(self) -> FakePubSub:
+        return self.pubsub_instance
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class TestEncodeStatus:
+    def test_encodes_the_task_id_its_owner_and_the_state(self):
+        state = SessionState(step="build", name="Test Session", is_research=True)
+
+        payload = json.loads(encode_status(task_id="TASK-1", user_id="user-1", state=state))
+
+        assert payload == {"task_id": "TASK-1", "user_id": "user-1", "state": asdict(state)}
+
+    def test_encodes_an_ownerless_session(self):
+        payload = json.loads(encode_status(task_id="TASK-1", user_id=None, state=SessionState(step="plan", name="")))
+
+        assert payload["user_id"] is None
+
+    def test_deleted_state_is_the_step_the_frontend_closes_on(self):
+        assert deleted_session_state() == SessionState(step="deleted", name="")
+
+
+class TestDecodeStatus:
+    def test_decodes_a_payload_encoded_by_the_publisher(self):
+        state = SessionState(step="review", name="Test Session", feedback_loops={"review": 2, "test": 1})
+
+        assert decode_status(encode_status(task_id="TASK-1", user_id="user-1", state=state)) == (
+            "TASK-1",
+            "user-1",
+            state,
+        )
+
+    def test_decodes_bytes_payloads(self):
+        state = SessionState(step="plan", name="Test Session")
+        payload = encode_status(task_id="TASK-1", user_id=None, state=state)
+
+        assert decode_status(payload.encode()) == ("TASK-1", None, state)
+
+    def test_discards_invalid_json(self):
+        assert decode_status("{not json") is None
+
+    def test_discards_payloads_without_a_task_id_or_state(self):
+        assert decode_status(json.dumps({"state": {"step": "plan"}})) is None
+        assert decode_status(json.dumps({"task_id": "TASK-1"})) is None
+        assert decode_status(json.dumps(["TASK-1"])) is None
+
+    def test_discards_a_state_that_is_not_a_mapping(self):
+        assert decode_status(json.dumps({"task_id": "TASK-1", "state": "build"})) is None
+
+    def test_discards_a_state_without_a_step(self):
+        assert decode_status(json.dumps({"task_id": "TASK-1", "state": {"name": "Test"}})) is None
+
+    def test_ignores_fields_a_newer_publisher_may_add(self):
+        payload = json.dumps(
+            {"task_id": "TASK-1", "user_id": "user-1", "state": {"step": "build", "name": "Test", "extra": 1}}
+        )
+
+        assert decode_status(payload) == ("TASK-1", "user-1", SessionState(step="build", name="Test"))
+
+    def test_defaults_missing_optional_state_fields(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "feedback_loops": {"review": "2"}}})
+
+        assert decode_status(payload) == (
+            "TASK-1",
+            None,
+            SessionState(step="build", name="", feedback_loops={"review": 2, "test": 0}),
+        )
+
+    def test_defaults_unreadable_feedback_loops(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "feedback_loops": {"review": "x"}}})
+
+        assert decode_status(payload) == ("TASK-1", None, SessionState(step="build", name=""))
+
+
+class TestConnectionTimeouts:
+    def test_the_publisher_client_bounds_both_socket_operations(self):
+        kwargs = connection.connection_pool.connection_kwargs
+
+        assert kwargs["socket_connect_timeout"] == SOCKET_TIMEOUT
+        assert kwargs["socket_timeout"] == SOCKET_TIMEOUT
+
+
+class TestPublishSessionStatus:
+    async def test_publishes_the_encoded_state_on_the_status_channel(self):
+        state = SessionState(step="build", name="Test Session")
+
+        with patch("demetra.services.persistence.status_bus.connection") as connection:
+            await publish_session_status(task_id="TASK-1", user_id="user-1", state=state)
+
+        expected = encode_status(task_id="TASK-1", user_id="user-1", state=state)
+        connection.publish.assert_called_once_with(STATUS_BUS_CHANNEL, expected)
+
+    async def test_a_broker_failure_does_not_fail_the_publisher(self):
+        connection = MagicMock()
+        connection.publish.side_effect = RedisError("broker down")
+
+        with patch("demetra.services.persistence.status_bus.connection", connection):
+            await publish_session_status(
+                task_id="TASK-1", user_id="user-1", state=SessionState(step="build", name="Test Session")
+            )
+
+        connection.publish.assert_called_once()
+
+
+class TestSubscribeSessionStatuses:
+    @staticmethod
+    def _message(task_id: str, state: SessionState, user_id: str | None = "user-1") -> dict:
+        return {"type": "message", "data": encode_status(task_id=task_id, user_id=user_id, state=state)}
+
+    async def test_yields_every_published_status(self):
+        first = self._message("TASK-1", SessionState(step="plan", name="One"))
+        second = self._message("TASK-2", SessionState(step="build", name="Two"))
+        pubsub = FakePubSub([first, second])
+        client = FakeAsyncClient(pubsub)
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = client
+            stream = subscribe_session_statuses()
+            try:
+                assert await anext(stream) == ("TASK-1", "user-1", SessionState(step="plan", name="One"))
+                assert await anext(stream) == ("TASK-2", "user-1", SessionState(step="build", name="Two"))
+            finally:
+                await stream.aclose()
+
+        client_class.from_url.assert_called_once_with(
+            url=REDIS_URL, decode_responses=True, socket_connect_timeout=SOCKET_TIMEOUT
+        )
+        assert pubsub.channel == STATUS_BUS_CHANNEL
+        assert pubsub.closed is True
+        assert client.closed is True
+
+    async def test_skips_corrupt_payloads_instead_of_ending_the_subscription(self):
+        pubsub = FakePubSub(
+            [
+                {"type": "message", "data": "{not json"},
+                self._message("TASK-1", SessionState(step="review", name="One")),
+            ]
+        )
+        client = FakeAsyncClient(pubsub)
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = client
+            stream = subscribe_session_statuses()
+            try:
+                assert await anext(stream) == ("TASK-1", "user-1", SessionState(step="review", name="One"))
+            finally:
+                await stream.aclose()
+
+    async def test_a_broker_failure_propagates_to_the_subscriber(self):
+        class FailingPubSub(FakePubSub):
+            async def subscribe(self, channel: str) -> None:
+                raise RedisError("broker down")
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = FakeAsyncClient(FailingPubSub([]))
+            stream = subscribe_session_statuses()
+            try:
+                await anext(stream)
+            except RedisError:
+                pass
+            else:
+                raise AssertionError("a broker failure must reach the subscriber")
