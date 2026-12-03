@@ -10,6 +10,8 @@ from demetra.services.persistence.database import (
     get_project_environments,
     get_session,
     get_user_environments_decrypted,
+    record_session_step,
+    update_session_step,
 )
 from demetra.services.runtime.project import setup_project_venv
 from demetra.services.runtime.tui import print_message
@@ -163,7 +165,9 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
 
     Loads the session and project, creates a worktree for the PR head branch,
     fetches unresolved review threads, runs the fix agent, commits and pushes,
-    and posts a summary comment.
+    and posts a summary comment. The session reports ``build`` while the run is
+    active and returns to its previous step when it stops, so an open pull
+    request stays ``completed``.
 
     Args:
         task_id: The Linear task identifier.
@@ -180,23 +184,32 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
         return False
 
     await setup_session_logging(task_id=session.task_id)
+    previous_step = session.step
 
-    logger.info(f"Starting review fixes workflow for PR #{pr_number} in {full_name}")
-
-    project_data = await get_project_by_id_system(project_id=project_id)
-    if not project_data:
-        logger.error(f"Project not found for project_id: {project_id}")
-        return False
-
-    project = Project(**project_data)
-    project.local_path = Path(project.local_path)
-    project.environment = await get_project_environments(project_id=project.id, user_id=project.user_id)
-    if project.user_id:
-        project.user_environment = await get_user_environments_decrypted(user_id=project.user_id)
-
+    project: Project | None = None
     worktree_path = None
     environment = None
     try:
+        # The build status marks the fix as running and is restored in the
+        # finally block, so every exit path — including a missing project or a
+        # project/environment load failure — leaves the session on the step it
+        # had before instead of reading as an active build forever.
+        await update_session_step(task_id=task_id, step="build")
+        await record_session_step(task_id=task_id, step="build")
+
+        logger.info(f"Starting review fixes workflow for PR #{pr_number} in {full_name}")
+
+        project_data = await get_project_by_id_system(project_id=project_id)
+        if not project_data:
+            logger.error(f"Project not found for project_id: {project_id}")
+            return False
+
+        project = Project(**project_data)
+        project.local_path = Path(project.local_path)
+        project.environment = await get_project_environments(project_id=project.id, user_id=project.user_id)
+        if project.user_id:
+            project.user_environment = await get_user_environments_decrypted(user_id=project.user_id)
+
         await setup_project_venv(project=project)
         environment = SessionEnvironment(
             project_environment=project.environment, user_environment=project.user_environment
@@ -267,7 +280,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
 
         await capture_agent_session(
             task_id=task_id,
-            step="review_fixes",
+            step="build",
             target_path=worktree_path,
             task_title=f"{task_id} - review fixes #{pr_number}",
             environment=environment,
@@ -334,7 +347,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
         return False
 
     finally:
-        if worktree_path:
+        if worktree_path and project is not None:
             try:
                 await git_worktree_remove(
                     target_path=project.local_path,
@@ -345,3 +358,8 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
                 )
             except (OSError, RuntimeError):
                 logger.warning(msg=f"Failed to clean up worktree at {worktree_path}")
+        # The build status marks the fix as running; once it stopped, the
+        # session reports the step it had before so an open pull request stays
+        # completed (and can still be promoted to merged) instead of reading as
+        # active forever.
+        await update_session_step(task_id=task_id, step=previous_step)

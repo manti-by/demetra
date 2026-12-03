@@ -136,8 +136,9 @@ _Newest first._
 
 ## By topic
 
-### Workflow orchestration & agents (27 pages)
+### Workflow orchestration & agents (28 pages)
 
+- [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-326: Drop worktree and a session delete](pages/2026-11-27-mnt-326-drop-worktree-and-session-delete.md)
 - [Fix uncommitted wiki writes in merge, rebase and review-fixes workflows](pages/2026-11-27-fix-followup-workflow-wiki-writes.md)
 - [MNT-322: Run CI after merge](pages/2026-11-26-mnt-322-run-ci-after-merge.md)
@@ -166,8 +167,9 @@ _Newest first._
 - [Plan loop resolve agent received truncated context](pages/2026-08-04-fix-resolve-agent-truncated-context.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (21 pages)
+### React frontend / UI (22 pages)
 
+- [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-329 — Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md)
 - [Session list split into active, completed and backlog sections](pages/2026-11-15-session-list-three-sections.md)

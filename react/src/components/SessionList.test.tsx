@@ -441,7 +441,7 @@ describe('SessionList', () => {
     expect(screen.getByText('No matching sessions')).toBeInTheDocument();
   });
 
-  describe('active, completed and backlog blocks', () => {
+  describe('active and backlog blocks', () => {
     const makeBlockSession = (
       taskId: string,
       name: string,
@@ -466,7 +466,7 @@ describe('SessionList', () => {
         />,
       );
 
-    it('groups sessions into active, completed and backlog sections', () => {
+    it('groups sessions into active and backlog sections', () => {
       const { container } = renderList([
         makeBlockSession('task-done', 'completed session', 'completed'),
         makeBlockSession('task-failed', 'failed session', 'failed'),
@@ -491,7 +491,6 @@ describe('SessionList', () => {
         'session-section-header',
         'session-item',
         'session-item',
-        'session-section-header',
         'session-item',
         'session-item',
       ]);
@@ -502,21 +501,29 @@ describe('SessionList', () => {
       ).toEqual([
         'active session',
         'completed session',
-        'research session',
         'failed session',
+        'research session',
         'stale session',
       ]);
       expect(screen.getByText('Active')).toBeInTheDocument();
-      expect(screen.getByText('Completed')).toBeInTheDocument();
       expect(screen.getByText('Backlog')).toBeInTheDocument();
+      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
       expect(
         Array.from(list.querySelectorAll('.session-section-count')).map(
           (node) => node.textContent,
         ),
-      ).toEqual(['1', '2', '2']);
+      ).toEqual(['1', '4']);
     });
 
-    it('omits the completed and backlog sections when only the active block has sessions', () => {
+    it('keeps a merged session in the backlog', () => {
+      renderList([makeBlockSession('task-merged', 'merged session', 'merged')]);
+
+      expect(screen.getByText('No active sessions')).toBeInTheDocument();
+      expect(screen.getByText('Backlog')).toBeInTheDocument();
+      expect(screen.getByText('merged session')).toBeInTheDocument();
+    });
+
+    it('omits the backlog section when only the active block has sessions', () => {
       const { container } = renderList([
         makeBlockSession('task-1', 'odin', 'build'),
       ]);
@@ -577,7 +584,7 @@ describe('SessionList', () => {
       expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
     });
 
-    it('splits the filtered sessions, so a search that hides every completed session drops the header', () => {
+    it('splits the filtered sessions, so a search that hides every backlog session drops the header', () => {
       renderList([
         makeBlockSession('task-active', 'odin', 'build', {
           updated_at: daysAgo(1),
@@ -585,13 +592,13 @@ describe('SessionList', () => {
         makeBlockSession('task-done', 'amon-ra', 'completed'),
       ]);
 
-      expect(screen.getByText('Completed')).toBeInTheDocument();
+      expect(screen.getByText('Backlog')).toBeInTheDocument();
 
       fireEvent.change(screen.getByPlaceholderText('Search sessions...'), {
         target: { value: 'odin' },
       });
 
-      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
+      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
       expect(screen.getByText('odin')).toBeInTheDocument();
       expect(screen.queryByText('amon-ra')).not.toBeInTheDocument();
     });

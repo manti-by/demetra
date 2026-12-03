@@ -6,15 +6,20 @@ import pytest
 from demetra.library.models import DonePollCursor
 from demetra.services.daemons.status import (
     MERGED_FROM_STEPS,
+    MERGED_PR_FROM_STEPS,
     get_done_issue_ids,
     is_mergeable_step,
+    mark_open_pr_sessions_merged,
     mark_sessions_merged,
     poll_done_issues,
+    poll_merged_pull_requests,
 )
 from demetra.services.linear.graphql import get_query
 from demetra.services.persistence.database import (
+    create_project,
     get_session,
     get_session_history,
+    update_session_pr_link,
     update_session_step,
     update_session_step_with_history,
     upsert_pending_session,
@@ -186,3 +191,175 @@ class TestPollDoneIssues:
             await poll_done_issues()
 
         assert cursor.updated_since is None
+
+
+async def _open_pr_session(task_id: str, *, step: str = "completed", repository: str = "owner/repo") -> None:
+    owner, name = repository.split("/")
+    project = await create_project(
+        user_id="user-1",
+        name=f"project-{name}",
+        repository_url=f"https://github.com/{owner}/{name}.git",
+        repository_owner=owner,
+        repository_name=name,
+    )
+    await upsert_pending_session(
+        task_id=task_id,
+        session_id=None,
+        name="Test",
+        project_id=project["id"],
+        user_id="user-1",
+        kind="linear",
+    )
+    await update_session_pr_link(task_id=task_id, pr_link=f"https://github.com/{owner}/{name}/pull/42")
+    await update_session_step(task_id=task_id, step=step)
+
+
+class TestMarkOpenPrSessionsMerged:
+    @pytest.mark.asyncio
+    async def test_promotes_a_session_whose_pull_request_is_merged(self, setup_test_db):
+        await _open_pr_session("task-merged")
+
+        promoted = await mark_open_pr_sessions_merged(
+            sessions=[{"task_id": "task-merged", "pr_link": "https://github.com/owner/repo/pull/42"}],
+            merged_urls={"https://github.com/owner/repo/pull/42"},
+        )
+
+        assert promoted == 1
+        session = await get_session(task_id="task-merged")
+        assert session is not None
+        assert session.step == "merged"
+        assert "merged" in [row.step for row in await get_session_history(task_id="task-merged")]
+
+    @pytest.mark.asyncio
+    async def test_leaves_a_session_whose_pull_request_is_open(self, setup_test_db):
+        await _open_pr_session("task-open")
+
+        promoted = await mark_open_pr_sessions_merged(
+            sessions=[{"task_id": "task-open", "pr_link": "https://github.com/owner/repo/pull/42"}],
+            merged_urls={"https://github.com/owner/repo/pull/7"},
+        )
+
+        assert promoted == 0
+        session = await get_session(task_id="task-open")
+        assert session is not None
+        assert session.step == "completed"
+
+    @pytest.mark.asyncio
+    async def test_promotes_a_session_that_is_resolving_a_conflict(self, setup_test_db):
+        await _open_pr_session("task-rebase", step="rebase")
+
+        promoted = await mark_open_pr_sessions_merged(
+            sessions=[{"task_id": "task-rebase", "pr_link": "https://github.com/owner/repo/pull/42"}],
+            merged_urls={"https://github.com/owner/repo/pull/42"},
+        )
+
+        assert promoted == 1
+        session = await get_session(task_id="task-rebase")
+        assert session is not None
+        assert session.step == "merged"
+
+    @pytest.mark.asyncio
+    async def test_keeps_a_failed_session(self, setup_test_db):
+        await _open_pr_session("task-failed", step="failed")
+
+        promoted = await mark_open_pr_sessions_merged(
+            sessions=[{"task_id": "task-failed", "pr_link": "https://github.com/owner/repo/pull/42"}],
+            merged_urls={"https://github.com/owner/repo/pull/42"},
+        )
+
+        assert promoted == 0
+        session = await get_session(task_id="task-failed")
+        assert session is not None
+        assert session.step == "failed"
+
+    def test_the_source_steps_cover_the_runs_that_hold_a_pull_request(self):
+        assert MERGED_PR_FROM_STEPS == {"completed", "merge", "rebase"}
+
+
+class TestPollMergedPullRequests:
+    @pytest.mark.asyncio
+    async def test_reads_each_repository_once(self, setup_test_db):
+        await _open_pr_session("task-a", repository="owner/repo")
+        await _open_pr_session("task-b", repository="owner/repo")
+
+        with (
+            patch(
+                "demetra.services.daemons.status.get_open_pr_sessions",
+                new_callable=AsyncMock,
+                return_value=[
+                    {
+                        "task_id": "task-a",
+                        "pr_link": "https://github.com/owner/repo/pull/1",
+                        "repository_owner": "owner",
+                        "repository_name": "repo",
+                    },
+                    {
+                        "task_id": "task-b",
+                        "pr_link": "https://github.com/owner/repo/pull/2",
+                        "repository_owner": "owner",
+                        "repository_name": "repo",
+                    },
+                ],
+            ),
+            patch(
+                "demetra.services.daemons.status.get_merged_pr_urls",
+                new_callable=AsyncMock,
+                return_value=["https://github.com/owner/repo/pull/1"],
+            ) as mock_merged,
+        ):
+            await poll_merged_pull_requests()
+
+        mock_merged.assert_awaited_once()
+        assert mock_merged.await_args_list[0].kwargs["full_name"] == "owner/repo"
+        assert mock_merged.await_args_list[0].kwargs["pr_links"] == [
+            "https://github.com/owner/repo/pull/1",
+            "https://github.com/owner/repo/pull/2",
+        ]
+        merged = await get_session(task_id="task-a")
+        assert merged is not None
+        assert merged.step == "merged"
+        opened = await get_session(task_id="task-b")
+        assert opened is not None
+        assert opened.step == "completed"
+
+    @pytest.mark.asyncio
+    async def test_skips_a_repository_whose_read_fails(self, setup_test_db):
+        await _open_pr_session("task-failing")
+
+        with (
+            patch(
+                "demetra.services.daemons.status.get_open_pr_sessions",
+                new_callable=AsyncMock,
+                return_value=[
+                    {
+                        "task_id": "task-failing",
+                        "pr_link": "https://github.com/owner/repo/pull/1",
+                        "repository_owner": "owner",
+                        "repository_name": "repo",
+                    },
+                ],
+            ),
+            patch(
+                "demetra.services.daemons.status.get_merged_pr_urls",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch("demetra.services.daemons.status.mark_open_pr_sessions_merged", new_callable=AsyncMock) as mock_mark,
+        ):
+            await poll_merged_pull_requests()
+
+        mock_mark.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_does_nothing_without_candidates(self):
+        with (
+            patch(
+                "demetra.services.daemons.status.get_open_pr_sessions",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch("demetra.services.daemons.status.get_merged_pr_urls", new_callable=AsyncMock) as mock_merged,
+        ):
+            await poll_merged_pull_requests()
+
+        mock_merged.assert_not_awaited()

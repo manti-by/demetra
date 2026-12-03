@@ -29,6 +29,7 @@ class TestWatcher:
             "linear_todo": WATCHER_POLL_INTERVAL,
             "linear_done": WATCHER_POLL_INTERVAL,
             "github_notifications": LISTENER_POLL_INTERVAL,
+            "github_merged_prs": LISTENER_POLL_INTERVAL,
             "deploy": DEPLOY["poll_interval"],
         }
 

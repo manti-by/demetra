@@ -15,13 +15,20 @@ class TestBuildSources:
             "linear_todo": WATCHER_POLL_INTERVAL,
             "linear_done": WATCHER_POLL_INTERVAL,
             "github_notifications": LISTENER_POLL_INTERVAL,
+            "github_merged_prs": LISTENER_POLL_INTERVAL,
             "deploy": DEPLOY["poll_interval"],
         }
 
     def test_the_registry_covers_the_three_merged_sources_and_the_status_listener(self):
         names = {source.name for source in build_sources()}
 
-        assert names == {"linear_todo", "linear_done", "github_notifications", "deploy"}
+        assert names == {
+            "linear_todo",
+            "linear_done",
+            "github_notifications",
+            "github_merged_prs",
+            "deploy",
+        }
 
 
 class TestDaemonLoop:

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from demetra.library.models import LinearTask
+from demetra.library.models import LinearTask, SessionResumeState
 from demetra.services.daemons.watcher import process_tasks
 from demetra.services.runtime.project import parse_github_url
 from demetra.services.runtime.tui import print_message
@@ -92,8 +92,31 @@ class TestWatcherService:
             yield mock
 
     @pytest.fixture(autouse=True)
+    def mock_get_session_steps(self):
+        with patch(
+            "demetra.services.daemons.watcher.get_session_steps",
+            new_callable=AsyncMock,
+            return_value={},
+        ) as mock:
+            yield mock
+
+    @pytest.fixture(autouse=True)
     def mock_update_session_step(self):
         with patch("demetra.services.daemons.watcher.update_session_step", new_callable=AsyncMock) as mock:
+            yield mock
+
+    @pytest.fixture(autouse=True)
+    def mock_get_sessions_awaiting_resume(self):
+        with patch(
+            "demetra.services.daemons.watcher.get_sessions_awaiting_resume",
+            new_callable=AsyncMock,
+            return_value={},
+        ) as mock:
+            yield mock
+
+    @pytest.fixture(autouse=True)
+    def mock_clear_session_build_plan(self):
+        with patch("demetra.services.daemons.watcher.clear_session_build_plan", new_callable=AsyncMock) as mock:
             yield mock
 
     @pytest.fixture(autouse=True)
@@ -209,6 +232,58 @@ class TestWatcherService:
         mock_delay_run_workflow.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_process_tasks_keeps_an_exhausted_session_parked_for_revalidation(
+        self,
+        faker,
+        mock_get_pending_session_task_ids,
+        mock_upsert_pending_session,
+        mock_resolve_linear_state,
+        mock_update_ticket_status,
+        mock_delay_run_workflow,
+        mock_get_exhausted_session_task_ids,
+        mock_reset_run_attempts,
+        mock_update_session_step,
+        mock_get_session_steps,
+        mock_get_sessions_awaiting_resume,
+    ):
+        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
+        mock_get_exhausted_session_task_ids.return_value = {task.id}
+        mock_get_session_steps.return_value = {task.id: "awaiting_input"}
+        mock_get_sessions_awaiting_resume.return_value = {
+            task.id: SessionResumeState(step="awaiting_input", has_build_plan=False, posted_to_linear=False),
+        }
+
+        await process_tasks(tasks=[task])
+
+        mock_reset_run_attempts.assert_awaited_once_with(task_id=task.id)
+        mock_update_session_step.assert_awaited_once_with(task_id=task.id, step="plan")
+        mock_delay_run_workflow.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_process_tasks_resets_an_exhausted_session_in_another_step(
+        self,
+        faker,
+        mock_get_pending_session_task_ids,
+        mock_upsert_pending_session,
+        mock_resolve_linear_state,
+        mock_update_ticket_status,
+        mock_delay_run_workflow,
+        mock_get_exhausted_session_task_ids,
+        mock_reset_run_attempts,
+        mock_update_session_step,
+        mock_get_session_steps,
+    ):
+        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
+        mock_get_exhausted_session_task_ids.return_value = {task.id}
+        mock_get_session_steps.return_value = {task.id: "failed"}
+
+        await process_tasks(tasks=[task])
+
+        mock_reset_run_attempts.assert_awaited_once_with(task_id=task.id)
+        mock_update_session_step.assert_awaited_once_with(task_id=task.id, step="initial")
+        mock_delay_run_workflow.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_process_tasks_does_not_reset_without_recorded_exhaustion(
         self,
         faker,
@@ -228,4 +303,54 @@ class TestWatcherService:
 
         mock_reset_run_attempts.assert_not_awaited()
         mock_update_session_step.assert_not_awaited()
+        mock_delay_run_workflow.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_process_tasks_replans_a_parked_session_without_approval(
+        self,
+        faker,
+        mock_get_pending_session_task_ids,
+        mock_upsert_pending_session,
+        mock_resolve_linear_state,
+        mock_update_ticket_status,
+        mock_delay_run_workflow,
+        mock_get_sessions_awaiting_resume,
+        mock_clear_session_build_plan,
+        mock_update_session_step,
+    ):
+        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
+        mock_resolve_linear_state.return_value = "in-progress-state"
+        mock_get_sessions_awaiting_resume.return_value = {
+            task.id: SessionResumeState(step="awaiting_input", has_build_plan=True, posted_to_linear=False),
+        }
+
+        await process_tasks(tasks=[task])
+
+        mock_clear_session_build_plan.assert_awaited_once_with(task_id=task.id)
+        mock_update_session_step.assert_awaited_once_with(task_id=task.id, step="plan")
+        mock_delay_run_workflow.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_process_tasks_resumes_an_approved_parked_session_at_build(
+        self,
+        faker,
+        mock_get_pending_session_task_ids,
+        mock_upsert_pending_session,
+        mock_resolve_linear_state,
+        mock_update_ticket_status,
+        mock_delay_run_workflow,
+        mock_get_sessions_awaiting_resume,
+        mock_clear_session_build_plan,
+        mock_update_session_step,
+    ):
+        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
+        mock_resolve_linear_state.return_value = "in-progress-state"
+        mock_get_sessions_awaiting_resume.return_value = {
+            task.id: SessionResumeState(step="awaiting_input", has_build_plan=True, posted_to_linear=True),
+        }
+
+        await process_tasks(tasks=[task])
+
+        mock_clear_session_build_plan.assert_not_awaited()
+        mock_update_session_step.assert_awaited_once_with(task_id=task.id, step="build")
         mock_delay_run_workflow.assert_awaited_once()

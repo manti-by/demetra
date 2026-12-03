@@ -48,6 +48,21 @@ async def _extract_errors(
     return "\n".join(f"{i + 1}. {finding}" for i, finding in enumerate(findings))
 
 
+async def _mark_step(task_id: str, step: str, *, status: str | None = None) -> None:
+    """Advance the session step, keeping a pinned status when one is given.
+
+    The merge and rebase workflows report their own status for the whole run,
+    so their CI phases must not overwrite it with ``build``, ``lint`` or
+    ``test`` while they execute.
+
+    Args:
+        task_id: The task identifier.
+        step: The step being run.
+        status: The session status to report instead of ``step``, if any.
+    """
+    await update_session_step(task_id=task_id, step=status or step)
+
+
 async def run_lint_and_test(
     target_path: Path,
     *,
@@ -55,6 +70,7 @@ async def run_lint_and_test(
     task_id: str | None = None,
     environment: SessionEnvironment | None = None,
     full_suite: bool = False,
+    step: str | None = None,
 ) -> tuple[bool, str | None]:
     """Run the optional ruff and pytest steps over a project directory.
 
@@ -70,6 +86,8 @@ async def run_lint_and_test(
         environment: The resolved session environment forwarded to the subprocess
             and to the error-extraction LLM call.
         full_suite: Run the whole pytest suite instead of only the last failures.
+        step: Optional session status to report instead of ``lint`` or ``test``,
+            used by the merge and rebase workflows.
 
     Returns:
         tuple[bool, str | None]: Whether a step failed, and the failure
@@ -81,7 +99,7 @@ async def run_lint_and_test(
     ):
         print_message("Running RUFF linter", style="heading")
         if task_id:
-            await update_session_step(task_id=task_id, step="lint")
+            await _mark_step(task_id=task_id, step="lint", status=step)
             await record_session_step(task_id=task_id, step="lint", repeat=True)
 
         await run_ruff_format(target_path=target_path, environment=environment)
@@ -91,7 +109,7 @@ async def run_lint_and_test(
             errors = await _extract_errors(ruff_result, source="ruff", task_id=task_id, environment=environment)
             print_message(errors, style="info")
             if task_id:
-                await update_session_step(task_id=task_id, step="lint")
+                await _mark_step(task_id=task_id, step="lint", status=step)
             return True, errors
 
     if (
@@ -100,7 +118,7 @@ async def run_lint_and_test(
     ):
         print_message("Running PYTESTs", style="heading")
         if task_id:
-            await update_session_step(task_id=task_id, step="test")
+            await _mark_step(task_id=task_id, step="test", status=step)
             await record_session_step(task_id=task_id, step="test", repeat=True)
 
         pytest_exit_code, pytest_result, _ = await run_pytests(
@@ -111,11 +129,11 @@ async def run_lint_and_test(
             errors = await _extract_errors(pytest_result, source="pytest", task_id=task_id, environment=environment)
             print_message(errors, style="info")
             if task_id:
-                await update_session_step(task_id=task_id, step="lint")
+                await _mark_step(task_id=task_id, step="lint", status=step)
             return True, errors
 
     if task_id:
-        await update_session_step(task_id=task_id, step="lint")
+        await _mark_step(task_id=task_id, step="lint", status=step)
     return False, None
 
 
@@ -152,13 +170,16 @@ async def run_ci_loop(
     task_title: str,
     session_id: str | None = None,
     environment: SessionEnvironment | None = None,
+    step: str | None = None,
 ) -> bool:
     """Run lint and tests, feeding failures back to the build agent.
 
     Tickets and chats share the session step as their status, so a repair round
-    marks the session ``build``. At most ``MAX_ATTEMPTS["ci"]`` repair rounds run,
-    and the last repair is rechecked before the budget is declared exhausted. The
-    whole pytest suite runs on every check, so a repair that breaks a previously
+    marks the session ``build`` unless the caller pins a status of its own —
+    the merge and rebase workflows report ``merge`` and ``rebase`` for their
+    whole run. At most ``MAX_ATTEMPTS["ci"]`` repair rounds run, and the last
+    repair is rechecked before the budget is declared exhausted. The whole
+    pytest suite runs on every check, so a repair that breaks a previously
     passing test is caught instead of being hidden by last-failed mode. A failed
     check with no captured output is still a failure: the build agent gets a
     generic prompt instead of an empty task.
@@ -171,11 +192,12 @@ async def run_ci_loop(
         task_title: Unique session title used for the agent invocation.
         session_id: Optional opencode session id to resume.
         environment: The resolved session environment.
+        step: Optional session status to report instead of ``build``.
 
     Returns:
         bool: True when lint and tests pass, False when the budget is exhausted.
     """
-    await update_session_step(task_id=task_id, step="build")
+    await _mark_step(task_id=task_id, step="build", status=step)
 
     for attempt in range(MAX_ATTEMPTS["ci"] + 1):
         has_errors, errors = await run_lint_and_test(
@@ -184,9 +206,10 @@ async def run_ci_loop(
             task_id=task_id,
             environment=environment,
             full_suite=True,
+            step=step,
         )
         if not has_errors:
-            await update_session_step(task_id=task_id, step="build")
+            await _mark_step(task_id=task_id, step="build", status=step)
             await _commit_and_push_ci_fixes(
                 target_path=target_path,
                 branch_name=branch_name,
@@ -200,7 +223,7 @@ async def run_ci_loop(
         if attempt == MAX_ATTEMPTS["ci"]:
             break
 
-        await update_session_step(task_id=task_id, step="build")
+        await _mark_step(task_id=task_id, step="build", status=step)
         await record_session_step(task_id=task_id, step="build", repeat=True)
 
         print_message("Running BUILD agent", style="heading")
@@ -240,6 +263,6 @@ async def run_ci_loop(
             project_id=project_id,
         )
 
-    await update_session_step(task_id=task_id, step="build")
+    await _mark_step(task_id=task_id, step="build", status=step)
     print_message(f"CI budget exhausted after {MAX_ATTEMPTS['ci']} repair attempts.", style="warning")
     return False
