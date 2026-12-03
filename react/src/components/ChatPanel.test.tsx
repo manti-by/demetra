@@ -7,6 +7,8 @@ import {
   postChatMessage,
   postQuestionAnswer,
   rerunChat,
+  runChat,
+  updateChat,
   type ChatDetail,
   type ChatMessage,
   type ChatMessageKind,
@@ -17,6 +19,8 @@ vi.mock(new URL('../services/api.ts', import.meta.url).pathname, () => ({
   postChatMessage: vi.fn(),
   postQuestionAnswer: vi.fn(),
   rerunChat: vi.fn(),
+  runChat: vi.fn(),
+  updateChat: vi.fn(),
 }));
 
 function makeDetail(overrides: Partial<ChatDetail> = {}): ChatDetail {
@@ -77,6 +81,12 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
     kind: 'message',
     ...overrides,
   };
+}
+
+function draftDetail(): ChatDetail {
+  return makeDetail({
+    session: { step: 'draft', name: 'Add authentication', is_research: false, is_chat: true },
+  });
 }
 
 describe('ChatPanel', () => {
@@ -466,5 +476,64 @@ describe('ChatPanel', () => {
 
     expect(await screen.findByText('Postgres')).toBeInTheDocument();
     expect(screen.getAllByText('Answer').length).toBeGreaterThan(0);
+  });
+
+  it('renders an editable form for a draft chat', async () => {
+    vi.mocked(getChat).mockResolvedValue(draftDetail());
+
+    const { container } = render(<ChatPanel taskId="CH-1" />);
+
+    expect(await screen.findByLabelText('Title')).toHaveValue('Add authentication');
+    expect(screen.getByLabelText('Description')).toHaveValue('Wire up login');
+    expect(screen.getByLabelText('Tags')).toHaveValue('Backend');
+    expect(container.querySelector('.chat-description')).toBeNull();
+  });
+
+  it('saves the draft fields and refreshes the chat', async () => {
+    vi.mocked(getChat).mockResolvedValue(draftDetail());
+    vi.mocked(updateChat).mockResolvedValue(makeDetail().chat);
+
+    render(<ChatPanel taskId="CH-1" />);
+
+    const title = await screen.findByLabelText('Title');
+    fireEvent.change(title, { target: { value: 'Renamed chat' } });
+    fireEvent.change(screen.getByLabelText('Description'), {
+      target: { value: 'New description' },
+    });
+    fireEvent.change(screen.getByLabelText('Tags'), {
+      target: { value: 'Frontend, Backend' },
+    });
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() => {
+      expect(updateChat).toHaveBeenCalledWith('CH-1', {
+        title: 'Renamed chat',
+        description: 'New description',
+        tags: ['Frontend', 'Backend'],
+      });
+    });
+  });
+
+  it('offers Run only for a draft chat and starts it', async () => {
+    vi.mocked(getChat).mockResolvedValue(draftDetail());
+    vi.mocked(runChat).mockResolvedValue({ started: true });
+
+    render(<ChatPanel taskId="CH-1" />);
+
+    fireEvent.click(await screen.findByText('Run'));
+    await waitFor(() => {
+      expect(runChat).toHaveBeenCalledWith('CH-1');
+    });
+    expect(screen.queryByText('Re-run')).not.toBeInTheDocument();
+  });
+
+  it('renders neither the editor nor Run for a non-draft chat', async () => {
+    vi.mocked(getChat).mockResolvedValue(makeDetail());
+
+    render(<ChatPanel taskId="CH-1" />);
+
+    expect(await screen.findByText('Wire up login')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
+    expect(screen.queryByText('Run')).not.toBeInTheDocument();
   });
 });

@@ -909,7 +909,7 @@ class TestSessionStatusBroadcast:
         assert published.kwargs["state"].step == "initial"
 
     @pytest.mark.asyncio
-    async def test_creating_a_chat_broadcasts_the_initial_status(self, tmp_path: Path):
+    async def test_creating_a_chat_broadcasts_the_draft_status(self, tmp_path: Path):
         project = await create_project(
             user_id=str(uuid4()),
             name=f"broadcast-{uuid4().hex[:8]}",
@@ -933,7 +933,7 @@ class TestSessionStatusBroadcast:
         published = mock_publish.await_args
         assert published is not None
         assert published.kwargs["task_id"] == chat.id
-        assert published.kwargs["state"].step == "initial"
+        assert published.kwargs["state"].step == "draft"
 
     @pytest.mark.asyncio
     async def test_claiming_a_resumed_session_broadcasts_the_reset_step(self, db_task_id: str, db_session_id: str):

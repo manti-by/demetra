@@ -13,6 +13,7 @@ from demetra.library.types import FeedbackLoops, OpenRouterConfig, WaitlistStatu
 
 
 StepType = Literal[
+    "draft",
     "initial",
     "plan",
     "research",
@@ -188,6 +189,13 @@ class CreateChat:
     description: str
     project_id: str
     tags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class UpdateChat:
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
 
 
 @dataclass

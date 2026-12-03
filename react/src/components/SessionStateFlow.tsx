@@ -55,6 +55,7 @@ export const RESEARCH_FLOW: FlowNode[] = [
 ];
 
 export const BUILD_FLOW: FlowNode[] = [
+  { key: "draft", label: "Draft", steps: ["draft"], tone: "warning" },
   { key: "linear", label: "Linear", steps: ["initial"], tone: "warning" },
   {
     key: "plan",
