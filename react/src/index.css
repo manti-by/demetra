@@ -4,6 +4,8 @@
    ────────────────────────────────────────────────────────── */
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
+
   /* Surface ladder */
   --color-canvas: #0c0e0d;
   --color-surface-1: #0f110f;
@@ -12,7 +14,7 @@
 
   /* Borders */
   --color-border: #23252a;
-  --color-border-strong: #34343a;
+  --color-border-strong: #1a1a1a;
 
   /* Text */
   --color-text-primary: #f7f8f8;
@@ -39,7 +41,7 @@
   --color-overlay: rgba(12, 13, 14, 0.7);
 
   /* Typography */
-  --font-ui: "DM Sans", -apple-system, "BlinkMacSystemFont", "Segoe UI", "Roboto", sans-serif;
+  --font-ui: "Helvetica Neue", -apple-system, "BlinkMacSystemFont", "Segoe UI", "Roboto", sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
 
   /* Radii — smaller, tighter */
@@ -53,6 +55,8 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
+
   /* Surface ladder */
   --color-canvas: #f5f5f4;
   --color-surface-1: #efefee;

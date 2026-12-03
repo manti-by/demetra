@@ -279,7 +279,6 @@ export function ChatPanel({
             </div>
 
             <div className="chat-description">
-              <span className="chat-description-label">Description</span>
               <MarkdownContent
                 content={detail.chat.description}
                 className="chat-description-text chat-markdown"
