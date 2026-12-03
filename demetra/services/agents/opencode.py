@@ -598,6 +598,7 @@ async def opencode_build_agent(
     environment: SessionEnvironment | None = None,
     fork: bool = False,
     stage: bool = True,
+    agent: str = "build-agent",
 ) -> tuple[int, str, str]:
     """Run the opencode build agent, forbidding commits and pushes.
 
@@ -613,6 +614,8 @@ async def opencode_build_agent(
             to skip the test suite, because it runs concurrently with the tests
             agent in the same worktree. The orchestrator stages the combined
             changes once both agents finish.
+        agent: The build agent definition to run; ``"build-solo-agent"`` when
+            no test plan exists so the fallback agent also writes the tests.
 
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
@@ -631,7 +634,7 @@ async def opencode_build_agent(
         session_id=session_id,
         task_title=task_title,
         model=environment.opencode_build_model if environment is not None else OPENCODE["build_model"],
-        agent="build-agent",
+        agent=agent,
         project_id=project_id,
         environment=environment,
         fork=fork,
@@ -641,8 +644,13 @@ async def opencode_build_agent(
 
 BUILD_FIX_POLICY = (
     "\n\nFix the feature code so the failing tests pass."
-    "\nYou may edit a test only when the test itself is wrong (a wrong assertion, a wrong expected value, "
-    "or a behaviour the ticket never asked for)."
+    "\nChange feature code only: the tests agent owns the test files and corrects a test that is itself wrong."
+)
+
+TESTS_FIX_POLICY = (
+    "\n\nThe test suite is failing. Correct a failing test only when the test itself is wrong "
+    "(a wrong assertion, a wrong expected value, or a behaviour the ticket never asked for)."
+    "\nWhen the feature is wrong, leave the test alone and say so; the feature agent fixes the feature."
     "\nNever weaken, skip or delete a test just to make the suite pass."
 )
 
@@ -655,11 +663,11 @@ async def opencode_build_fix_agent(
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
 ) -> tuple[int, str, str]:
-    """Run the build agent to fix failing tests, with the test-edit policy.
+    """Run the build agent to fix failing tests, with the feature-edit policy.
 
     Reuses the ``build-agent`` (feature code) so the fix pass keeps the feature
-    agent's permissions and session. The policy permits a test edit only when
-    the test itself is wrong; it never permits weakening a test to pass.
+    agent's permissions and session. The policy confines the run to feature
+    code: a test that is itself wrong is corrected by the tests fix agent.
 
     Args:
         target_path: Directory to run the agent in.
@@ -676,6 +684,42 @@ async def opencode_build_fix_agent(
         target_path=target_path,
         task=f"{task}{BUILD_FIX_POLICY}",
         session_id=session_id,
+        task_title=task_title,
+        project_id=project_id,
+        environment=environment,
+    )
+
+
+async def opencode_tests_fix_agent(
+    target_path: Path,
+    task: str,
+    test_plan: str | None = None,
+    task_title: str | None = None,
+    project_id: str | None = None,
+    environment: SessionEnvironment | None = None,
+) -> tuple[int, str, str]:
+    """Run the tests agent to correct a test that is itself wrong.
+
+    Uses the ``tests-agent`` so the run keeps the tests agent's test-only
+    permission: it can correct a wrong assertion or expected value, but the
+    policy forbids weakening, skipping or deleting a test to make the suite
+    pass, and forbids touching feature code.
+
+    Args:
+        target_path: Directory to run the agent in.
+        task: The task prompt carrying the extracted test errors.
+        test_plan: Optional test plan the tests were written from.
+        task_title: Optional session title.
+        project_id: Optional project id used for OS env opt-in tokens.
+        environment: Optional resolved env layer overriding the model.
+
+    Returns:
+        tuple[int, str, str]: Exit code, stdout and stderr of the run.
+    """
+    context = f"{test_plan}\n\nFailing tests:\n{task}" if test_plan else f"Failing tests:\n{task}"
+    return await opencode_tests_agent(
+        target_path=target_path,
+        task=f"{context}{TESTS_FIX_POLICY}",
         task_title=task_title,
         project_id=project_id,
         environment=environment,

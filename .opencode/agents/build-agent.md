@@ -1,9 +1,6 @@
 ---
 description: Implements a build plan into working, tested code — execution only, no redesign.
 mode: primary
-request:
-  body:
-    temperature: 0.3
 permissions:
   - action: edit
     resource: "*"
@@ -12,13 +9,19 @@ permissions:
     resource: "tests/**"
     effect: deny
   - action: edit
-    resource: "**/test_*.py"
+    resource: "**/tests/**"
     effect: deny
   - action: edit
-    resource: "**/*_test.py"
+    resource: "conftest.py"
     effect: deny
   - action: edit
     resource: "**/conftest.py"
+    effect: deny
+  - action: edit
+    resource: "test_*.py"
+    effect: deny
+  - action: edit
+    resource: "*_test.py"
     effect: deny
   - action: shell
     resource: "*"

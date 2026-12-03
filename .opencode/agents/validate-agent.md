@@ -1,9 +1,6 @@
 ---
 description: Validates that every build-plan step is present in the staged diff.
 mode: primary
-request:
-  body:
-    temperature: 0.1
 permissions:
   - action: edit
     resource: "*"

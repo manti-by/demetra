@@ -1,9 +1,6 @@
 ---
 description: Turns a ticket's acceptance criteria into a test plan of test-case specifications.
 mode: primary
-request:
-  body:
-    temperature: 0.3
 permissions:
   - action: edit
     resource: "*"

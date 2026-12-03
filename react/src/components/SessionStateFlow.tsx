@@ -59,7 +59,7 @@ export const BUILD_FLOW: FlowNode[] = [
   {
     key: "plan",
     label: "Plan",
-    steps: ["plan", "awaiting_input"],
+    steps: ["plan", "awaiting_input", "test_plan"],
     tone: "warning",
   },
   { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent" },

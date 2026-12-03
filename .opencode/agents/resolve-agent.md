@@ -1,9 +1,6 @@
 ---
 description: Answers open plan questions by inspecting the codebase as ground truth.
 mode: primary
-request:
-  body:
-    temperature: 0.2
 permissions:
   - action: edit
     resource: "*"

@@ -1,9 +1,6 @@
 ---
 description: Investigates the repository and produces a concrete, buildable implementation plan.
 mode: primary
-request:
-  body:
-    temperature: 0.4
 permissions:
   - action: edit
     resource: "*"

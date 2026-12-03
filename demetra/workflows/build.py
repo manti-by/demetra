@@ -12,6 +12,7 @@ from demetra.services.agents.opencode import (
     opencode_compact_session,
     opencode_supports_compaction,
     opencode_tests_agent,
+    opencode_tests_fix_agent,
 )
 from demetra.services.persistence.database import (
     increment_review_attempts,
@@ -96,8 +97,12 @@ async def run_feature_and_tests_agents(
     ownership is disjoint by permission: the tests agent may only write test
     paths and the feature agent may not. Both runs are awaited before either
     result is inspected; a non-zero exit from either raises a typed agent error.
-    Without a test plan there is nothing for the tests agent to implement, so a
-    single feature agent runs instead and stages its own work.
+    Without a test plan the fallback ``build-solo-agent`` implements the feature
+    and its tests together, so test ownership stays with an agent that can edit
+    test files and the regular build agent still never writes them. On a later
+    iteration the tests agent receives the active feedback on top of the test
+    plan, so a review or validate comment that asks for a test change reaches the
+    agent allowed to make it.
 
     Args:
         context: The workflow context.
@@ -120,21 +125,23 @@ async def run_feature_and_tests_agents(
     test_plan = context.session.test_plan if context.session is not None else None
 
     if not test_plan:
-        # Without a test plan there is nothing for the tests agent to implement,
-        # so the build runs as a single feature agent and stages its own work.
+        # Without a test plan there is nothing for the dedicated tests agent to
+        # implement, so the fallback solo agent implements the feature and its
+        # tests together; the feature-only build agent never writes tests.
         print_message("Running BUILD agent", style="heading")
         exit_code, stdout, stderr = await opencode_build_agent(
             target_path=context.worktree_path,
-            task=build_plan,
+            task=f"{build_plan}\n\nNo test plan was produced for this build: also write the tests it implies.",
             session_id=context.session_id,
             task_title=context.task.full_title,
             project_id=context.project.id,
             environment=context.environment,
             fork=fork,
+            agent="build-solo-agent",
         )
         if exit_code != 0:
             raise agent_failure_error(
-                agent="build-agent",
+                agent="build-solo-agent",
                 exit_code=exit_code,
                 stdout=stdout,
                 stderr=stderr,
@@ -156,6 +163,10 @@ async def run_feature_and_tests_agents(
         return history
 
     print_message("Running BUILD and TESTS agents", style="heading")
+    # On a later iteration the feature agent receives the review, validate or
+    # lint feedback; the tests agent receives the same feedback on top of the
+    # test plan so test-file changes reach the only agent allowed to make them.
+    tests_task = test_plan if is_first_build else f"{test_plan}\n\nFeedback to apply to the tests:\n{build_plan}"
     futures = {
         "build-agent": asyncio.ensure_future(
             opencode_build_agent(
@@ -172,7 +183,7 @@ async def run_feature_and_tests_agents(
         "tests-agent": asyncio.ensure_future(
             opencode_tests_agent(
                 target_path=context.worktree_path,
-                task=test_plan,
+                task=tests_task,
                 task_title=tests_title,
                 project_id=context.project.id,
                 environment=context.environment,
@@ -181,10 +192,16 @@ async def run_feature_and_tests_agents(
         ),
     }
     failure: BaseException | None = None
-    _, pending = await asyncio.wait(futures.values(), return_when=asyncio.FIRST_EXCEPTION)
-    for future in pending:
-        future.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
+    tasks = list(futures.values())
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        # ``asyncio.wait`` does not cancel the tasks it leaves pending, so a
+        # cancelled parent would let an agent run on after the build exits.
+        # Cancel and join every task before the cancellation propagates.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     results: dict[str, tuple[int, str, str]] = {}
     for name, future in futures.items():
@@ -239,12 +256,13 @@ async def run_feature_and_tests_agents(
 async def run_build_fix_pass(context: Context) -> bool:
     """Run the suite after the concurrent build and fix failing tests.
 
-    Runs the test suite, extracts the actionable errors and re-invokes the
-    feature agent with them. The task text carries the test-edit policy: the
-    agent may edit a test only when the test itself is wrong, never to weaken a
-    test to make it pass. Repeats up to ``MAX_ATTEMPTS["build_fix"]`` times and
-    rechecks after the last fix. Budget exhaustion is reported but does not
-    abort the workflow; the caller's validate/review/lint loop continues.
+    Runs the test suite, extracts the actionable errors, and re-invokes the
+    feature agent with them. The feature agent only changes feature code: a test
+    that is itself wrong is corrected by the tests agent, whose policy permits a
+    correction but never a weakened, skipped or deleted test. Repeats up to
+    ``MAX_ATTEMPTS["build_fix"]`` times and rechecks after the last fix. Budget
+    exhaustion is reported but does not abort the workflow; the caller's
+    validate/review/lint loop continues.
 
     Args:
         context: The workflow context.
@@ -253,9 +271,9 @@ async def run_build_fix_pass(context: Context) -> bool:
         bool: True when the suite passes, False when the fix budget is spent.
 
     Raises:
-        AgentFailureError: When the fix agent's output matches a known failure
-            signature.
-        BuildError: When the fix agent exits with an unclassified error.
+        AgentFailureError: When either fix agent's output matches a known
+            failure signature.
+        BuildError: When either fix agent exits with an unclassified error.
     """
     attempts = MAX_ATTEMPTS["build_fix"]
     for attempt in range(attempts + 1):
@@ -302,6 +320,37 @@ async def run_build_fix_pass(context: Context) -> bool:
             session_id=context.session_id,
             environment=context.environment,
             invoked_at=invoked_at,
+        )
+
+        tests_title = f"{context.task.full_title} - fix tests"
+        test_plan = context.session.test_plan if context.session is not None else None
+        print_message(
+            f"Running TESTS agent to correct a wrong test (attempt {attempt + 1}/{attempts})", style="heading"
+        )
+        tests_invoked_at = int(time.time() * 1000)
+        exit_code, stdout, stderr = await opencode_tests_fix_agent(
+            target_path=context.worktree_path,
+            task=errors,
+            test_plan=test_plan,
+            task_title=tests_title,
+            project_id=context.project.id,
+            environment=context.environment,
+        )
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent="tests-agent",
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
+        await capture_agent_session(
+            task_id=context.task.id,
+            step="fix",
+            target_path=context.worktree_path,
+            task_title=tests_title,
+            environment=context.environment,
+            invoked_at=tests_invoked_at,
         )
 
     print_message(f"Fix pass exhausted after {attempts} attempts, continuing to validation.", style="warning")
@@ -459,6 +508,7 @@ async def run_build_step(build_plan: str, context: Context) -> None:
             session_id=context.session_id,
             task_id=context.task.id,
             environment=context.environment,
+            full_suite=True,
         )
         if has_errors and lint_result:
             current_task = lint_result

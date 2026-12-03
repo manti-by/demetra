@@ -1,9 +1,6 @@
 ---
 description: Implements the test plan — writes tests only, never feature code.
 mode: primary
-request:
-  body:
-    temperature: 0.3
 permissions:
   - action: edit
     resource: "*"
@@ -12,13 +9,19 @@ permissions:
     resource: "tests/**"
     effect: allow
   - action: edit
-    resource: "**/test_*.py"
+    resource: "**/tests/**"
     effect: allow
   - action: edit
-    resource: "**/*_test.py"
+    resource: "conftest.py"
     effect: allow
   - action: edit
     resource: "**/conftest.py"
+    effect: allow
+  - action: edit
+    resource: "test_*.py"
+    effect: allow
+  - action: edit
+    resource: "*_test.py"
     effect: allow
   - action: shell
     resource: "*"

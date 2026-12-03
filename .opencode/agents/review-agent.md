@@ -1,9 +1,6 @@
 ---
 description: Reviews staged code changes and flags high-severity correctness, security, and data-safety issues.
 mode: primary
-request:
-  body:
-    temperature: 0.1
 permissions:
   - action: edit
     resource: "*"

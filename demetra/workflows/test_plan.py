@@ -118,9 +118,11 @@ async def run_test_plan_step(context: Context, task: str | None = None) -> str |
 
     The test-plan agent runs from a fresh session, derives test-case
     specifications from the ticket's acceptance criteria, and writes them to a
-    test-plan artifact file. The plan is persisted on the session and posted as
-    a ticket comment exactly once: a retry sees the posted flag and does not
-    re-post.
+    test-plan artifact file. Any plan from an earlier run is cleared first, so a
+    failed regeneration cannot leave the build reading specifications that
+    belong to a previous build plan. The plan is persisted on the session and
+    posted as a ticket comment exactly once: a retry sees the posted flag and
+    does not re-post.
 
     Args:
         context: The workflow context.
@@ -135,6 +137,10 @@ async def run_test_plan_step(context: Context, task: str | None = None) -> str |
             failure signature.
         PlanError: When the test-plan agent exits with an unclassified error.
     """
+    if context.session is not None:
+        context.session.test_plan = None
+    await update_session_test_plan(task_id=context.task.id, test_plan=None)
+
     test_plan = await _run_test_plan_agent(context=context, task=task or context.task.text)
     if test_plan is None:
         print_message("Test-plan agent produced no plan after all attempts.", style="error")

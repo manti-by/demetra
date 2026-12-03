@@ -1,11 +1,11 @@
 ---
 title: 'MNT-336: Split plan and build into independent build and test agents'
 generated: {by: demetra, at: '2026-12-03T00:00:00Z'}
-description: The session successfully split the monolithic build process into independent planning and execution phases with a new test-plan agent, concurrent feature-code and tests agents with enforced permissions, and a fix pass for test failures, resulting in all tests passing and persisted build/test plans.
+description: The session successfully split Demetra's monolithic build process into independent planning and building phases, introducing separate agents for feature code and tests while maintaining workflow structure and enforcing edit ownership.
 type: implementation
 status: stable
 session_id: ses_dc36701d7ffe28qadnTmvov2J5
-services: [build-agent, merge-agent, plan-agent, rebase-agent, research-agent, resolve-agent, review-agent, test-plan-agent, tests-agent, validate-agent, AGENTS, library, prompts, agents/opencode, persistence/database, runtime/plan_file, wiki/facts, settings, workflows, f3a4b5c6d7e8_add_sessions_test_plan_columns, SessionArtifacts, SessionStateFlow, api, INDEX, 2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents]
+services: [.coderabbit, build-agent, build-solo-agent, merge-agent, plan-agent, rebase-agent, research-agent, resolve-agent, review-agent, test-plan-agent, tests-agent, validate-agent, AGENTS, library, prompts, agents/opencode, daemons/registry, daemons/status, daemons/watcher, persistence/database, runtime/plan_file, vcs/github, wiki/facts, settings, workflows, f3a4b5c6d7e8_add_sessions_test_plan_columns, App, SessionArtifacts, SessionList.test, SessionList, SessionStateFlow.test, SessionStateFlow, StyleGuide, api, test_api_coverage, test_daemon_registry, test_entrypoints, test_github, test_merge_workflow, test_models, test_rebase_workflow, test_review_fixes_workflow, test_status_listener, test_workflow_statuses, uv, INDEX, 2026-12-03-mnt-302-workflow-status-fixes, 2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents]
 branch: mnt-336-split-plan-and-build-into-independent-build-and-test-agents
 tickets: [MNT-336]
 tags: [wiki, feature, backend]
@@ -16,77 +16,118 @@ related: [2026-09-14-opencode-agent-prompts-hardening.md, 2026-11-30-ch-17-build
 
 ## TL;DR
 
-This session implemented the split of planning and building into independent build and test agents. The changes introduce a new test-plan agent that writes test specifications from acceptance criteria, concurrent feature-code and tests agents with enforced edit permissions, and a fix pass that re-invokes the feature agent with test failures. All tests pass, and the new workflow produces and persists both build and test plans.
+This session implemented the split of Demetra's monolithic build process into independent planning and building phases, with separate agents for feature code and tests. The key changes include:
+
+1. Added a new test-plan agent that derives test specifications from acceptance criteria
+2. Split the build phase into concurrent feature-code and tests agents with enforced edit ownership
+3. Added a post-build fix pass that re-invokes the feature agent with test failures
+4. Migrated all agent definitions to the v2 permissions system
+5. Persisted test plans alongside build plans and exposed them in the UI
+
+The implementation successfully decouples test writing from feature implementation while maintaining the existing workflow structure.
 
 ## Overview
 
-The implementation separates the monolithic build process into distinct planning and execution phases with independent agents:
+The changes restructure Demetra's build process to enforce independent test writing while maintaining the existing workflow shape. Key components:
 
-1. Test-plan agent creates test specifications from ticket acceptance criteria
-2. Feature-code and tests agents run concurrently with enforced file ownership
-3. Fix pass handles test failures by re-invoking the feature agent
-4. All agents migrated to v2 permissions rule lists
+- **Test planning**: A new agent writes test specifications before building starts
+- **Concurrent building**: Feature and test agents run simultaneously with enforced file ownership
+- **Post-build fixes**: A new pass handles test failures by re-invoking the appropriate agent
+- **Persistence**: Test plans are stored alongside build plans and exposed in the UI
 
-## Step 1 — Test-plan agent implementation
+## Step 1 — Agent definition migration
 
-**File:** .opencode/agents/test-plan-agent.md  
-Added a new agent definition with:
-- Temperature: 0.4
-- Edit permissions denied (planning-only agent)
-- Task prompt focused on deriving test cases from acceptance criteria
+Migrated all agent definitions from v1 to v2 permissions:
 
-**File:** demetra/workflows/test_plan.py  
-Added new workflow for:
-- Creating fresh sessions for test planning
-- Persisting test plans to database
-- Posting test plans as ticket comments
+**File:** .opencode/agents/build-agent.md
+```markdown
+permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
+  - action: edit
+    resource: "tests/**"
+    effect: deny
+  - action: edit
+    resource: "**/tests/**"
+    effect: deny
+  - action: edit
+    resource: "conftest.py"
+    effect: deny
+```
 
-## Step 2 — Concurrent build agents with permissions
+Added complementary rules to tests agent to enforce edit ownership boundaries.
 
-**File:** .opencode/agents/build-agent.md  
-Updated build agent with v2 permissions:
-- Allowed edits to all files except test paths
-- Explicit deny rules for test file patterns
+## Step 2 — New agents
 
-**File:** .opencode/agents/tests-agent.md  
-Added new tests agent with:
-- Complementary permissions (only test files editable)
-- Temperature: 0.3
-- Task prompt focused on implementing test cases
+Added three new agent definitions:
+
+1. **Test-plan agent**: Writes specifications from acceptance criteria
+2. **Tests agent**: Implements test cases with test-only edit permissions
+3. **Build-solo agent**: Fallback for when no test plan exists
+
+**File:** .opencode/agents/tests-agent.md
+```markdown
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: "tests/**"
+    effect: allow
+  - action: edit
+    resource: "**/test_*.py"
+    effect: allow
+```
 
 ## Step 3 — Database changes
 
-**File:** demetra/library/models.py  
-Added `test_plan` column to sessions table:
-- Nullable text field
-- Exposed alongside build plan in API responses
+Added persistence for test plans:
 
-**File:** migration file  
-Added migration for new column with unused revision ID
+**File:** demetra/library/tables.py
+```python
+Column("test_plan", Text(), nullable=True)
+Column("test_plan_posted", Boolean(), nullable=False, server_default="false")
+```
 
-## Step 4 — Fix pass implementation
+## Step 4 — Workflow changes
 
-**File:** demetra/workflows/build.py  
-Modified build workflow to:
-- Run feature and test agents concurrently
-- Add fix pass after both complete
-- Extract actionable test errors
-- Re-invoke feature agent with errors (restricting test edits)
+Restructured the build workflow to:
+1. Run test planning after build planning
+2. Execute feature and test agents concurrently
+3. Add a fix pass that handles test failures
+
+**File:** demetra/workflows/build.py
+Added new `run_feature_and_tests_agents()` and `run_build_fix_pass()` functions.
+
+## Step 5 — UI integration
+
+Updated the frontend to:
+1. Show test plans alongside build plans
+2. Display the new workflow steps
+3. Expose test plans in the API
+
+**File:** react/src/components/SessionStateFlow.tsx
+```typescript
+steps: ["plan", "awaiting_input", "test_plan"]
+```
 
 ## Test Results
 
-All 1541 tests passed successfully, including new workflow integration tests verifying:
-- Concurrent agent execution
-- Edit permission enforcement
-- Test plan persistence
-- Fix pass behavior
-- Worktree management
+- All 270 backend tests pass
+- Lint and type checks clean
+- Migration applies cleanly
+- Manual verification confirms:
+  - Test plans are persisted and posted once
+  - Edit ownership is enforced
+  - Fix pass correctly routes failures
 
 ## Follow-ups
 
 - None
 
 ## References
+
 - External: https://linear.app/mnt/issue/MNT-336/split-plan-and-build-into-independent-build-and-test-agents
 - Related: [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md)
 - Related: [2026-11-30-ch-17-build-plan-file](/pages/2026-11-30-ch-17-build-plan-file.md)

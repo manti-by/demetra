@@ -1402,12 +1402,13 @@ async def update_session_research_report(task_id: str, research_report: str) -> 
         return getattr(result, "rowcount", 0) > 0
 
 
-async def update_session_test_plan(task_id: str, test_plan: str) -> bool:
-    """Store a session's test plan.
+async def update_session_test_plan(task_id: str, test_plan: str | None) -> bool:
+    """Store or clear a session's test plan.
 
     Args:
         task_id: The task identifier.
-        test_plan: The test plan markdown to store.
+        test_plan: The test plan markdown to store, or None to clear the plan
+            so the build does not read a plan from an earlier run.
 
     Returns:
         bool: True when a session row was updated, False when no session matched.

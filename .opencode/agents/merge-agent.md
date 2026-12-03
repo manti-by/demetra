@@ -1,9 +1,6 @@
 ---
 description: Resolves git merge conflicts and stages the resolved files.
 mode: subagent
-request:
-  body:
-    temperature: 0.1
 permissions:
   - action: edit
     resource: "*"
