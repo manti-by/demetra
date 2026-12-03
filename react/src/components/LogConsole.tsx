@@ -7,6 +7,7 @@ const MAX_LOGS = 200;
 const RECONNECT_BASE_DELAY = 1000;
 const RECONNECT_MAX_DELAY = 30000;
 const RECONNECT_JITTER = 0.25;
+const PERMANENT_CLOSE_CODES = new Set([4000, 4001, 4003, 4004]);
 
 function generateId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -160,13 +161,17 @@ export function LogConsole({
 
       ws.onopen = () => {
         reconnectAttempt = 0;
+        // The server replays the recent history on every connection, so the
+        // previous buffer is dropped before it to avoid duplicating lines.
+        setLogs([]);
         setConnected(true);
       };
       ws.onclose = (event) => {
         setConnected(false);
-        if (event.code >= 4000 && event.code < 5000) {
-          // The endpoint rejects permanently (auth, ownership, stream error)
-          // with a 4xxx code; retrying would loop forever.
+        if (PERMANENT_CLOSE_CODES.has(event.code)) {
+          // The endpoint rejects permanently (invalid task id, auth, ownership)
+          // with a 4xxx code; retrying would loop forever. A 4002 stream error
+          // is transient and retries with the backoff below.
           streamEnded = true;
         }
         scheduleReconnect();

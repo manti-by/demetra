@@ -25,6 +25,7 @@ class FakePubSub:
 
     async def subscribe(self, channel: str) -> None:
         self.channel = channel
+        self.messages.insert(0, {"type": "subscribe", "channel": channel, "data": 1})
 
     async def get_message(self, *, ignore_subscribe_messages: bool, timeout: float | None) -> dict | None:
         if not self.messages:
@@ -60,6 +61,13 @@ class TestEncodeStatus:
 
         assert payload["user_id"] is None
 
+    def test_the_encoded_state_carries_its_revision(self):
+        state = SessionState(step="build", name="Test Session", revision=42)
+
+        payload = json.loads(encode_status(task_id="TASK-1", user_id="user-1", state=state))
+
+        assert payload["state"]["revision"] == 42
+
     def test_deleted_state_is_the_step_the_frontend_closes_on(self):
         assert deleted_session_state() == SessionState(step="deleted", name="")
 
@@ -79,6 +87,22 @@ class TestDecodeStatus:
         payload = encode_status(task_id="TASK-1", user_id=None, state=state)
 
         assert decode_status(payload.encode()) == ("TASK-1", None, state)
+
+    def test_round_trips_the_revision(self):
+        state = SessionState(step="review", name="Test Session", revision=1234)
+
+        decoded = decode_status(encode_status(task_id="TASK-1", user_id="user-1", state=state))
+
+        assert decoded is not None
+        assert decoded[2].revision == 1234
+
+    def test_defaults_an_unreadable_revision(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "revision": "later"}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert decoded[2].revision == 0
 
     def test_discards_invalid_json(self):
         assert decode_status("{not json") is None
@@ -189,6 +213,31 @@ class TestSubscribeSessionStatuses:
                 assert await anext(stream) == ("TASK-1", "user-1", SessionState(step="review", name="One"))
             finally:
                 await stream.aclose()
+
+    async def test_signals_readiness_only_after_redis_confirms_the_subscription(self):
+        events: list[str] = []
+
+        class RecordingPubSub(FakePubSub):
+            async def get_message(self, *, ignore_subscribe_messages: bool, timeout: float | None) -> dict | None:
+                message = await super().get_message(
+                    ignore_subscribe_messages=ignore_subscribe_messages, timeout=timeout
+                )
+                if message is not None and message["type"] == "subscribe":
+                    events.append("confirmed")
+                return message
+
+        pubsub = RecordingPubSub([self._message("TASK-1", SessionState(step="plan", name="One"))])
+        client = FakeAsyncClient(pubsub)
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = client
+            stream = subscribe_session_statuses(on_ready=lambda: events.append("ready"))
+            try:
+                assert await anext(stream) == ("TASK-1", "user-1", SessionState(step="plan", name="One"))
+            finally:
+                await stream.aclose()
+
+        assert events == ["confirmed", "ready"]
 
     async def test_a_broker_failure_propagates_to_the_subscriber(self):
         class FailingPubSub(FakePubSub):

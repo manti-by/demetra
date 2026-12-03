@@ -368,6 +368,66 @@ describe('LogConsole', () => {
     vi.unstubAllGlobals();
   });
 
+  it('retries after a recoverable stream error', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerClose(4002);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(2);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces the buffered logs when the socket reconnects', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerOpen();
+    });
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'log', data: { text: 'replayed line' } }),
+      );
+    });
+    expect(screen.getByText('replayed line')).toBeInTheDocument();
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    act(() => {
+      wsMock.triggerOpen();
+    });
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'log', data: { text: 'replayed line' } }),
+      );
+    });
+
+    expect(screen.getAllByText('replayed line')).toHaveLength(1);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('does not reconnect after being unmounted', () => {
     vi.useFakeTimers();
     const wsMock = createMockWebSocket();

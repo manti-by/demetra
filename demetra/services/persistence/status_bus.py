@@ -72,6 +72,21 @@ def _decode_feedback_loops(raw: Any) -> FeedbackLoops:
         return empty_feedback_loops()
 
 
+def _decode_revision(raw: Any) -> int:
+    """Coerce a published revision, defaulting to zero when it is unusable.
+
+    Args:
+        raw: The value the payload carried under ``revision``.
+
+    Returns:
+        int: The revision, or zero when the value cannot be read.
+    """
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _decode_state(raw: Any) -> SessionState | None:
     """Build a session state from the published mapping.
 
@@ -94,6 +109,7 @@ def _decode_state(raw: Any) -> SessionState | None:
             is_research=bool(raw.get("is_research", False)),
             is_chat=bool(raw.get("is_chat", False)),
             feedback_loops=_decode_feedback_loops(raw.get("feedback_loops")),
+            revision=_decode_revision(raw.get("revision")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -180,9 +196,9 @@ async def subscribe_session_statuses(
     the session state directly.
 
     Args:
-        on_ready: Optional callback invoked once the subscription is live, so a
-            caller can take its snapshot knowing that nothing published from
-            that point on can be missed.
+        on_ready: Optional callback invoked once Redis confirms the subscription,
+            so a caller can take its snapshot knowing that nothing published
+            from that point on can be missed.
 
     Yields:
         tuple[str, str | None, SessionState]: One status, with its task id and owner.
@@ -191,6 +207,10 @@ async def subscribe_session_statuses(
     pubsub = client.pubsub()
     try:
         await pubsub.subscribe(STATUS_BUS_CHANNEL)
+        while True:
+            reply = await pubsub.get_message(ignore_subscribe_messages=False, timeout=None)
+            if reply is not None and reply["type"] == "subscribe":
+                break
         if on_ready is not None:
             on_ready()
         while True:

@@ -309,7 +309,65 @@ class TestWatcherLogsWebSocket:
             assert ws.receive_json()["data"]["step"] == "build"
 
     @pytest.mark.asyncio
-    async def test_websocket_does_not_poll_the_session_when_subscribed(
+    async def test_websocket_drops_ownerless_statuses(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """An ownerless session is invisible to the user-scoped snapshot, so its
+        status must not reach a socket the snapshot would not have shown it to."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, None, SessionState(step="plan", name="Ownerless Session"))
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            assert ws.receive_json()["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_drops_a_status_published_out_of_order(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A broadcaster that read the session before a fresher one must not move
+        the client backwards when it publishes last."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, "user-123", SessionState(step="completed", name="Test Session", revision=20))
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session", revision=10))
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            assert ws.receive_json()["data"]["step"] == "completed"
+
+    @pytest.mark.asyncio
+    async def test_websocket_keeps_a_newer_status_with_the_same_content(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A same-content status still advances the ordering mark, so a later
+        status with a revision between the two cannot be applied."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session", revision=30))
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session", revision=20))
+            yield (self.TASK_ID, "user-123", SessionState(step="review", name="Test Session", revision=25))
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+            assert ws.receive_json()["data"]["step"] == "build"
+
+    @pytest.mark.asyncio
+    async def test_websocket_does_not_poll_the_session_continuously_when_subscribed(
         self,
         mock_create_linear_ticket: AsyncMock,
     ):
@@ -326,6 +384,39 @@ class TestWatcherLogsWebSocket:
 
             assert get_state.await_count == reads
             get_state.assert_awaited_with(task_id=self.TASK_ID, user_id="user-123")
+
+    @pytest.mark.asyncio
+    async def test_websocket_reconciles_a_lost_publication_while_subscribed(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """A publication lost on the producer side never ends the subscription, so
+        the status is still re-read at the reconciliation cadence."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            await asyncio.Event().wait()
+            yield (self.TASK_ID, "user-123", SessionState(step="build", name="Test Session"))
+
+        step_call_count = 0
+
+        async def session_states(task_id: str, user_id: str | None = None):
+            nonlocal step_call_count
+            step_call_count += 1
+            step = "initial" if step_call_count <= 2 else "build"
+            return SessionState(step=step, name="Test Session")
+
+        with (
+            patch("demetra.api.watcher.STATUS_RECONCILE_TICKS", 1),
+            patch("demetra.api.watcher.LOG_POLL_INTERVAL", 0.02),
+            self._watched_socket(published_statuses, session_hook=session_states) as (ws, _),
+        ):
+            assert ws.receive_json()["data"]["step"] == "initial"
+
+            msg2 = ws.receive_json()
+            assert msg2["type"] == "status"
+            assert msg2["data"]["step"] == "build"
 
     @pytest.mark.asyncio
     async def test_websocket_snapshots_the_state_after_subscribing(

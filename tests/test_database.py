@@ -1418,6 +1418,42 @@ class TestSessionStatusBroadcast:
         assert published.kwargs["state"].step == "initial"
 
 
+class TestSessionStateRevision:
+    @pytest.mark.asyncio
+    async def test_a_fresh_session_carries_a_revision(self):
+        task_id = _unique_task_id()
+        await upsert_pending_session(task_id=task_id, session_id=_unique_session_id())
+
+        state = await get_session_state(task_id)
+
+        assert state is not None
+        assert state.revision > 0
+
+    @pytest.mark.asyncio
+    async def test_a_step_write_advances_the_revision(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+        before = await get_session_state(db_task_id)
+
+        await update_session_step(task_id=db_task_id, step="build")
+        after = await get_session_state(db_task_id)
+
+        assert before is not None and after is not None
+        assert after.revision > before.revision
+
+    @pytest.mark.asyncio
+    async def test_a_history_row_advances_the_revision_without_a_session_write(
+        self, db_task_id: str, db_session_id: str
+    ):
+        await create_session(db_task_id, db_session_id)
+        before = await get_session_state(db_task_id)
+
+        await record_session_step(task_id=db_task_id, step="review", repeat=True)
+        after = await get_session_state(db_task_id)
+
+        assert before is not None and after is not None
+        assert after.revision > before.revision
+
+
 class TestSessionIdNormalization:
     async def _fetch_raw_session_id(self, task_id: str) -> str | None:
         async with get_connection() as connection:

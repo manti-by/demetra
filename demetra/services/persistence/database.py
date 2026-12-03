@@ -1613,6 +1613,9 @@ async def _broadcast_session_state(task_id: str) -> None:
     was persisted. A failed read is therefore logged and dropped, like the
     publish leg.
 
+    The published state carries the revision of the read it was built from, so
+    a subscriber can discard it when a fresher status has already reached it.
+
     Args:
         task_id: The Linear task identifier.
     """
@@ -2091,14 +2094,24 @@ async def invalidate_agent_sessions(task_id: str) -> None:
 async def _session_state_row(task_id: str, user_id: str | None = None):
     """Fetch the session columns a status is derived from, optionally user-scoped.
 
+    The revision is the latest change to the status: the session row's own
+    write time or, when it is newer, the last history row's. A broadcast whose
+    read began earlier therefore carries a lower revision, which lets a
+    subscriber discard a status published after a fresher one.
+
     Args:
         task_id: The Linear task identifier.
         user_id: Optional user id to scope the query to.
 
     Returns:
-        The session row carrying the step, name, research flag, owner and task
-        kind, or None when the session does not exist.
+        The session row carrying the step, name, research flag, owner, task
+        kind and revision, or None when the session does not exist.
     """
+    latest_history = (
+        select(func.max(session_history.c.created_at))
+        .where(session_history.c.task_id == sessions.c.task_id)
+        .scalar_subquery()
+    )
     query = (
         select(
             sessions.c.step,
@@ -2106,6 +2119,9 @@ async def _session_state_row(task_id: str, user_id: str | None = None):
             sessions.c.is_research,
             sessions.c.user_id,
             tasks.c.kind.label("kind"),
+            func.greatest(sessions.c.updated_at, func.coalesce(latest_history, sessions.c.updated_at)).label(
+                "revision"
+            ),
         )
         .join(tasks, tasks.c.id == sessions.c.task_id)
         .where(sessions.c.task_id == task_id)
@@ -2115,6 +2131,21 @@ async def _session_state_row(task_id: str, user_id: str | None = None):
     async with get_connection() as connection:
         result = await connection.execute(query)
         return result.fetchone()
+
+
+def _session_revision(row) -> int:
+    """Return the status revision of a session row in microseconds.
+
+    Args:
+        row: The row returned by :func:`_session_state_row`.
+
+    Returns:
+        int: The row's revision, or zero when it carries no usable timestamp.
+    """
+    revision = getattr(row, "revision", None)
+    if not isinstance(revision, datetime):
+        return 0
+    return int(revision.timestamp()) * 1_000_000 + revision.microsecond
 
 
 def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops]) -> SessionState:
@@ -2134,6 +2165,7 @@ def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops
         is_research=bool(row.is_research),
         is_chat=row.kind == "chat",
         feedback_loops=loops.get(task_id, empty_feedback_loops()),
+        revision=_session_revision(row),
     )
 
 

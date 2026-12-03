@@ -22,6 +22,8 @@ LOG_POLL_INTERVAL = 0.5
 
 STATUS_FALLBACK_TICKS = 2
 
+STATUS_RECONCILE_TICKS = 20
+
 SUBSCRIPTION_READY_TIMEOUT = 5.0
 
 router = APIRouter(prefix="/ws/v1/watcher")
@@ -94,9 +96,10 @@ async def _forward_statuses(
 
     The owner is checked here as well as at connect time: a task can be watched
     before its session row exists, so the connection cannot always settle
-    ownership when it opens, and a status belonging to another user must never
-    reach this socket. An ownerless session carries no user data to protect and
-    is delivered to whoever is watching the task.
+    ownership when it opens, and a status belonging to another user — or to no
+    user at all — must never reach this socket. An ownerless session is invisible
+    to the user-scoped snapshot, so forwarding its status would show the task
+    name and step the snapshot withholds.
 
     Args:
         task_id: The task whose statuses are forwarded.
@@ -108,7 +111,7 @@ async def _forward_statuses(
         async for published_task_id, owner_id, state in subscribe_session_statuses(on_ready=ready.set):
             if published_task_id != task_id:
                 continue
-            if owner_id is not None and owner_id != user_id:
+            if owner_id != user_id:
                 continue
             await queue.put(state)
     except (RedisError, OSError):
@@ -138,6 +141,11 @@ async def _send_published_statuses(
 ) -> tuple[SessionState | None, bool]:
     """Send the statuses published since the previous tick.
 
+    A status whose revision is lower than the last one handled was read before a
+    fresher broadcast and published after it, so it is dropped instead of moving
+    the client backwards. A status with the same content as the last one still
+    advances the high-water mark.
+
     Args:
         websocket: The connected websocket.
         queue: The queue filled by the subscription.
@@ -152,9 +160,11 @@ async def _send_published_statuses(
         if state.step == "deleted":
             await send_deleted(websocket=websocket)
             return last_seen, True
+        if last_seen is not None and state.revision < last_seen.revision:
+            continue
         if state != last_seen:
             await send_status(websocket=websocket, state=state)
-            last_seen = state
+        last_seen = state
     return last_seen, False
 
 
@@ -178,9 +188,10 @@ async def watcher_logs(
     A fresh connection subscribes first and then reads the current status as a
     snapshot, so a transition published while the connection was being set up is
     never missed, and the changes that follow arrive from the shared status
-    broadcaster instead of being polled. When the broker is unreachable the
-    status is polled instead, so a broker outage degrades to the previous
-    behaviour rather than a stale stream.
+    broadcaster instead of being polled. The status is still re-read at a slow
+    cadence to reconcile a publication lost on the producer side, and at the
+    fallback cadence while the broker is unreachable, so the stream degrades to
+    polling rather than going stale.
     """
     if DEBUG and not auth_token:
         auth_token = token
@@ -289,21 +300,26 @@ async def watcher_logs(
                 if deleted:
                     break
 
-                # A subscription that died or never became ready leaves the
-                # status stream without a source, so it is polled instead.
+                # A publication can be lost when its database read or its
+                # publish leg fails, and a subscription that died or never became
+                # ready leaves the stream without a source at all. The session is
+                # therefore re-read at the fallback cadence while the subscription
+                # is unavailable, and rarely enough otherwise to reconcile a lost
+                # publication without polling per connection.
+                status_ticks += 1
                 subscription_unavailable = status_task.done() or not ready.is_set()
-                if subscription_unavailable:
-                    status_ticks += 1
-                    if status_ticks >= STATUS_FALLBACK_TICKS:
-                        status_ticks = 0
-                        status_info = await get_session_state(task_id=task_id, user_id=user.id)
-                        if status_info is None:
-                            if last_seen is not None:
-                                await send_deleted(websocket=websocket)
-                                break
-                        elif status_info != last_seen:
-                            last_seen = status_info
+                ticks = STATUS_FALLBACK_TICKS if subscription_unavailable else STATUS_RECONCILE_TICKS
+                if status_ticks >= ticks:
+                    status_ticks = 0
+                    status_info = await get_session_state(task_id=task_id, user_id=user.id)
+                    if status_info is None:
+                        if last_seen is not None:
+                            await send_deleted(websocket=websocket)
+                            break
+                    else:
+                        if status_info != last_seen:
                             await send_status(websocket=websocket, state=status_info)
+                        last_seen = status_info
 
     except WebSocketDisconnect:
         pass
