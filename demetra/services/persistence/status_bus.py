@@ -68,7 +68,7 @@ def _decode_feedback_loops(raw: Any) -> FeedbackLoops:
         return empty_feedback_loops()
     try:
         return FeedbackLoops(review=int(raw.get("review") or 0), test=int(raw.get("test") or 0))
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return empty_feedback_loops()
 
 
@@ -83,7 +83,7 @@ def _decode_revision(raw: Any) -> int:
     """
     try:
         return int(raw or 0)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return 0
 
 

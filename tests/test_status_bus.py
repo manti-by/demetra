@@ -104,6 +104,14 @@ class TestDecodeStatus:
         assert decoded is not None
         assert decoded[2].revision == 0
 
+    def test_defaults_a_non_finite_revision(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "revision": float("inf")}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert decoded[2].revision == 0
+
     def test_discards_invalid_json(self):
         assert decode_status("{not json") is None
 
@@ -136,6 +144,13 @@ class TestDecodeStatus:
 
     def test_defaults_unreadable_feedback_loops(self):
         payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "feedback_loops": {"review": "x"}}})
+
+        assert decode_status(payload) == ("TASK-1", None, SessionState(step="build", name=""))
+
+    def test_defaults_non_finite_feedback_loops(self):
+        payload = json.dumps(
+            {"task_id": "TASK-1", "state": {"step": "build", "feedback_loops": {"review": float("inf")}}}
+        )
 
         assert decode_status(payload) == ("TASK-1", None, SessionState(step="build", name=""))
 
