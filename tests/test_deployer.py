@@ -9,7 +9,7 @@ import pytest
 from redis.exceptions import RedisError
 
 from demetra.library.exceptions import DeployStateError
-from demetra.library.models import DeployState
+from demetra.library.models import DeployState, DeployStatus
 from demetra.services.daemons.deployer import (
     CI_STATUS_FAILED,
     CI_STATUS_PASSED,
@@ -40,10 +40,12 @@ from demetra.services.daemons.deployer import (
     get_origin_repository,
     get_remote_master_sha,
     get_running_revision,
+    get_running_worker_revision,
     is_deploy_cycle_pending,
     load_state,
     parse_remote_sha,
     parse_repository_slug,
+    publish_worker_deploy_status,
     record_ci_failure,
     recreate_deployer,
     recreate_deployer_command,
@@ -932,6 +934,7 @@ class TestRunDeployCycle:
             ) as mock_wait_revision,
             patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
             patch("demetra.services.daemons.deployer.requeue_abandoned_jobs", return_value=[]) as mock_requeue,
+            patch("demetra.services.daemons.deployer.publish_worker_deploy_status", new_callable=AsyncMock),
             patch("demetra.services.daemons.deployer.connection") as mock_connection,
         ):
             mock_remote.return_value = SHA
@@ -1381,3 +1384,134 @@ class TestIsDeployCyclePending:
             mock_queue.get_job_ids.side_effect = RedisError("connection refused")
 
             assert is_deploy_cycle_pending() is False
+
+
+class TestGetRunningWorkerRevision:
+    @pytest.mark.asyncio
+    async def test_reads_the_single_worker_revision(self):
+        with patch("demetra.services.daemons.deployer.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = [SHA, SHA]
+
+            assert await get_running_worker_revision(checkout_path=Path("/tmp/checkout")) == SHA
+
+        mock_revisions.assert_awaited_once_with(checkout_path=Path("/tmp/checkout"), service="worker")
+
+    @pytest.mark.asyncio
+    async def test_returns_none_without_a_running_container(self):
+        with patch("demetra.services.daemons.deployer.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = []
+
+            assert await get_running_worker_revision(checkout_path=Path("/tmp/checkout")) is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_the_label_is_absent(self):
+        with patch("demetra.services.daemons.deployer.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = [NO_LABEL_VALUE]
+
+            assert await get_running_worker_revision(checkout_path=Path("/tmp/checkout")) is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_for_a_mixed_rolling_update(self):
+        with patch("demetra.services.daemons.deployer.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = [SHA, OTHER_SHA]
+
+            assert await get_running_worker_revision(checkout_path=Path("/tmp/checkout")) is None
+
+
+class TestPublishWorkerDeployStatus:
+    CHECKOUT = Path("/tmp/checkout")
+
+    @staticmethod
+    def _counts(updated: int, busy: int) -> dict[str, int]:
+        return {"updated": updated, "busy": busy, "total": updated + busy}
+
+    @pytest.mark.asyncio
+    async def test_publishes_the_rollout_counts(self):
+        with (
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.get_service_update_state", new_callable=AsyncMock) as mock_state,
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_counts.return_value = self._counts(updated=2, busy=1)
+            mock_state.return_value = "completed"
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState(), target_revision=SHA)
+
+        mock_counts.assert_awaited_once_with(checkout_path=self.CHECKOUT, service="worker", target_revision=SHA)
+        mock_publish.assert_awaited_once_with(
+            status=DeployStatus(updated=2, busy=1, total=3, target_revision=SHA, state="completed")
+        )
+
+    @pytest.mark.asyncio
+    async def test_all_workers_updated_reads_as_idle(self):
+        with (
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.get_service_update_state", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_counts.return_value = self._counts(updated=4, busy=0)
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState(), target_revision=SHA)
+
+        published = mock_publish.await_args_list[-1].kwargs["status"]
+        assert published.is_idle is True
+        assert published.updated == 4
+
+    @pytest.mark.asyncio
+    async def test_all_workers_busy_reads_as_in_progress(self):
+        with (
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.get_service_update_state", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_counts.return_value = self._counts(updated=0, busy=4)
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState(), target_revision=SHA)
+
+        published = mock_publish.await_args_list[-1].kwargs["status"]
+        assert published.is_idle is False
+        assert published.busy == 4
+
+    @pytest.mark.asyncio
+    async def test_uses_the_last_deployed_sha_when_no_target_is_given(self):
+        with (
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.get_service_update_state", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_counts.return_value = self._counts(updated=4, busy=0)
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState(last_deployed_sha=SHA))
+
+        mock_counts.assert_awaited_once_with(checkout_path=self.CHECKOUT, service="worker", target_revision=SHA)
+        assert mock_publish.await_args_list[-1].kwargs["status"].target_revision == SHA
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_the_running_worker_revision(self):
+        with (
+            patch(
+                "demetra.services.daemons.deployer.get_running_worker_revision", new_callable=AsyncMock
+            ) as mock_running,
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.get_service_update_state", new_callable=AsyncMock),
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_running.return_value = SHA
+            mock_counts.return_value = self._counts(updated=4, busy=0)
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState())
+
+        mock_counts.assert_awaited_once_with(checkout_path=self.CHECKOUT, service="worker", target_revision=SHA)
+        assert mock_publish.await_args_list[-1].kwargs["status"].target_revision == SHA
+
+    @pytest.mark.asyncio
+    async def test_a_docker_failure_publishes_an_empty_status(self):
+        with (
+            patch("demetra.services.daemons.deployer.count_service_revisions", new_callable=AsyncMock) as mock_counts,
+            patch("demetra.services.daemons.deployer.publish_deploy_status", new_callable=AsyncMock) as mock_publish,
+        ):
+            mock_counts.return_value = None
+
+            await publish_worker_deploy_status(checkout_path=self.CHECKOUT, state=DeployState(), target_revision=SHA)
+
+        mock_publish.assert_awaited_once_with(status=DeployStatus(target_revision=SHA))

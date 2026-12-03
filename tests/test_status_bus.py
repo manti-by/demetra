@@ -4,17 +4,22 @@ from unittest.mock import MagicMock, patch
 
 from redis.exceptions import RedisError
 
-from demetra.library.models import SessionState
+from demetra.library.models import DeployStatus, SessionState
 from demetra.services.persistence.status_bus import (
     SOCKET_TIMEOUT,
     connection,
+    decode_deploy_status,
     decode_status,
     deleted_session_state,
+    encode_deploy_status,
     encode_status,
+    publish_deploy_status,
     publish_session_status,
+    read_deploy_status,
+    subscribe_deploy_status,
     subscribe_session_statuses,
 )
-from demetra.settings import REDIS_URL, STATUS_BUS_CHANNEL
+from demetra.settings import DEPLOY_STATUS_KEY, REDIS_URL, STATUS_BUS_CHANNEL, STATUS_BUS_DEPLOY_CHANNEL
 
 
 class FakePubSub:
@@ -268,3 +273,130 @@ class TestSubscribeSessionStatuses:
                 pass
             else:
                 raise AssertionError("a broker failure must reach the subscriber")
+
+
+class TestEncodeDeployStatus:
+    def test_encodes_the_rollout_counts(self):
+        status = DeployStatus(updated=2, busy=1, total=3, target_revision="abc", state="completed")
+
+        payload = json.loads(encode_deploy_status(status=status))
+
+        assert payload == {
+            "status": {"updated": 2, "busy": 1, "total": 3, "target_revision": "abc", "state": "completed"}
+        }
+
+
+class TestDecodeDeployStatus:
+    def test_round_trips_a_status(self):
+        status = DeployStatus(updated=1, busy=2, total=3, target_revision="abc", state="paused")
+
+        assert decode_deploy_status(encode_deploy_status(status=status)) == status
+
+    def test_decodes_a_bytes_payload(self):
+        status = DeployStatus(updated=4, busy=0, total=4)
+
+        assert decode_deploy_status(encode_deploy_status(status=status).encode()) == status
+
+    def test_defaults_missing_and_unreadable_counts(self):
+        payload = json.dumps({"status": {"updated": "x", "busy": -2, "target_revision": 5, "state": []}})
+
+        assert decode_deploy_status(payload) == DeployStatus(updated=0, busy=0, total=0)
+
+    def test_ignores_fields_a_newer_publisher_may_add(self):
+        payload = json.dumps({"status": {"updated": 1, "busy": 0, "total": 1, "extra": True}})
+
+        assert decode_deploy_status(payload) == DeployStatus(updated=1, busy=0, total=1)
+
+    def test_discards_invalid_json(self):
+        assert decode_deploy_status("{not json") is None
+
+    def test_discards_a_payload_without_a_status_mapping(self):
+        assert decode_deploy_status(json.dumps({"status": "idle"})) is None
+        assert decode_deploy_status(json.dumps({"updated": 1})) is None
+        assert decode_deploy_status(json.dumps(["idle"])) is None
+
+
+class TestPublishDeployStatus:
+    async def test_publishes_and_stores_the_encoded_status(self):
+        status = DeployStatus(updated=1, busy=1, total=2, target_revision="abc")
+
+        with patch("demetra.services.persistence.status_bus.connection") as connection:
+            await publish_deploy_status(status=status)
+
+        expected = encode_deploy_status(status=status)
+        connection.set.assert_called_once_with(DEPLOY_STATUS_KEY, expected)
+        connection.publish.assert_called_once_with(STATUS_BUS_DEPLOY_CHANNEL, expected)
+
+    async def test_a_broker_failure_does_not_fail_the_publisher(self):
+        connection = MagicMock()
+        connection.set.side_effect = RedisError("broker down")
+
+        with patch("demetra.services.persistence.status_bus.connection", connection):
+            await publish_deploy_status(status=DeployStatus())
+
+        connection.set.assert_called_once()
+
+
+class TestReadDeployStatus:
+    async def test_returns_the_stored_status(self):
+        status = DeployStatus(updated=3, busy=0, total=3, target_revision="abc")
+
+        with patch("demetra.services.persistence.status_bus.connection") as connection:
+            connection.get.return_value = encode_deploy_status(status=status)
+            assert await read_deploy_status() == status
+
+        connection.get.assert_called_once_with(DEPLOY_STATUS_KEY)
+
+    async def test_returns_an_empty_status_when_the_key_is_absent(self):
+        with patch("demetra.services.persistence.status_bus.connection") as connection:
+            connection.get.return_value = None
+            assert await read_deploy_status() == DeployStatus()
+
+    async def test_returns_an_empty_status_when_the_broker_is_unreachable(self):
+        connection = MagicMock()
+        connection.get.side_effect = RedisError("broker down")
+
+        with patch("demetra.services.persistence.status_bus.connection", connection):
+            assert await read_deploy_status() == DeployStatus()
+
+
+class TestSubscribeDeployStatus:
+    @staticmethod
+    def _message(status: DeployStatus) -> dict:
+        return {"type": "message", "data": encode_deploy_status(status=status)}
+
+    async def test_yields_every_published_status(self):
+        first = self._message(DeployStatus(updated=1, busy=1, total=2))
+        second = self._message(DeployStatus(updated=2, busy=0, total=2))
+        pubsub = FakePubSub([first, second])
+        client = FakeAsyncClient(pubsub)
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = client
+            stream = subscribe_deploy_status()
+            try:
+                assert await anext(stream) == DeployStatus(updated=1, busy=1, total=2)
+                assert await anext(stream) == DeployStatus(updated=2, busy=0, total=2)
+            finally:
+                await stream.aclose()
+
+        assert pubsub.channel == STATUS_BUS_DEPLOY_CHANNEL
+        assert pubsub.closed is True
+        assert client.closed is True
+
+    async def test_skips_corrupt_payloads_instead_of_ending_the_subscription(self):
+        pubsub = FakePubSub(
+            [
+                {"type": "message", "data": "{not json"},
+                self._message(DeployStatus(updated=1, busy=0, total=1)),
+            ]
+        )
+        client = FakeAsyncClient(pubsub)
+
+        with patch("demetra.services.persistence.status_bus.AsyncRedis") as client_class:
+            client_class.from_url.return_value = client
+            stream = subscribe_deploy_status()
+            try:
+                assert await anext(stream) == DeployStatus(updated=1, busy=0, total=1)
+            finally:
+                await stream.aclose()

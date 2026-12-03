@@ -10,9 +10,9 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 from redis.exceptions import RedisError
 
-from demetra.library.models import SessionState, empty_feedback_loops
+from demetra.library.models import DeployStatus, SessionState, empty_feedback_loops
 from demetra.library.types import FeedbackLoops
-from demetra.settings import REDIS_URL, STATUS_BUS_CHANNEL
+from demetra.settings import DEPLOY_STATUS_KEY, REDIS_URL, STATUS_BUS_CHANNEL, STATUS_BUS_DEPLOY_CHANNEL
 
 
 logger = logging.getLogger(__name__)
@@ -218,6 +218,172 @@ async def subscribe_session_statuses(
             if message is None:
                 continue
             decoded = decode_status(payload=message["data"])
+            if decoded is not None:
+                yield decoded
+    finally:
+        with suppress(RedisError, OSError, RuntimeError):
+            await pubsub.aclose()
+        with suppress(RedisError, OSError, RuntimeError):
+            await client.aclose()
+
+
+def _decode_deploy_count(raw: Any) -> int:
+    """Coerce a published rollout counter, defaulting to zero when unusable.
+
+    Args:
+        raw: The value the payload carried under the counter.
+
+    Returns:
+        int: The count, or zero when the value cannot be read.
+    """
+    try:
+        return max(int(raw or 0), 0)
+    except (OverflowError, TypeError, ValueError):
+        return 0
+
+
+def encode_deploy_status(*, status: DeployStatus) -> str:
+    """Serialize a deploy status into its transport payload.
+
+    Args:
+        status: The deploy status to broadcast.
+
+    Returns:
+        str: The JSON payload published on the channel and stored under the key.
+    """
+    return json.dumps({"status": asdict(status)})
+
+
+def decode_deploy_status(payload: str | bytes) -> DeployStatus | None:
+    """Decode a transport payload into a deploy status.
+
+    Only the fields the envelope defines are read, so a publisher from another
+    version cannot make the subscriber fail on an unexpected key.
+
+    Args:
+        payload: The raw payload read from the channel or the key.
+
+    Returns:
+        DeployStatus | None: The decoded status, or None when the payload is
+            corrupt or has the wrong shape.
+    """
+    if isinstance(payload, bytes):
+        try:
+            payload = payload.decode()
+        except UnicodeDecodeError:
+            logger.warning("Discarding a deploy status payload that is not valid UTF-8")
+            return None
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError:
+        logger.warning("Discarding a deploy status payload that is not valid JSON")
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    raw_status = decoded.get("status")
+    if not isinstance(raw_status, dict):
+        return None
+    target_revision = raw_status.get("target_revision")
+    state = raw_status.get("state")
+    return DeployStatus(
+        updated=_decode_deploy_count(raw_status.get("updated")),
+        busy=_decode_deploy_count(raw_status.get("busy")),
+        total=_decode_deploy_count(raw_status.get("total")),
+        target_revision=target_revision if isinstance(target_revision, str) else None,
+        state=state if isinstance(state, str) else None,
+    )
+
+
+def _publish_deploy_status(payload: str) -> None:
+    """Publish one deploy payload and keep the readable snapshot current.
+
+    A deploy status broadcast is best-effort: a broker outage must never fail
+    the deploy cycle that produced it, so the error is logged and the caller
+    continues. The key is written next to the publish so a client that connects
+    later can read the latest status without waiting for the next change.
+
+    Args:
+        payload: The encoded deploy status to publish.
+    """
+    try:
+        connection.set(DEPLOY_STATUS_KEY, payload)
+        connection.publish(STATUS_BUS_DEPLOY_CHANNEL, payload)
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to publish deploy status: {e}")
+
+
+async def publish_deploy_status(*, status: DeployStatus) -> None:
+    """Broadcast the worker rollout status to its subscribers.
+
+    The publish runs in a worker thread because the broker client is
+    synchronous, and it never raises: a deploy cycle must complete even when
+    Redis is unreachable.
+
+    Args:
+        status: The deploy status to broadcast.
+    """
+    payload = encode_deploy_status(status=status)
+    await asyncio.to_thread(_publish_deploy_status, payload)
+
+
+def _read_deploy_status() -> DeployStatus | None:
+    """Read the last published deploy status from the snapshot key.
+
+    Returns:
+        DeployStatus | None: The stored status, or None when the key is absent
+            or the broker is unreachable.
+    """
+    try:
+        payload = connection.get(DEPLOY_STATUS_KEY)
+    except (RedisError, OSError) as e:
+        logger.warning(f"Failed to read deploy status: {e}")
+        return None
+    return decode_deploy_status(payload) if payload else None
+
+
+async def read_deploy_status() -> DeployStatus:
+    """Return the last published deploy status, or an empty one.
+
+    The read runs in a worker thread because the broker client is synchronous.
+    A broker outage degrades to an empty status rather than an error, because
+    the badge is an indicator, not deploy data.
+
+    Returns:
+        DeployStatus: The stored status, or the empty status when none is
+            readable.
+    """
+    return await asyncio.to_thread(_read_deploy_status) or DeployStatus()
+
+
+async def subscribe_deploy_status(*, on_ready: Callable[[], None] | None = None) -> AsyncGenerator[DeployStatus]:
+    """Yield every deploy status published after the subscription starts.
+
+    Corrupt payloads are discarded instead of ending the subscription. A broker
+    failure propagates to the caller, which is expected to close the stream.
+
+    Args:
+        on_ready: Optional callback invoked once Redis confirms the
+            subscription, so a caller can send its snapshot knowing that
+            nothing published from that point on can be missed.
+
+    Yields:
+        DeployStatus: One deploy status.
+    """
+    client = AsyncRedis.from_url(url=REDIS_URL, decode_responses=True, socket_connect_timeout=SOCKET_TIMEOUT)
+    pubsub = client.pubsub()
+    try:
+        await pubsub.subscribe(STATUS_BUS_DEPLOY_CHANNEL)
+        while True:
+            reply = await pubsub.get_message(ignore_subscribe_messages=False, timeout=None)
+            if reply is not None and reply["type"] == "subscribe":
+                break
+        if on_ready is not None:
+            on_ready()
+        while True:
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=None)
+            if message is None:
+                continue
+            decoded = decode_deploy_status(payload=message["data"])
             if decoded is not None:
                 yield decoded
     finally:

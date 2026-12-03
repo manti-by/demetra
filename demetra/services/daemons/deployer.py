@@ -18,7 +18,7 @@ from redis.lock import Lock
 from rq.registry import StartedJobRegistry
 from rq.utils import current_timestamp
 
-from demetra.library.models import DeployState
+from demetra.library.models import DeployState, DeployStatus
 from demetra.services.daemons.deploy_support import default_state_path, load_state, save_state
 from demetra.services.daemons.swarm import (
     API_SERVICE,
@@ -29,8 +29,11 @@ from demetra.services.daemons.swarm import (
     NO_LABEL_VALUE,
     POSTGRES_SERVICE,
     REVISION_WAIT_TIMEOUT,
+    WORKER_SERVICE,
+    count_service_revisions,
     deploy_stack,
     deployer_update_command,
+    get_service_update_state,
     image_tag,
     list_revisions,
     migrate_command,
@@ -43,6 +46,7 @@ from demetra.services.daemons.swarm import (
     wait_for_service,
 )
 from demetra.services.persistence.queue import connection, deploy_queue, requeue_abandoned_jobs
+from demetra.services.persistence.status_bus import publish_deploy_status
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import DEPLOY
 
@@ -450,6 +454,67 @@ async def get_running_revision(checkout_path: Path) -> str | None:
     return revision if revision and revision != NO_LABEL_VALUE else None
 
 
+async def get_running_worker_revision(checkout_path: Path) -> str | None:
+    """Read the revision the running worker containers agree on, if any.
+
+    Used as the target revision when no deploy is known yet: a stack that has
+    never been deployed by this daemon still runs one revision, so its workers
+    read as updated instead of all busy.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+
+    Returns:
+        str | None: The revision all workers carry, or None when they disagree
+            or carry no label.
+    """
+    revisions = await list_revisions(checkout_path=checkout_path, service=WORKER_SERVICE)
+    if not revisions:
+        return None
+    unique = sorted(set(revisions))
+    if len(unique) != 1:
+        return None
+    revision = unique[0]
+    return revision if revision and revision != NO_LABEL_VALUE else None
+
+
+async def publish_worker_deploy_status(
+    *, checkout_path: Path, state: DeployState, target_revision: str | None = None
+) -> None:
+    """Broadcast the worker rollout progress for the frontend badge.
+
+    The counts split the running workers into those already on the target
+    revision and those still draining the previous one. The target is the
+    revision being rolled out when the caller knows it, otherwise the last
+    deployed one, and otherwise whatever the workers currently agree on. A
+    Docker query that fails publishes an empty status instead of raising, so a
+    Docker hiccup never aborts a deploy cycle.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+        state: The persisted deploy state, used for the last deployed revision.
+        target_revision: The revision being rolled out, when the caller knows it.
+    """
+    resolved = target_revision or state.last_deployed_sha
+    if resolved is None:
+        resolved = await get_running_worker_revision(checkout_path=checkout_path)
+    counts = await count_service_revisions(
+        checkout_path=checkout_path, service=WORKER_SERVICE, target_revision=resolved
+    )
+    if counts is None:
+        status = DeployStatus(target_revision=resolved)
+    else:
+        update_state = await get_service_update_state(checkout_path=checkout_path, service=WORKER_SERVICE)
+        status = DeployStatus(
+            updated=counts["updated"],
+            busy=counts["busy"],
+            total=counts["total"],
+            target_revision=resolved,
+            state=update_state,
+        )
+    await publish_deploy_status(status=status)
+
+
 async def checkout_has_no_local_changes(checkout_path: Path) -> bool:
     """Confirm the checkout holds no change that CI never checked.
 
@@ -781,6 +846,8 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
         ):
             logger.error("Deploy aborted because the api did not converge on this commit")
             return False
+        if name == STACK_STEP:
+            await publish_worker_deploy_status(checkout_path=checkout_path, state=DeployState(), target_revision=sha)
     return True
 
 
@@ -814,6 +881,11 @@ async def run_deploy_cycle() -> None:
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
         state = load_state(path=state_path)
+
+    # Refresh the rollout snapshot once per poll even when nothing deploys, so
+    # the badge tracks a rollout that drains between cycles and starts correct
+    # on a stack this daemon has never deployed.
+    await publish_worker_deploy_status(checkout_path=checkout_path, state=state)
 
     sha = await get_remote_master_sha(checkout_path=checkout_path)
     if not sha:
@@ -903,6 +975,8 @@ async def run_deploy_cycle() -> None:
         save_state(path=state_path, state=state)
     finally:
         lock.release()
+
+    await publish_worker_deploy_status(checkout_path=checkout_path, state=state)
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)

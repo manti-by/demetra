@@ -9,10 +9,14 @@ import aiofiles
 from fastapi import APIRouter, Cookie, Query, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
-from demetra.library.models import SessionState
+from demetra.library.models import DeployStatus, SessionState
 from demetra.services.auth import get_current_user
 from demetra.services.persistence.database import get_session_state
-from demetra.services.persistence.status_bus import subscribe_session_statuses
+from demetra.services.persistence.status_bus import (
+    read_deploy_status,
+    subscribe_deploy_status,
+    subscribe_session_statuses,
+)
 from demetra.settings import DEBUG, LOG_DIR
 
 
@@ -25,6 +29,8 @@ STATUS_FALLBACK_TICKS = 2
 STATUS_RECONCILE_TICKS = 20
 
 SUBSCRIPTION_READY_TIMEOUT = 5.0
+
+DEPLOY_STREAM_TICK = 1.0
 
 router = APIRouter(prefix="/ws/v1/watcher")
 
@@ -47,6 +53,16 @@ async def send_status(websocket: WebSocket, state: SessionState) -> None:
         state: The session state to send.
     """
     await websocket.send_json({"type": "status", "data": asdict(state)})
+
+
+async def send_deploy_status(websocket: WebSocket, status: DeployStatus) -> None:
+    """Send a worker rollout status over the websocket as a "deploy" envelope.
+
+    Args:
+        websocket: The connected websocket.
+        status: The deploy status to send.
+    """
+    await websocket.send_json({"type": "deploy", "data": asdict(status)})
 
 
 async def send_deleted(websocket: WebSocket) -> None:
@@ -328,6 +344,84 @@ async def watcher_logs(
         logging.exception("Error streaming logs: %s", e)
         await websocket.close(code=4002, reason="Stream error")
         return
+
+    finally:
+        disconnect_task.cancel()
+        status_task.cancel()
+        await asyncio.gather(disconnect_task, status_task, return_exceptions=True)
+
+
+async def _forward_deploy_statuses(*, queue: asyncio.Queue[DeployStatus], ready: asyncio.Event) -> None:
+    """Queue the deploy statuses published while the socket is open.
+
+    A broker failure ends this task, which the streaming loop detects to close
+    the socket with a stream error instead of leaving it silent. ``ready`` is
+    set once the subscription is live, so the caller can take its snapshot
+    without a publication falling into the handshake gap.
+
+    Args:
+        queue: The queue the streaming loop drains.
+        ready: Event set once the subscription can receive publications.
+    """
+    async for status in subscribe_deploy_status(on_ready=ready.set):
+        await queue.put(status)
+
+
+@router.websocket("/deploy")
+async def watcher_deploy(
+    websocket: WebSocket,
+    auth_token: str | None = Cookie(default=None),
+    token: Annotated[str | None, Query()] = None,
+) -> None:
+    """Stream the worker rollout status over WebSocket in real-time.
+
+    Sends the last published status as a snapshot, then forwards every change
+    the deployer broadcasts. The status carries no user data, so the socket
+    needs no task id and no ownership check, but it still authenticates like
+    the log stream so the surface stays consistent. Sends JSON envelopes with
+    type "deploy" (data.updated, data.busy, data.total, data.target_revision,
+    data.state). A broker failure closes the socket with the 4002 stream error
+    instead of leaving a silent connection.
+
+    The subscription is confirmed before the snapshot is read, so a status
+    published while the connection is being set up is not dropped: it is
+    already in the snapshot key and is queued for the streaming loop too.
+    """
+    if DEBUG and not auth_token:
+        auth_token = token
+
+    if not auth_token:
+        await reject_connection(websocket=websocket, code=4001, reason="Not authenticated")
+        return
+
+    user = await get_current_user(token=auth_token)
+    if not user:
+        await reject_connection(websocket=websocket, code=4003, reason="Forbidden")
+        return
+
+    await websocket.accept()
+
+    disconnect_task = asyncio.create_task(_wait_for_disconnect(websocket=websocket))
+    status_queue: asyncio.Queue[DeployStatus] = asyncio.Queue()
+    ready = asyncio.Event()
+    status_task = asyncio.create_task(_forward_deploy_statuses(queue=status_queue, ready=ready))
+
+    try:
+        await _wait_for_subscription(ready=ready, status_task=status_task)
+        await send_deploy_status(websocket=websocket, status=await read_deploy_status())
+
+        while not disconnect_task.done():
+            if status_task.done() and status_queue.empty():
+                await websocket.close(code=4002, reason="Stream error")
+                return
+            try:
+                status = await asyncio.wait_for(status_queue.get(), timeout=DEPLOY_STREAM_TICK)
+            except TimeoutError:
+                continue
+            await send_deploy_status(websocket=websocket, status=status)
+
+    except WebSocketDisconnect:
+        pass
 
     finally:
         disconnect_task.cancel()

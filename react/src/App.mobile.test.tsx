@@ -15,6 +15,7 @@ vi.mock('./services/api', () => ({
   deleteSession: vi.fn().mockResolvedValue(undefined),
   getSessions: vi.fn(),
   getLiveSessionIds: vi.fn(),
+  getAppInfo: vi.fn().mockResolvedValue(null),
   getProjects: vi.fn().mockResolvedValue([]),
   createProject: vi.fn(),
   deleteProject: vi.fn(),

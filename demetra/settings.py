@@ -155,6 +155,10 @@ REDIS_URL = env_get_str("REDIS_URL", "redis://localhost:6379/1")
 
 STATUS_BUS_CHANNEL = env_get_str("STATUS_BUS_CHANNEL", "demetra:session-status")
 
+STATUS_BUS_DEPLOY_CHANNEL = env_get_str("STATUS_BUS_DEPLOY_CHANNEL", "demetra:deploy-status")
+
+DEPLOY_STATUS_KEY = env_get_str("DEPLOY_STATUS_KEY", "demetra:deploy-status:current")
+
 STATUS_BUS_RECONNECT_MAX_DELAY = env_get_int("STATUS_BUS_RECONNECT_MAX_DELAY", 30)
 
 LINEAR: LinearConfig = {
