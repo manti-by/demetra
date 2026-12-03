@@ -428,6 +428,7 @@ class SessionState:
     is_research: bool = False
     is_chat: bool = False
     feedback_loops: FeedbackLoops = field(default_factory=empty_feedback_loops)
+    revision: int = field(default=0, compare=False)
 
 
 EnvironmentType = Literal["text", "encrypted"]

@@ -4,6 +4,10 @@ import type { FeedbackLoops } from "../services/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const MAX_LOGS = 200;
+const RECONNECT_BASE_DELAY = 1000;
+const RECONNECT_MAX_DELAY = 30000;
+const RECONNECT_JITTER = 0.25;
+const PERMANENT_CLOSE_CODES = new Set([4000, 4001, 4003, 4004]);
 
 function generateId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -81,18 +85,17 @@ export function LogConsole({
       params.set("token", cachedToken);
     }
     const wsUrl = `${API_URL.replace(/^http/, "ws")}/ws/v1/watcher/logs?${params}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
 
-    ws.onopen = () => setConnected(true);
-    ws.onclose = () => setConnected(false);
-    ws.onerror = () => setConnected(false);
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
+    let disposed = false;
+    let streamEnded = false;
 
-    ws.onmessage = (event) => {
-      const addLog = (log: LogMessage) => {
-        setLogs((prev) => [...prev.slice(-MAX_LOGS), log]);
-      };
+    const addLog = (log: LogMessage) => {
+      setLogs((prev) => [...prev.slice(-MAX_LOGS), log]);
+    };
 
+    const handleMessage = (event: MessageEvent) => {
       try {
         const envelope = JSON.parse(event.data);
         const { type, data } = envelope;
@@ -111,6 +114,7 @@ export function LogConsole({
           }
           case "status": {
             if (data?.step === "deleted") {
+              streamEnded = true;
               setLogs([]);
               setConnected(false);
             }
@@ -135,8 +139,56 @@ export function LogConsole({
       }
     };
 
+    const scheduleReconnect = () => {
+      if (disposed || streamEnded || retryTimer !== null) return;
+      const delay = Math.min(
+        RECONNECT_BASE_DELAY * 2 ** reconnectAttempt,
+        RECONNECT_MAX_DELAY,
+      );
+      reconnectAttempt += 1;
+      retryTimer = setTimeout(
+        () => {
+          retryTimer = null;
+          connect();
+        },
+        delay * (1 + Math.random() * RECONNECT_JITTER),
+      );
+    };
+
+    function connect() {
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        reconnectAttempt = 0;
+        // The server replays the recent history on every connection, so the
+        // previous buffer is dropped before it to avoid duplicating lines.
+        setLogs([]);
+        setConnected(true);
+      };
+      ws.onclose = (event) => {
+        setConnected(false);
+        if (PERMANENT_CLOSE_CODES.has(event.code)) {
+          // The endpoint rejects permanently (invalid task id, auth, ownership)
+          // with a 4xxx code; retrying would loop forever. A 4002 stream error
+          // is transient and retries with the backoff below.
+          streamEnded = true;
+        }
+        scheduleReconnect();
+      };
+      ws.onerror = () => setConnected(false);
+      ws.onmessage = handleMessage;
+    }
+
+    connect();
+
     return () => {
-      ws.close();
+      disposed = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      wsRef.current?.close();
       wsRef.current = null;
     };
   }, [taskId, onSessionStatus]);

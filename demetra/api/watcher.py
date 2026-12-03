@@ -7,14 +7,24 @@ from typing import Annotated
 
 import aiofiles
 from fastapi import APIRouter, Cookie, Query, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 
 from demetra.library.models import SessionState
 from demetra.services.auth import get_current_user
 from demetra.services.persistence.database import get_session_state
+from demetra.services.persistence.status_bus import subscribe_session_statuses
 from demetra.settings import DEBUG, LOG_DIR
 
 
 UUID_PATTERN = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|CH-\d+)$", re.IGNORECASE)
+
+LOG_POLL_INTERVAL = 0.5
+
+STATUS_FALLBACK_TICKS = 2
+
+STATUS_RECONCILE_TICKS = 20
+
+SUBSCRIPTION_READY_TIMEOUT = 5.0
 
 router = APIRouter(prefix="/ws/v1/watcher")
 
@@ -73,6 +83,91 @@ async def _wait_for_disconnect(websocket: WebSocket) -> None:
             return
 
 
+async def _forward_statuses(
+    *, task_id: str, user_id: str, queue: asyncio.Queue[SessionState], ready: asyncio.Event
+) -> None:
+    """Queue the session statuses published for one task owned by the caller.
+
+    The subscription runs beside the log tail loop so a status change reaches
+    the client without the connection polling the database. ``ready`` is set
+    once the subscription is live, which lets the caller take its snapshot
+    without a publication falling into the gap. A broker failure ends the task,
+    which the caller detects to fall back to polling.
+
+    The owner is checked here as well as at connect time: a task can be watched
+    before its session row exists, so the connection cannot always settle
+    ownership when it opens, and a status belonging to another user — or to no
+    user at all — must never reach this socket. An ownerless session is invisible
+    to the user-scoped snapshot, so forwarding its status would show the task
+    name and step the snapshot withholds.
+
+    Args:
+        task_id: The task whose statuses are forwarded.
+        user_id: The authenticated user the socket was opened for.
+        queue: The queue the streaming loop drains.
+        ready: Event set once the subscription can receive publications.
+    """
+    try:
+        async for published_task_id, owner_id, state in subscribe_session_statuses(on_ready=ready.set):
+            if published_task_id != task_id:
+                continue
+            if owner_id != user_id:
+                continue
+            await queue.put(state)
+    except (RedisError, OSError):
+        logging.warning("Session status subscription failed, falling back to polling")
+
+
+async def _wait_for_subscription(*, ready: asyncio.Event, status_task: asyncio.Task[None]) -> None:
+    """Return once the status subscription is live or the subscription task ended.
+
+    Waiting is bounded so a broker that accepts the connection but never answers
+    cannot delay the first snapshot indefinitely. A subscription that neither
+    became ready nor died is treated as unavailable by the tail loop, which
+    polls the session state instead of waiting on a silent broker.
+
+    Args:
+        ready: Event set by the subscription once it can receive publications.
+        status_task: The task running the subscription.
+    """
+    waiter = asyncio.create_task(ready.wait())
+    await asyncio.wait({waiter, status_task}, timeout=SUBSCRIPTION_READY_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+    waiter.cancel()
+    await asyncio.gather(waiter, return_exceptions=True)
+
+
+async def _send_published_statuses(
+    *, websocket: WebSocket, queue: asyncio.Queue[SessionState], last_seen: SessionState | None
+) -> tuple[SessionState | None, bool]:
+    """Send the statuses published since the previous tick.
+
+    A status whose revision is lower than the last one handled was read before a
+    fresher broadcast and published after it, so it is dropped instead of moving
+    the client backwards. A status with the same content as the last one still
+    advances the high-water mark.
+
+    Args:
+        websocket: The connected websocket.
+        queue: The queue filled by the subscription.
+        last_seen: The last status sent on this connection.
+
+    Returns:
+        tuple[SessionState | None, bool]: The last status sent and whether the
+            session was deleted, which ends the stream.
+    """
+    while not queue.empty():
+        state = queue.get_nowait()
+        if state.step == "deleted":
+            await send_deleted(websocket=websocket)
+            return last_seen, True
+        if last_seen is not None and state.revision < last_seen.revision:
+            continue
+        if state != last_seen:
+            await send_status(websocket=websocket, state=state)
+        last_seen = state
+    return last_seen, False
+
+
 @router.websocket("/logs")
 async def watcher_logs(
     websocket: WebSocket,
@@ -89,6 +184,14 @@ async def watcher_logs(
     to the authenticated user. Sends JSON envelopes with type "log"
     (data.text) for log lines and "status" (data.step, data.name) for session
     step changes. Includes path traversal protection.
+
+    A fresh connection subscribes first and then reads the current status as a
+    snapshot, so a transition published while the connection was being set up is
+    never missed, and the changes that follow arrive from the shared status
+    broadcaster instead of being polled. The status is still re-read at a slow
+    cadence to reconcile a publication lost on the producer side, and at the
+    fallback cadence while the broker is unreachable, so the stream degrades to
+    polling rather than going stale.
     """
     if DEBUG and not auth_token:
         auth_token = token
@@ -132,13 +235,30 @@ async def watcher_logs(
     await websocket.accept()
 
     last_seen: SessionState | None = None
-    if status_info is not None:
-        last_seen = status_info
-        await send_status(websocket=websocket, state=status_info)
 
     disconnect_task = asyncio.create_task(_wait_for_disconnect(websocket=websocket))
+    status_queue: asyncio.Queue[SessionState] = asyncio.Queue()
+    ready = asyncio.Event()
+    status_task = asyncio.create_task(
+        _forward_statuses(task_id=task_id, user_id=user.id, queue=status_queue, ready=ready)
+    )
 
     try:
+        # Subscribe before taking the snapshot: anything published from here on
+        # is queued, and the read below covers everything published before, so
+        # no transition can fall into the gap between the two.
+        await _wait_for_subscription(ready=ready, status_task=status_task)
+        snapshot = await get_session_state(task_id=task_id, user_id=user.id)
+        if snapshot is None and status_info is not None:
+            # The session was deleted after the ownership check. Its deletion
+            # publication can precede the broker registering this subscription,
+            # so the stream ends here rather than tailing a deleted session.
+            await send_deleted(websocket=websocket)
+            return
+        if snapshot is not None:
+            last_seen = snapshot
+            await send_status(websocket=websocket, state=snapshot)
+
         try:
             async with aiofiles.open(resolved_path) as f:
                 content = await f.read()
@@ -155,8 +275,7 @@ async def watcher_logs(
 
             status_ticks = 0
             while not disconnect_task.done():
-                await asyncio.sleep(0.5)
-                status_ticks += 1
+                await asyncio.sleep(LOG_POLL_INTERVAL)
 
                 async with aiofiles.open(resolved_path, mode="a+") as file:
                     await file.seek(0, os.SEEK_END)
@@ -175,16 +294,32 @@ async def watcher_logs(
                         if line:
                             await send_log(websocket=websocket, line=line)
 
-                if status_ticks >= 2:
+                last_seen, deleted = await _send_published_statuses(
+                    websocket=websocket, queue=status_queue, last_seen=last_seen
+                )
+                if deleted:
+                    break
+
+                # A publication can be lost when its database read or its
+                # publish leg fails, and a subscription that died or never became
+                # ready leaves the stream without a source at all. The session is
+                # therefore re-read at the fallback cadence while the subscription
+                # is unavailable, and rarely enough otherwise to reconcile a lost
+                # publication without polling per connection.
+                status_ticks += 1
+                subscription_unavailable = status_task.done() or not ready.is_set()
+                ticks = STATUS_FALLBACK_TICKS if subscription_unavailable else STATUS_RECONCILE_TICKS
+                if status_ticks >= ticks:
                     status_ticks = 0
                     status_info = await get_session_state(task_id=task_id, user_id=user.id)
                     if status_info is None:
                         if last_seen is not None:
                             await send_deleted(websocket=websocket)
                             break
-                    elif status_info != last_seen:
+                    else:
+                        if status_info != last_seen:
+                            await send_status(websocket=websocket, state=status_info)
                         last_seen = status_info
-                        await send_status(websocket=websocket, state=status_info)
 
     except WebSocketDisconnect:
         pass
@@ -196,4 +331,5 @@ async def watcher_logs(
 
     finally:
         disconnect_task.cancel()
-        await asyncio.gather(disconnect_task, return_exceptions=True)
+        status_task.cancel()
+        await asyncio.gather(disconnect_task, status_task, return_exceptions=True)
