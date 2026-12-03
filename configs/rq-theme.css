@@ -1,0 +1,342 @@
+/* Dark theme for the RQ dashboard.
+ *
+ * The dashboard ships Bootstrap 4.6.2, which has no dark mode, so every rule
+ * below overrides either bootstrap.min.css or the rq-dashboard main.css that
+ * is loaded before this file. nginx injects a <link> to this stylesheet into
+ * the dashboard HTML (see the sub_filter in configs/nginx.conf) and serves
+ * the file from the checkout, so a palette tweak is a one-line edit here and
+ * a browser reload -- no image rebuild, no dashboard restart.
+ *
+ * Palette tokens are declared once; change a value to restyle the whole
+ * dashboard.
+ */
+
+:root {
+    --rq-bg: #0f1319;
+    --rq-panel: #171d26;
+    --rq-raised: #1f2732;
+    --rq-border: #2c3543;
+    --rq-text: #d7dee9;
+    --rq-muted: #8b95a7;
+    --rq-accent: #74a9f8;
+    --rq-danger: #ff7070;
+    --rq-success: #63c98a;
+    --rq-warning: #e3b341;
+    --rq-code-bg: #241d17;
+    --rq-primary: #2f6fd0;
+}
+
+html,
+body {
+    background-color: var(--rq-bg);
+    color: var(--rq-text);
+}
+
+body {
+    font-family: 'Helvetica Neue', helvetica, sans-serif;
+}
+
+a {
+    color: var(--rq-accent);
+}
+
+a:hover,
+a:focus {
+    color: #a6c8ff;
+}
+
+h1,
+h2,
+h3 {
+    color: var(--rq-accent);
+}
+
+.container {
+    background: var(--rq-panel);
+}
+
+.section {
+    border-color: var(--rq-border);
+}
+
+/* Navigation bar */
+
+#navbar-dashboard {
+    background-color: var(--rq-raised);
+}
+
+.navbar {
+    border-bottom-color: var(--rq-border);
+}
+
+.navbar-light .navbar-brand {
+    color: var(--rq-text);
+}
+
+.navbar-light .navbar-nav .nav-link {
+    color: var(--rq-muted);
+}
+
+.navbar-light .navbar-nav .nav-link:hover,
+.navbar-light .navbar-nav .nav-link:focus,
+.navbar-light .navbar-nav .nav-item.active .nav-link {
+    color: var(--rq-accent);
+}
+
+.navbar-light .navbar-toggler-icon {
+    filter: invert(1);
+}
+
+#rq-instances {
+    background-color: var(--rq-raised);
+    color: var(--rq-text);
+    border: 1px solid var(--rq-border);
+}
+
+#rq-instances:disabled {
+    color: var(--rq-muted);
+}
+
+#autorefresh-intro {
+    color: var(--rq-muted);
+}
+
+/* Tables */
+
+table,
+table tr,
+table tr td {
+    background-color: var(--rq-panel);
+}
+
+.table {
+    color: var(--rq-text);
+}
+
+.table td,
+.table th,
+.table-bordered td,
+.table-bordered th {
+    border-color: var(--rq-border);
+}
+
+.thead-light th {
+    background-color: var(--rq-raised);
+    color: var(--rq-text);
+    border-color: var(--rq-border);
+}
+
+table tr.failed td,
+table tr.failed {
+    color: var(--rq-danger);
+}
+
+table tr.failed td {
+    background-color: #3a1d22;
+}
+
+td.failed,
+td.failed a {
+    color: var(--rq-danger);
+}
+
+/* Job list cells */
+
+table#jobs span.description {
+    color: var(--rq-text);
+}
+
+table#jobs span.origin,
+table#jobs div.job_id,
+table#jobs span.creation_date,
+table#jobs span.end_date {
+    color: var(--rq-muted);
+}
+
+table#jobs span.description,
+.description-scroll {
+    background-color: var(--rq-raised);
+}
+
+.description-scroll {
+    color: var(--rq-text);
+}
+
+/* Code blocks */
+
+pre {
+    background-color: var(--rq-raised);
+    border: 1px solid var(--rq-border);
+    border-radius: 4px;
+    color: var(--rq-text);
+    padding: 0.75rem;
+}
+
+code {
+    color: var(--rq-warning);
+}
+
+pre.exc_info {
+    background-color: var(--rq-code-bg);
+    border-left: 2px solid var(--rq-warning);
+    color: var(--rq-text);
+}
+
+/* Forms */
+
+.form-control,
+.custom-select {
+    background-color: var(--rq-raised);
+    border-color: var(--rq-border);
+    color: var(--rq-text);
+}
+
+.form-control:focus,
+.custom-select:focus {
+    background-color: var(--rq-raised);
+    border-color: var(--rq-accent);
+    color: var(--rq-text);
+}
+
+.form-control::placeholder {
+    color: var(--rq-muted);
+}
+
+.input-group-text {
+    background-color: var(--rq-raised);
+    border-color: var(--rq-border);
+    color: var(--rq-muted);
+}
+
+.custom-select {
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%238b95a7'%3E%3Cpath d='M8 11L3 6h10z'/%3E%3C/svg%3E");
+}
+
+option {
+    background-color: var(--rq-raised);
+    color: var(--rq-text);
+}
+
+/* Buttons */
+
+.btn-primary {
+    background-color: var(--rq-primary);
+    border-color: var(--rq-primary);
+}
+
+.btn-outline-danger {
+    color: var(--rq-danger);
+    border-color: var(--rq-danger);
+}
+
+.btn-outline-danger:hover,
+.btn-outline-danger:focus {
+    background-color: var(--rq-danger);
+    color: var(--rq-panel);
+}
+
+.btn-outline-success {
+    color: var(--rq-success);
+    border-color: var(--rq-success);
+}
+
+.btn-outline-success:hover,
+.btn-outline-success:focus {
+    background-color: var(--rq-success);
+    color: var(--rq-panel);
+}
+
+.btn-outline-warning {
+    color: var(--rq-warning);
+    border-color: var(--rq-warning);
+}
+
+.btn-outline-warning:hover,
+.btn-outline-warning:focus {
+    background-color: var(--rq-warning);
+    color: var(--rq-panel);
+}
+
+/* Pagination */
+
+.page-link {
+    background-color: var(--rq-raised);
+    border-color: var(--rq-border);
+    color: var(--rq-accent);
+}
+
+.page-item.active .page-link {
+    background-color: var(--rq-primary);
+    border-color: var(--rq-primary);
+    color: #ffffff;
+}
+
+.page-item.disabled .page-link {
+    color: var(--rq-muted);
+}
+
+/* Modal */
+
+.modal-content {
+    background-color: var(--rq-panel);
+    border-color: var(--rq-border);
+}
+
+.modal-header,
+.modal-footer {
+    border-color: var(--rq-border);
+}
+
+.modal-header .close {
+    color: var(--rq-text);
+    opacity: 0.6;
+    text-shadow: none;
+}
+
+/* Notices and footer */
+
+p.intro {
+    color: var(--rq-muted);
+}
+
+span.loading {
+    color: var(--rq-muted);
+}
+
+.alert-danger {
+    background-color: #3a1d22;
+    color: #f3c2c7;
+}
+
+p.alert-danger {
+    border-bottom-color: rgba(255, 112, 112, 0.35);
+}
+
+.footer-text,
+.footer-text a {
+    color: var(--rq-muted);
+}
+
+/* Scrollbars */
+
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--rq-bg);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--rq-border);
+    border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--rq-muted);
+}
+
+::selection {
+    background-color: var(--rq-primary);
+}
