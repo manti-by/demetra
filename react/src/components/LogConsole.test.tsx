@@ -8,11 +8,12 @@ const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 function createMockWebSocket() {
   let onmessage: ((event: MessageEvent) => void) | null = null;
   let onopen: (() => void) | null = null;
+  let onclose: ((event: CloseEvent) => void) | null = null;
 
   const ws = {
     onopen: null as (() => void) | null,
     onmessage: null as ((event: MessageEvent) => void) | null,
-    onclose: null as (() => void) | null,
+    onclose: null as ((event: CloseEvent) => void) | null,
     onerror: null as (() => void) | null,
     close: vi.fn(),
     send: vi.fn(),
@@ -24,6 +25,8 @@ function createMockWebSocket() {
         onmessage = value;
       } else if (prop === 'onopen') {
         onopen = value;
+      } else if (prop === 'onclose') {
+        onclose = value;
       }
       (target as any)[prop] = value;
       return true;
@@ -37,6 +40,9 @@ function createMockWebSocket() {
     mockWebSocket,
     triggerOpen: () => {
       onopen?.();
+    },
+    triggerClose: (code = 1006) => {
+      onclose?.({ code } as CloseEvent);
     },
     triggerMessage: (data: string) => {
       onmessage?.(new MessageEvent('message', { data }));
@@ -273,6 +279,203 @@ describe('LogConsole', () => {
     expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
     expect(scrollIntoViewSpy).toHaveBeenLastCalledWith({ behavior: 'instant' });
 
+    vi.unstubAllGlobals();
+  });
+
+  it('reconnects after the socket closes', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(2);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('backs off exponentially and resets after a successful open', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    expect(factory).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    expect(factory).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    expect(factory).toHaveBeenCalledTimes(3);
+
+    act(() => {
+      wsMock.triggerOpen();
+    });
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    expect(factory).toHaveBeenCalledTimes(4);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not reconnect after a permanent rejection', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerClose(4004);
+    });
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('retries after a recoverable stream error', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerClose(4002);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(2);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces the buffered logs when the socket reconnects', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerOpen();
+    });
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'log', data: { text: 'replayed line' } }),
+      );
+    });
+    expect(screen.getByText('replayed line')).toBeInTheDocument();
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    act(() => {
+      wsMock.triggerOpen();
+    });
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'log', data: { text: 'replayed line' } }),
+      );
+    });
+
+    expect(screen.getAllByText('replayed line')).toHaveLength(1);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not reconnect after being unmounted', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    const { unmount } = render(
+      <LogConsole taskId="task-123" onSessionStatus={vi.fn()} />,
+    );
+
+    unmount();
+
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not reconnect after the session is deleted', () => {
+    vi.useFakeTimers();
+    const wsMock = createMockWebSocket();
+    const factory = vi.fn(() => wsMock.mockWebSocket);
+    vi.stubGlobal('WebSocket', factory);
+
+    render(<LogConsole taskId="task-123" onSessionStatus={vi.fn()} />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'status', data: { step: 'deleted' } }),
+      );
+    });
+    act(() => {
+      wsMock.triggerClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 });
