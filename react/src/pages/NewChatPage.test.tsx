@@ -85,4 +85,14 @@ describe('TestNewChatPageTemplates', () => {
 
     expect(await screen.findByText('Failed to fetch chat templates')).toBeInTheDocument();
   });
+
+  it('creates a draft instead of starting the workflow', async () => {
+    vi.mocked(getProjects).mockResolvedValue([activeProject]);
+    vi.mocked(getChatTemplates).mockResolvedValue([featureTemplate]);
+
+    renderNewChatPage();
+
+    expect(await screen.findByRole('button', { name: 'Create draft' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start chat' })).not.toBeInTheDocument();
+  });
 });

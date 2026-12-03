@@ -1289,6 +1289,7 @@
   flex-shrink: 0;
 }
 
+.session-step.draft,
 .session-step.initial,
 .session-step.plan,
 .session-step.research,
