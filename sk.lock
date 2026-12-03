@@ -34,5 +34,5 @@ hash = "fcd765a87313b9c1e0be1820d5ff90d7fcb2fccd1fbea64961ade5a8b9cce0cd"
 [[skill]]
 name = "code-review"
 source = "https://github.com/mattpocock/skills/tree/main/skills/engineering/code-review"
-commit = "6bb33ef4dd4f12cec18a1a4b7f1446508e624bb2"
-hash = "9c921a8d88138a41401d8897ca1bb852088ab1b7b605cdd04edc13e3e8aab6dd"
+commit = "793bb190af8077b579b3d0e1b6dcfc5f41c21f6f"
+hash = "034f9ad06a221478f76139f907727782a4f30514142838136761c7b5446bb06d"
