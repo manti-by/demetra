@@ -62,7 +62,7 @@ export const BUILD_FLOW: FlowNode[] = [
     steps: ["plan", "awaiting_input"],
     tone: "warning",
   },
-  { key: "build", label: "Build", steps: ["build"], tone: "accent" },
+  { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent" },
   { key: "validate", label: "Validate", steps: ["validate"], tone: "accent" },
   { key: "review", label: "Review", steps: ["review"], tone: "accent" },
   { key: "lint", label: "Lint", steps: ["lint"], tone: "accent" },

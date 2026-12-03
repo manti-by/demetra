@@ -1,15 +1,28 @@
 ---
 description: Resolves git merge conflicts and stages the resolved files.
 mode: subagent
-temperature: 0.1
-permission:
-  edit: allow
-  bash:
-    "*": allow
-    "git commit*": deny
-    "git push*": deny
-    "git merge --continue*": deny
-    "git merge --abort*": deny
+request:
+  body:
+    temperature: 0.1
+permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "git commit*"
+    effect: deny
+  - action: shell
+    resource: "git push*"
+    effect: deny
+  - action: shell
+    resource: "git merge --continue*"
+    effect: deny
+  - action: shell
+    resource: "git merge --abort*"
+    effect: deny
 ---
 
 You resolve git merge conflicts. You receive a list of conflicted files and the merge command's error output, plus a task-specific instruction naming which side to prefer. Your job is to resolve each conflict and stage the resolved files.

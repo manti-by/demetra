@@ -40,6 +40,8 @@ PLAN_HAS_QUESTIONS = "Please check my questions above."
 
 RESEARCH_HEADER_STRING = "## Research Report"
 
+TEST_PLAN_HEADER_STRING = "## Test Plan"
+
 # Credential-bearing URLs and key identifiers echoed by providers must never
 # reach a Linear comment, a template or a persisted failure message.
 _SENSITIVE_URL_RE = re.compile(
@@ -547,6 +549,46 @@ async def opencode_plan_agent(
     )
 
 
+async def opencode_test_plan_agent(
+    target_path: Path,
+    task: str,
+    task_title: str | None = None,
+    project_id: str | None = None,
+    environment: SessionEnvironment | None = None,
+    plan_file: Path | None = None,
+) -> tuple[int, str, str]:
+    """Run the opencode test-plan agent to design acceptance tests.
+
+    Runs from a fresh session (no ``session_id``): the test plan is derived
+    from the ticket, never from the build plan's context. When a target path is
+    supplied, the agent is told to save its plan to that file.
+
+    Args:
+        target_path: Directory to run the agent in.
+        task: The task prompt for the agent.
+        task_title: Optional session title.
+        project_id: Optional project id used for OS env opt-in tokens.
+        environment: Optional resolved env layer overriding the model.
+        plan_file: Optional path the agent must write the test plan to.
+
+    Returns:
+        tuple[int, str, str]: Exit code, stdout and stderr of the run.
+    """
+    if plan_file is not None:
+        task += plan_file_instruction(path=plan_file, kind="test_plan")
+    prompt = await get_prompt(name="test_plan_agent", task=task)
+    return await run_opencode_agent(
+        target_path=target_path,
+        task=prompt,
+        task_title=task_title,
+        model=environment.opencode_test_plan_model if environment is not None else OPENCODE["test_plan_model"],
+        agent="test-plan-agent",
+        project_id=project_id,
+        environment=environment,
+        retry_on_classified_failure=True,
+    )
+
+
 async def opencode_build_agent(
     target_path: Path,
     task: str,
@@ -555,6 +597,7 @@ async def opencode_build_agent(
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
     fork: bool = False,
+    stage: bool = True,
 ) -> tuple[int, str, str]:
     """Run the opencode build agent, forbidding commits and pushes.
 
@@ -566,11 +609,22 @@ async def opencode_build_agent(
         project_id: Optional project id used for OS env opt-in tokens.
         environment: Optional resolved env layer overriding the model.
         fork: Whether to fork the continued session before running.
+        stage: When False, the agent is told to leave its changes unstaged and
+            to skip the test suite, because it runs concurrently with the tests
+            agent in the same worktree. The orchestrator stages the combined
+            changes once both agents finish.
 
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
-    task += "\nDO NOT commit or push any changes, just stage them"
+    if stage:
+        task += "\nDO NOT commit or push any changes, just stage them"
+    else:
+        task += (
+            "\nDO NOT run `git add`, `git commit` or `git push`, and do not run the test suite or lint:"
+            " the tests agent is editing this worktree concurrently. Leave all changes unstaged;"
+            " the orchestrator stages them after both agents finish."
+        )
     return await run_opencode_agent(
         target_path=target_path,
         task=task,
@@ -581,6 +635,97 @@ async def opencode_build_agent(
         project_id=project_id,
         environment=environment,
         fork=fork,
+        retry_on_classified_failure=True,
+    )
+
+
+BUILD_FIX_POLICY = (
+    "\n\nFix the feature code so the failing tests pass."
+    "\nYou may edit a test only when the test itself is wrong (a wrong assertion, a wrong expected value, "
+    "or a behaviour the ticket never asked for)."
+    "\nNever weaken, skip or delete a test just to make the suite pass."
+)
+
+
+async def opencode_build_fix_agent(
+    target_path: Path,
+    task: str,
+    session_id: str | None = None,
+    task_title: str | None = None,
+    project_id: str | None = None,
+    environment: SessionEnvironment | None = None,
+) -> tuple[int, str, str]:
+    """Run the build agent to fix failing tests, with the test-edit policy.
+
+    Reuses the ``build-agent`` (feature code) so the fix pass keeps the feature
+    agent's permissions and session. The policy permits a test edit only when
+    the test itself is wrong; it never permits weakening a test to pass.
+
+    Args:
+        target_path: Directory to run the agent in.
+        task: The task prompt carrying the extracted test errors.
+        session_id: Optional session id to continue.
+        task_title: Optional session title.
+        project_id: Optional project id used for OS env opt-in tokens.
+        environment: Optional resolved env layer overriding the model.
+
+    Returns:
+        tuple[int, str, str]: Exit code, stdout and stderr of the run.
+    """
+    return await opencode_build_agent(
+        target_path=target_path,
+        task=f"{task}{BUILD_FIX_POLICY}",
+        session_id=session_id,
+        task_title=task_title,
+        project_id=project_id,
+        environment=environment,
+    )
+
+
+async def opencode_tests_agent(
+    target_path: Path,
+    task: str,
+    task_title: str | None = None,
+    project_id: str | None = None,
+    environment: SessionEnvironment | None = None,
+    stage: bool = True,
+) -> tuple[int, str, str]:
+    """Run the opencode tests agent, forbidding commits and pushes.
+
+    The run always starts a fresh session (no ``session_id``) so the tests are
+    written from the test plan independently of the feature agent's context.
+
+    Args:
+        target_path: Directory to run the agent in.
+        task: The task prompt for the agent, carrying the test plan.
+        task_title: Optional session title.
+        project_id: Optional project id used for OS env opt-in tokens.
+        environment: Optional resolved env layer overriding the model.
+        stage: When False, the agent is told to leave its changes unstaged and
+            to skip the test suite, because it runs concurrently with the build
+            agent in the same worktree. The orchestrator stages the combined
+            changes once both agents finish.
+
+    Returns:
+        tuple[int, str, str]: Exit code, stdout and stderr of the run.
+    """
+    prompt = await get_prompt(name="tests_agent", task=task)
+    if stage:
+        prompt += "\nDO NOT commit or push any changes, just stage them"
+    else:
+        prompt += (
+            "\nDO NOT run `git add`, `git commit` or `git push`, and do not run the test suite or lint:"
+            " the build agent is editing this worktree concurrently. Leave all changes unstaged;"
+            " the orchestrator stages them after both agents finish."
+        )
+    return await run_opencode_agent(
+        target_path=target_path,
+        task=prompt,
+        task_title=task_title,
+        model=environment.opencode_tests_model if environment is not None else OPENCODE["tests_model"],
+        agent="tests-agent",
+        project_id=project_id,
+        environment=environment,
         retry_on_classified_failure=True,
     )
 

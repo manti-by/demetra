@@ -28,6 +28,9 @@ StepType = Literal[
     "awaiting_input",
     "researched",
     "merged",
+    "test_plan",
+    "tests",
+    "fix",
 ]
 
 
@@ -334,6 +337,8 @@ class Session:
     pr_link: str | None = None
     linear_link: str | None = None
     research_report: str | None = None
+    test_plan: str | None = None
+    test_plan_posted: bool = False
 
 
 def finite_timestamp(value: object) -> float:
@@ -634,14 +639,22 @@ def settings_default(key: str) -> str | None:
 
     if key.startswith("OPENCODE_") and key.endswith("_MODEL"):
         agent = key[len("OPENCODE_") : -len("_MODEL")].lower()
-        opencode_models = {
-            "plan": OPENCODE["plan_model"],
-            "build": OPENCODE["build_model"],
-            "resolve": OPENCODE["resolve_model"],
-            "validate": OPENCODE["validate_model"],
-            "research": OPENCODE["research_model"],
-        }
-        return opencode_models.get(agent)
+        match agent:
+            case "plan":
+                return OPENCODE["plan_model"]
+            case "build":
+                return OPENCODE["build_model"]
+            case "resolve":
+                return OPENCODE["resolve_model"]
+            case "validate":
+                return OPENCODE["validate_model"]
+            case "research":
+                return OPENCODE["research_model"]
+            case "test_plan":
+                return OPENCODE.get("test_plan_model")
+            case "tests":
+                return OPENCODE.get("tests_model")
+        return None
 
     if key.startswith("LINEAR_STATE_") and key.endswith("_ID"):
         state = key[len("LINEAR_STATE_") : -len("_ID")].lower()
@@ -769,6 +782,24 @@ class SessionEnvironment:
             str: The resolved model.
         """
         return self.get("OPENCODE_RESEARCH_MODEL")
+
+    @property
+    def opencode_test_plan_model(self) -> str:
+        """Return the OpenCode model used by the test-plan agent.
+
+        Returns:
+            str: The resolved model.
+        """
+        return self.get("OPENCODE_TEST_PLAN_MODEL")
+
+    @property
+    def opencode_tests_model(self) -> str:
+        """Return the OpenCode model used by the tests agent.
+
+        Returns:
+            str: The resolved model.
+        """
+        return self.get("OPENCODE_TESTS_MODEL")
 
     @property
     def review_models(self) -> list[str]:
@@ -948,6 +979,16 @@ class Context:
                 no session.
         """
         return self.session.build_plan if self.session is not None else None
+
+    @property
+    def test_plan(self) -> str | None:
+        """Return the test plan when a session is present.
+
+        Returns:
+            str | None: The session test plan, or None when the context has
+                no session.
+        """
+        return self.session.test_plan if self.session is not None else None
 
 
 @dataclass

@@ -11,7 +11,7 @@ from demetra.settings import PLAN_FILE_PATH
 
 logger = logging.getLogger(__name__)
 
-PlanFileKind = Literal["plan", "research"]
+PlanFileKind = Literal["plan", "research", "test_plan"]
 
 
 def plan_file_path(*, project: Project, task: Task, kind: PlanFileKind, run_id: str) -> Path:
@@ -33,7 +33,7 @@ def plan_file_path(*, project: Project, task: Task, kind: PlanFileKind, run_id: 
         project: The project owning the workflow.
         task: The task whose slug and id identify the artifact.
         kind: ``"plan"`` for an implementation plan, ``"research"`` for a
-            research report.
+            research report, ``"test_plan"`` for a test plan.
         run_id: The workflow run identifier from the context.
 
     Returns:
@@ -53,12 +53,13 @@ def plan_file_instruction(path: Path, kind: PlanFileKind) -> str:
     Args:
         path: The exact absolute path the agent must write.
         kind: ``"plan"`` for an implementation plan, ``"research"`` for a
-            research report.
+            research report, ``"test_plan"`` for a test plan.
 
     Returns:
         str: A single instruction line appended to the agent's task text.
     """
-    label = "implementation plan" if kind == "plan" else "research report"
+    labels = {"plan": "implementation plan", "research": "research report", "test_plan": "test plan"}
+    label = labels[kind]
     return f"\n- Save your complete {label} to the file `{path}`; this file is your deliverable."
 
 

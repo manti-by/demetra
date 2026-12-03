@@ -32,6 +32,7 @@ from demetra.services.runtime.utils import NO_ISSUE_TOKENS
 from demetra.settings import MAX_ATTEMPTS
 from demetra.workflows.notifications import notify_message, notify_status
 from demetra.workflows.resolve import run_resolve_step
+from demetra.workflows.test_plan import run_test_plan_step
 
 
 AWAITING_INPUT_RECOVERY_BODY = (
@@ -212,6 +213,7 @@ async def run_plan_step(context: Context) -> str | None:
         questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
+            await run_test_plan_step(context=context)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -259,4 +261,5 @@ async def run_plan_step(context: Context) -> str | None:
             current_task = comment
             continue
 
+        await run_test_plan_step(context=context)
         return build_plan
