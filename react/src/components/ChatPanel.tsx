@@ -8,6 +8,8 @@ import {
   postChatMessage,
   postQuestionAnswer,
   rerunChat,
+  runChat,
+  updateChat,
   type ChatDetail,
   type ChatMessage,
   type ChatMessageKind,
@@ -118,8 +120,15 @@ export function ChatPanel({
   const [sending, setSending] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState<Record<string, boolean>>({});
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
   const requestIdRef = useRef(0);
   const deletingTaskIdsRef = useRef<Set<string>>(new Set());
+  const seededChatRef = useRef<string | null>(null);
+  const runningRef = useRef(false);
 
   useEffect(() => {
     requestIdRef.current += 1;
@@ -128,6 +137,10 @@ export function ChatPanel({
     setAnswering({});
     setLoadError(null);
     setActionError(null);
+    setEditTitle("");
+    setEditDescription("");
+    setEditTags("");
+    seededChatRef.current = null;
   }, [taskId]);
 
   const load = useCallback(
@@ -137,6 +150,12 @@ export function ChatPanel({
         const data = await getChat(taskId, signal);
         if (requestId !== requestIdRef.current) return;
         setDetail(data);
+        if (seededChatRef.current !== data.chat.id) {
+          seededChatRef.current = data.chat.id;
+          setEditTitle(data.chat.title);
+          setEditDescription(data.chat.description);
+          setEditTags(data.chat.tags.join(", "));
+        }
         setLoadError(null);
       } catch (e) {
         if (signal?.aborted || requestId !== requestIdRef.current) return;
@@ -197,6 +216,44 @@ export function ChatPanel({
     }
   }, [taskId, load]);
 
+  const handleSaveDraft = useCallback(async () => {
+    const title = editTitle.trim();
+    if (!title) return;
+    setActionError(null);
+    setSaving(true);
+    try {
+      await updateChat(taskId, {
+        title,
+        description: editDescription.trim(),
+        tags: editTags
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean),
+      });
+      await load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to update chat");
+    } finally {
+      setSaving(false);
+    }
+  }, [taskId, editTitle, editDescription, editTags, load]);
+
+  const handleRun = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setActionError(null);
+    setRunning(true);
+    try {
+      await runChat(taskId);
+      await load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to start chat");
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  }, [taskId, load]);
+
   const handleDeleteSession = useCallback(
     async (id: string) => {
       if (!onDeleteSession || deletingTaskIdsRef.current.has(id)) return;
@@ -213,6 +270,7 @@ export function ChatPanel({
   const step = detail?.session?.step ?? "initial";
   const isResearch = detail?.session?.is_research ?? false;
   const feedbackLoops = detail?.session?.feedback_loops ?? null;
+  const isDraft = step === "draft";
   const canRerun = RERUN_STEPS.includes(step);
   const questionIds = new Set(
     (detail?.messages ?? [])
@@ -226,11 +284,16 @@ export function ChatPanel({
       {loadError && <div className="chat-error">{loadError}</div>}
 
       <div className="chat-panel-body">
-        {(onShowLogsToggle || canRerun || onDeleteSession) && (
+        {(onShowLogsToggle || canRerun || isDraft || onDeleteSession) && (
           <div className="chat-topbar-actions">
             {onShowLogsToggle && (
               <button type="button" className="btn-secondary" onClick={onShowLogsToggle}>
                 {showLogs ? "Hide logs" : "Show logs"}
+              </button>
+            )}
+            {isDraft && (
+              <button type="button" className="btn-primary" onClick={handleRun} disabled={running}>
+                {running ? "Starting..." : "Run"}
               </button>
             )}
             {canRerun && (
@@ -256,7 +319,7 @@ export function ChatPanel({
           <>
             <div className="chat-header">
               <h1 className="chat-title">
-                {detail.chat.id}: {detail.chat.title}
+                {detail.chat.id}: {editTitle || detail.chat.title}
               </h1>
               <div className="chat-meta">
                 <span className={`session-step ${step}`}>{step}</span>
@@ -278,12 +341,56 @@ export function ChatPanel({
               />
             </div>
 
-            <div className="chat-description">
-              <MarkdownContent
-                content={detail.chat.description}
-                className="chat-description-text chat-markdown"
-              />
-            </div>
+            {isDraft ? (
+              <div className="chat-form chat-draft-form">
+                <label className="chat-field" htmlFor="chat-edit-title">
+                  <span>Title</span>
+                  <input
+                    id="chat-edit-title"
+                    className="form-input"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                  />
+                </label>
+                <label className="chat-field" htmlFor="chat-edit-description">
+                  <span>Description</span>
+                  <textarea
+                    id="chat-edit-description"
+                    className="form-input"
+                    value={editDescription}
+                    onChange={(e) => setEditDescription(e.target.value)}
+                    rows={10}
+                  />
+                </label>
+                <label className="chat-field" htmlFor="chat-edit-tags">
+                  <span>Tags</span>
+                  <input
+                    id="chat-edit-tags"
+                    className="form-input"
+                    value={editTags}
+                    onChange={(e) => setEditTags(e.target.value)}
+                    placeholder="Research, Backend"
+                  />
+                </label>
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleSaveDraft}
+                    disabled={saving || !editTitle.trim()}
+                  >
+                    {saving ? "Saving..." : "Save"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="chat-description">
+                <MarkdownContent
+                  content={detail.chat.description}
+                  className="chat-description-text chat-markdown"
+                />
+              </div>
+            )}
 
             <div className="chat-thread">
               {detail.messages.length === 0 ? (

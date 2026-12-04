@@ -13,7 +13,7 @@ const COMPLETED_STEPS = new Set(["completed", "researched", "merged"]);
 const isCompletedStep = (step: string | null | undefined): boolean =>
   COMPLETED_STEPS.has(step ?? "");
 
-type SessionSection = "active" | "completed" | "backlog";
+type SessionSection = "active" | "backlog";
 
 interface SessionListProps {
   onSelectSession: (taskId: string) => void;
@@ -48,7 +48,10 @@ const sectionOf = (
   now: number,
   liveTaskIds: Set<string>,
 ): SessionSection => {
-  if (isCompletedStep(session.step)) return "completed";
+  // Finished work — completed, merged and researched runs — sits in the
+  // backlog with the failures and the stale in-progress sessions, so the
+  // active block holds only the runs that are still moving.
+  if (isCompletedStep(session.step)) return "backlog";
   if (session.step === "failed") return "backlog";
   if (!liveTaskIds.has(session.task_id) && isStaleSession(session, now)) {
     return "backlog";
@@ -220,20 +223,17 @@ export function SessionList({
     });
   }, [sessions, query, activeTag]);
 
-  const { activeSessions, completedSessions, backlogSessions } = useMemo(() => {
+  const { activeSessions, backlogSessions } = useMemo(() => {
     const now = Date.now();
     const active: Session[] = [];
-    const completed: Session[] = [];
     const backlog: Session[] = [];
     for (const session of filteredSessions) {
       const section = sectionOf(session, now, liveTaskIds);
-      if (section === "completed") completed.push(session);
-      else if (section === "backlog") backlog.push(session);
+      if (section === "backlog") backlog.push(session);
       else active.push(session);
     }
     return {
       activeSessions: active,
-      completedSessions: completed,
       backlogSessions: backlog,
     };
   }, [filteredSessions, liveTaskIds]);
@@ -309,8 +309,6 @@ export function SessionList({
         ) : (
           <>
             {renderSection("Active", activeSessions, "No active sessions")}
-            {completedSessions.length > 0 &&
-              renderSection("Completed", completedSessions)}
             {backlogSessions.length > 0 &&
               renderSection("Backlog", backlogSessions)}
           </>

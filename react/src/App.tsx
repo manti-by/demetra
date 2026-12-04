@@ -12,6 +12,7 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { GitHubLoginButton } from "./components/GitHubLoginButton";
 import { Header } from "./components/Header";
+import { DeployBadge } from "./components/DeployBadge";
 import { Loader } from "./components/Loader";
 import { PasswordAuthForm } from "./components/PasswordAuthForm";
 import {
@@ -254,6 +255,7 @@ function AppContent() {
       )}
       <UserSettings isOpen={settingsOpen} onClose={handleCloseSettings} />
       <SharedEnvSettings isOpen={sharedEnvOpen} onClose={handleCloseSharedEnv} />
+      <DeployBadge />
     </div>
   );
 }

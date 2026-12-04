@@ -36,6 +36,7 @@ DEPLOYER_STACK_NAME = "demetra-deployer"
 DEPLOYER_STACK_FILE = "docker-stack-deployer.yaml"
 
 API_SERVICE = "api"
+WORKER_SERVICE = "worker"
 DEPLOYER_SERVICE = "deployer"
 POSTGRES_SERVICE = "postgres"
 REDIS_SERVICE = "redis"
@@ -694,6 +695,48 @@ async def list_revisions(checkout_path: Path, service: str, *, stack_name: str =
     if not succeeded:
         return None
     return [revision or NO_LABEL_VALUE for revision in output.splitlines()]
+
+
+def count_revisions(revisions: list[str], target_revision: str | None) -> dict[str, int]:
+    """Split a service's running containers into updated and busy counts.
+
+    A container counts as *updated* when it already runs the target revision
+    and as *busy* otherwise, which is what "still running the previous
+    revision" means for a rolling update. An unknown target counts every
+    container as busy rather than claiming a rollout the caller cannot see.
+
+    Args:
+        revisions: The image revision labels of the running containers.
+        target_revision: The commit the rollout is converging on, or None when
+            it is unknown.
+
+    Returns:
+        dict[str, int]: The ``updated``, ``busy`` and ``total`` counts.
+    """
+    total = len(revisions)
+    updated = sum(1 for revision in revisions if target_revision is not None and revision == target_revision)
+    return {"updated": updated, "busy": total - updated, "total": total}
+
+
+async def count_service_revisions(
+    checkout_path: Path, service: str, *, target_revision: str | None, stack_name: str = STACK_NAME
+) -> dict[str, int] | None:
+    """Count a service's containers by whether they run the target revision.
+
+    Args:
+        checkout_path: The host checkout that holds the stack file and env.
+        service: The service name as written in the stack file.
+        target_revision: The commit the rollout is converging on.
+        stack_name: The Swarm stack namespace owning the service.
+
+    Returns:
+        dict[str, int] | None: The ``updated``, ``busy`` and ``total`` counts,
+            or None when the Docker query failed.
+    """
+    revisions = await list_revisions(checkout_path=checkout_path, service=service, stack_name=stack_name)
+    if revisions is None:
+        return None
+    return count_revisions(revisions=revisions, target_revision=target_revision)
 
 
 async def get_service_update_state(checkout_path: Path, service: str, *, stack_name: str = STACK_NAME) -> str | None:

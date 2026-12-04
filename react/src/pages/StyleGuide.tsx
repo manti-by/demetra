@@ -307,14 +307,14 @@ const hello = "world";`}</pre>
       <section className="sg-section">
         <h2 className="sg-section-title">Sessions & Projects</h2>
         <p className="sg-section-desc">
-          The list is split into three blocks separated by <code>session-section-header</code> rules:
+          The list is split into two blocks separated by <code>session-section-header</code> rules:
           <strong> Active</strong> (in progress, including <code>awaiting_input</code>, updated within
-          the last two weeks or running now), <strong>Completed</strong> (<code>completed</code> /{' '}
-          <code>researched</code>) and <strong>Backlog</strong> (<code>failed</code> or stale
-          in-progress). The active block always renders and shows <code>session-section-empty</code>{' '}
-          when it has no sessions; the other two render only when non-empty. A session whose workflow
-          job is running carries <code>live</code>, which blinks its step badge and adds a{' '}
-          <code>Live — running</code> tooltip.
+          the last two weeks or running now) and <strong>Backlog</strong> (finished work —{' '}
+          <code>completed</code>, <code>merged</code> or <code>researched</code> — plus{' '}
+          <code>failed</code> and stale in-progress sessions). The active block always renders and
+          shows <code>session-section-empty</code> when it has no sessions; the backlog renders only
+          when non-empty. A session whose workflow job is running carries <code>live</code>, which
+          blinks its step badge and adds a <code>Live — running</code> tooltip.
         </p>
         <div className="sg-card">
           <div className="sg-stack">
@@ -337,8 +337,8 @@ const hello = "world";`}</pre>
               <div className="session-title">initial session</div>
             </div>
             <div className="session-section-header">
-              <span>Completed</span>
-              <span className="session-section-count">2</span>
+              <span>Backlog</span>
+              <span className="session-section-count">3</span>
             </div>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step completed">completed</span></div><span className="session-time">1d ago</span></div>
@@ -349,21 +349,21 @@ const hello = "world";`}</pre>
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step researched">researched</span></div><span className="session-time">3d ago</span></div>
               <div className="session-title">research session</div>
             </div>
-            <div className="session-section-header">
-              <span>Backlog</span>
-              <span className="session-section-count">1</span>
-            </div>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step failed">failed</span></div><span className="session-time">Just now</span></div>
               <div className="session-title">init</div>
             </div>
           </div>
           <div className="sg-row sg-wrap" style={{ marginTop: 12 }}>
+            <span className="session-step draft">draft</span>
             <span className="session-step initial">initial</span>
             <span className="session-step plan">plan</span>
             <span className="session-step build">build</span>
             <span className="session-step review">review</span>
+            <span className="session-step merge">merge</span>
+            <span className="session-step rebase">rebase</span>
             <span className="session-step completed">completed</span>
+            <span className="session-step merged">merged</span>
             <span className="session-step failed">failed</span>
           </div>
           <hr />

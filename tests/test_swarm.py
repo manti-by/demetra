@@ -14,6 +14,8 @@ from demetra.services.daemons.swarm import (
     STACK_NAME,
     UPDATE_STATE_COMPLETED,
     UPDATE_STATE_NONE,
+    count_revisions,
+    count_service_revisions,
     deploy_stack,
     deployer_stack_config_command,
     deployer_stack_deploy_command,
@@ -669,3 +671,51 @@ class TestProductionStackFile:
         assert deployer_stack["volumes"]["deployer_data"]["name"] == "demetra_deployer_data"
         assert deployer["entrypoint"] == ["python", "-m", "demetra.worker", "--queues", "deploy"]
         assert deployer["user"] == "root"
+
+
+class TestCountRevisions:
+    def test_counts_every_worker_on_the_target_as_updated(self):
+        assert count_revisions(revisions=[SHA, SHA], target_revision=SHA) == {"updated": 2, "busy": 0, "total": 2}
+
+    def test_counts_every_worker_off_the_target_as_busy(self):
+        assert count_revisions(revisions=["b" * 40, "c" * 40], target_revision=SHA) == {
+            "updated": 0,
+            "busy": 2,
+            "total": 2,
+        }
+
+    def test_splits_a_mixed_rolling_update(self):
+        assert count_revisions(revisions=[SHA, "b" * 40], target_revision=SHA) == {
+            "updated": 1,
+            "busy": 1,
+            "total": 2,
+        }
+
+    def test_counts_a_missing_label_as_busy(self):
+        assert count_revisions(revisions=[NO_LABEL_VALUE, SHA], target_revision=SHA) == {
+            "updated": 1,
+            "busy": 1,
+            "total": 2,
+        }
+
+    def test_counts_every_worker_as_busy_without_a_target(self):
+        assert count_revisions(revisions=[SHA, SHA], target_revision=None) == {"updated": 0, "busy": 2, "total": 2}
+
+
+class TestCountServiceRevisions:
+    @pytest.mark.asyncio
+    async def test_counts_the_running_containers_of_the_service(self):
+        with patch("demetra.services.daemons.swarm.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = [SHA, "b" * 40]
+
+            counts = await count_service_revisions(checkout_path=CHECKOUT, service="worker", target_revision=SHA)
+
+        assert counts == {"updated": 1, "busy": 1, "total": 2}
+        mock_revisions.assert_awaited_once_with(checkout_path=CHECKOUT, service="worker", stack_name=STACK_NAME)
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_the_query_fails(self):
+        with patch("demetra.services.daemons.swarm.list_revisions", new_callable=AsyncMock) as mock_revisions:
+            mock_revisions.return_value = None
+
+            assert await count_service_revisions(checkout_path=CHECKOUT, service="worker", target_revision=SHA) is None

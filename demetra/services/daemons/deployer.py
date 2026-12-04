@@ -18,7 +18,7 @@ from redis.lock import Lock
 from rq.registry import StartedJobRegistry
 from rq.utils import current_timestamp
 
-from demetra.library.models import DeployState
+from demetra.library.models import DeployState, DeployStatus
 from demetra.services.daemons.deploy_support import default_state_path, load_state, save_state
 from demetra.services.daemons.swarm import (
     API_SERVICE,
@@ -29,8 +29,11 @@ from demetra.services.daemons.swarm import (
     NO_LABEL_VALUE,
     POSTGRES_SERVICE,
     REVISION_WAIT_TIMEOUT,
+    WORKER_SERVICE,
+    count_service_revisions,
     deploy_stack,
     deployer_update_command,
+    get_service_update_state,
     image_tag,
     list_revisions,
     migrate_command,
@@ -43,6 +46,7 @@ from demetra.services.daemons.swarm import (
     wait_for_service,
 )
 from demetra.services.persistence.queue import connection, deploy_queue, requeue_abandoned_jobs
+from demetra.services.persistence.status_bus import publish_deploy_status
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import DEPLOY
 
@@ -73,6 +77,8 @@ NGINX_STEP = "nginx_reload"
 SETPRIV_COMMAND = "setpriv"
 
 STACK_WAIT_BUDGET = 2
+
+STATUS_PUBLICATION_QUERIES = 3
 
 DEPLOY_LOCK_NAME = "demetra:deployer"
 
@@ -262,9 +268,12 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
     """Return a lock TTL that covers a whole multi-step deploy.
 
     Every step is bounded by ``step_timeout``. The stack step is followed by a
-    bounded revision poll that waits for the api to converge, and the post-pull
-    head read and state writes add a little slack. A shorter TTL would let the
-    lock expire mid-deploy and allow a second daemon to start a concurrent one.
+    bounded revision poll that waits for the api to converge, and the worker
+    status published inside the lock costs up to three more bounded Docker
+    queries (the worker container list, the revision inspect and the update
+    state). The post-pull head read and state writes add a little slack. A
+    shorter TTL would let the lock expire mid-deploy and allow a second daemon
+    to start a concurrent one.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
@@ -273,7 +282,8 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
         int: The lock TTL in seconds.
     """
     steps = len(build_deploy_steps(checkout_path=checkout_path))
-    return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT
+    status_queries = STATUS_PUBLICATION_QUERIES * DEPLOY["step_timeout"]
+    return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT + status_queries
 
 
 def deploy_job_timeout(checkout_path: Path) -> int:
@@ -448,6 +458,67 @@ async def get_running_revision(checkout_path: Path) -> str | None:
         return None
     revision = unique[0]
     return revision if revision and revision != NO_LABEL_VALUE else None
+
+
+async def get_running_worker_revision(checkout_path: Path) -> str | None:
+    """Read the revision the running worker containers agree on, if any.
+
+    Used as the target revision when no deploy is known yet: a stack that has
+    never been deployed by this daemon still runs one revision, so its workers
+    read as updated instead of all busy.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+
+    Returns:
+        str | None: The revision all workers carry, or None when they disagree
+            or carry no label.
+    """
+    revisions = await list_revisions(checkout_path=checkout_path, service=WORKER_SERVICE)
+    if not revisions:
+        return None
+    unique = sorted(set(revisions))
+    if len(unique) != 1:
+        return None
+    revision = unique[0]
+    return revision if revision and revision != NO_LABEL_VALUE else None
+
+
+async def publish_worker_deploy_status(
+    *, checkout_path: Path, state: DeployState, target_revision: str | None = None
+) -> None:
+    """Broadcast the worker rollout progress for the frontend badge.
+
+    The counts split the running workers into those already on the target
+    revision and those still draining the previous one. The target is the
+    revision being rolled out when the caller knows it, otherwise the last
+    deployed one, and otherwise whatever the workers currently agree on. A
+    Docker query that fails publishes an empty status instead of raising, so a
+    Docker hiccup never aborts a deploy cycle.
+
+    Args:
+        checkout_path: The host checkout the daemon deploys.
+        state: The persisted deploy state, used for the last deployed revision.
+        target_revision: The revision being rolled out, when the caller knows it.
+    """
+    resolved = target_revision or state.last_deployed_sha
+    if resolved is None:
+        resolved = await get_running_worker_revision(checkout_path=checkout_path)
+    counts = await count_service_revisions(
+        checkout_path=checkout_path, service=WORKER_SERVICE, target_revision=resolved
+    )
+    if counts is None:
+        status = DeployStatus(target_revision=resolved)
+    else:
+        update_state = await get_service_update_state(checkout_path=checkout_path, service=WORKER_SERVICE)
+        status = DeployStatus(
+            updated=counts["updated"],
+            busy=counts["busy"],
+            total=counts["total"],
+            target_revision=resolved,
+            state=update_state,
+        )
+    await publish_deploy_status(status=status)
 
 
 async def checkout_has_no_local_changes(checkout_path: Path) -> bool:
@@ -731,7 +802,7 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
     )
 
 
-async def run_deploy(checkout_path: Path, sha: str) -> bool:
+async def run_deploy(checkout_path: Path, sha: str) -> tuple[bool, str | None]:
     """Run the deploy steps in order, stopping at the first required failure.
 
     The migration runs before the stack update: it is the expand half of an
@@ -751,8 +822,13 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
         sha: The gated commit the deploy is allowed to build.
 
     Returns:
-        bool: True when every required step succeeded.
+        tuple[bool, str | None]: Whether every required step succeeded, and the
+            revision the workers were rolled to, or None when the stack was
+            never applied. The applied revision is kept even when a later step
+            fails, because the workers already run it and the status published
+            afterwards must keep reporting it as the target.
     """
+    applied: str | None = None
     for name, command in build_deploy_steps(checkout_path=checkout_path, sha=sha):
         if name == STACK_STEP:
             succeeded = await deploy_stack(checkout_path=checkout_path, image=image_tag(sha=sha))
@@ -764,7 +840,7 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
                 healthy=True,
             ):
                 logger.error("Deploy aborted because postgres did not start")
-                return False
+                return False, applied
             succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
         else:
             succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
@@ -773,15 +849,18 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
                 logger.warning(f"Deploy step '{name}' failed, continuing with the deploy")
                 continue
             logger.error(f"Deploy aborted at step '{name}'")
-            return False
+            return False, applied
         if name == PULL_STEP and not await checkout_matches_sha(checkout_path=checkout_path, sha=sha):
-            return False
+            return False, applied
         if name == STACK_STEP and not await wait_for_revision(
             checkout_path=checkout_path, service=API_SERVICE, sha=sha
         ):
             logger.error("Deploy aborted because the api did not converge on this commit")
-            return False
-    return True
+            return False, applied
+        if name == STACK_STEP:
+            applied = sha
+            await publish_worker_deploy_status(checkout_path=checkout_path, state=DeployState(), target_revision=sha)
+    return True, applied
 
 
 async def run_deploy_cycle() -> None:
@@ -814,6 +893,11 @@ async def run_deploy_cycle() -> None:
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
         state = load_state(path=state_path)
+
+    # Refresh the rollout snapshot once per poll even when nothing deploys, so
+    # the badge tracks a rollout that drains between cycles and starts correct
+    # on a stack this daemon has never deployed.
+    await publish_worker_deploy_status(checkout_path=checkout_path, state=state)
 
     sha = await get_remote_master_sha(checkout_path=checkout_path)
     if not sha:
@@ -879,6 +963,7 @@ async def run_deploy_cycle() -> None:
         logger.info("Another deploy is already running, skipping this cycle")
         return
 
+    applied: str | None = None
     try:
         # Another deploy may have committed this commit between the checks above
         # and the lock: reloading here is what makes the lock, and not the poll
@@ -888,7 +973,7 @@ async def run_deploy_cycle() -> None:
             logger.info(f"Deploy of {sha} is already recorded, skipping this cycle")
             return
         logger.info(f"Deploying origin/master {sha}")
-        succeeded = await run_deploy(checkout_path=checkout_path, sha=sha)
+        succeeded, applied = await run_deploy(checkout_path=checkout_path, sha=sha)
         state.last_deploy_at = time.time()
         if succeeded:
             state.last_deployed_sha = sha
@@ -903,6 +988,8 @@ async def run_deploy_cycle() -> None:
         save_state(path=state_path, state=state)
     finally:
         lock.release()
+
+    await publish_worker_deploy_status(checkout_path=checkout_path, state=state, target_revision=applied)
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)

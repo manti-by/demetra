@@ -11,6 +11,7 @@ from demetra.services.vcs.github import (
     create_pull_request,
     extract_pr_link,
     get_coderabbit_comments,
+    get_merged_pr_urls,
     get_pr_info,
     get_unresolved_review_threads,
     react_to_comment,
@@ -491,6 +492,73 @@ class TestGetPrInfo:
             mock_run.return_value = (1, "", "PR not found")
             result = await get_pr_info(pr_number=999, full_name="owner/repo", target_path=Path("/tmp/repo"))
             assert result is None
+
+
+class TestGetMergedPrUrls:
+    @pytest.mark.asyncio
+    async def test_reads_every_candidate_by_number(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (
+                0,
+                '{"data": {"repository": {"pr0": {"url": "https://github.com/owner/repo/pull/1", "state": "MERGED"}, '
+                '"pr1": {"url": "https://github.com/owner/repo/pull/2", "state": "OPEN"}}}}',
+                "",
+            )
+
+            result = await get_merged_pr_urls(
+                full_name="owner/repo",
+                pr_links=["https://github.com/owner/repo/pull/1", "https://github.com/owner/repo/pull/2"],
+                target_path=Path("/tmp/repo"),
+            )
+
+        assert result == ["https://github.com/owner/repo/pull/1"]
+        command = mock_run.call_args.kwargs["command"]
+        query = next(value.removeprefix("query=") for value in command if value.startswith("query="))
+        assert "pullRequest(number:1)" in query
+        assert "pullRequest(number:2)" in query
+
+    @pytest.mark.asyncio
+    async def test_skips_links_that_are_not_pull_requests(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            result = await get_merged_pr_urls(
+                full_name="owner/repo",
+                pr_links=["https://github.com/owner/repo/issues/1"],
+                target_path=Path("/tmp/repo"),
+            )
+
+        assert result == []
+        mock_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_when_the_read_fails(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (1, "", "not found")
+
+            result = await get_merged_pr_urls(
+                full_name="owner/repo",
+                pr_links=["https://github.com/owner/repo/pull/1"],
+                target_path=Path("/tmp/repo"),
+            )
+
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_ignores_pull_requests_the_repository_does_not_have(self):
+        with patch("demetra.services.vcs.github.run_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (
+                0,
+                '{"data": {"repository": {"pr0": null, "pr1": {"url": "https://github.com/owner/repo/pull/2", '
+                '"state": "MERGED"}}}}',
+                "",
+            )
+
+            result = await get_merged_pr_urls(
+                full_name="owner/repo",
+                pr_links=["https://github.com/owner/repo/pull/1", "https://github.com/owner/repo/pull/2"],
+                target_path=Path("/tmp/repo"),
+            )
+
+        assert result == ["https://github.com/owner/repo/pull/2"]
 
 
 class TestReactToComment:

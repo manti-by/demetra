@@ -32,7 +32,22 @@ describe('resolveNodeStates', () => {
       'done',
       'done',
       'done',
+      'done',
       'active',
+      'upcoming',
+      'upcoming',
+      'upcoming',
+      'upcoming',
+    ]);
+  });
+
+  it('marks only the draft node active for a draft chat', () => {
+    expect(resolveNodeStates(BUILD_FLOW, 'draft')).toEqual([
+      'active',
+      'upcoming',
+      'upcoming',
+      'upcoming',
+      'upcoming',
       'upcoming',
       'upcoming',
       'upcoming',
@@ -42,6 +57,7 @@ describe('resolveNodeStates', () => {
 
   it('leaves every node upcoming when the step is unknown', () => {
     expect(resolveNodeStates(BUILD_FLOW, 'failed')).toEqual([
+      'upcoming',
       'upcoming',
       'upcoming',
       'upcoming',
@@ -83,11 +99,13 @@ describe('resolveNodeStates', () => {
       'done',
       'done',
       'done',
+      'done',
     ]);
   });
 
   it('marks the whole build flow done once the session is merged', () => {
     expect(resolveNodeStates(BUILD_FLOW, 'merged')).toEqual([
+      'done',
       'done',
       'done',
       'done',
@@ -256,6 +274,7 @@ describe('SessionStateFlow', () => {
     const { container } = render(<SessionStateFlow step="validate" />);
 
     expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
       { label: 'Linear', state: 'done' },
       { label: 'Plan', state: 'done' },
       { label: 'Build', state: 'done' },
@@ -271,6 +290,7 @@ describe('SessionStateFlow', () => {
     const { container } = render(<SessionStateFlow step="awaiting_input" />);
 
     expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
       { label: 'Linear', state: 'done' },
       { label: 'Plan', state: 'active' },
       { label: 'Build', state: 'upcoming' },
@@ -286,6 +306,7 @@ describe('SessionStateFlow', () => {
     const { container } = render(<SessionStateFlow step="wiki" />);
 
     expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
       { label: 'Linear', state: 'done' },
       { label: 'Plan', state: 'done' },
       { label: 'Build', state: 'done' },
@@ -297,10 +318,37 @@ describe('SessionStateFlow', () => {
     ]);
   });
 
+  it('activates the github node for the merge and rebase runs', () => {
+    const labels: Array<[string, string]> = [
+      ['merge', 'Merge'],
+      ['rebase', 'Rebase'],
+    ];
+
+    for (const [step, label] of labels) {
+      const { container } = render(<SessionStateFlow step={step} />);
+
+      expect(nodeStates(container)).toEqual([
+        { label: 'Draft', state: 'done' },
+        { label: 'Linear', state: 'done' },
+        { label: 'Plan', state: 'done' },
+        { label: 'Build', state: 'done' },
+        { label: 'Validate', state: 'done' },
+        { label: 'Review', state: 'done' },
+        { label: 'Lint', state: 'done' },
+        { label: 'Test', state: 'done' },
+        { label: 'GitHub', state: 'active' },
+      ]);
+      expect(
+        container.querySelector('.session-flow-status')?.textContent,
+      ).toBe(`Current step: ${label}`);
+    }
+  });
+
   it('completes the github node without blinking once the session is completed', () => {
     const { container } = render(<SessionStateFlow step="completed" />);
 
     expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
       { label: 'Linear', state: 'done' },
       { label: 'Plan', state: 'done' },
       { label: 'Build', state: 'done' },
@@ -311,6 +359,22 @@ describe('SessionStateFlow', () => {
       { label: 'GitHub', state: 'done' },
     ]);
     expect(container.querySelector('.session-flow-node.active')).toBeNull();
+  });
+
+  it('renders the draft node active for a draft chat', () => {
+    const { container } = render(<SessionStateFlow step="draft" />);
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'active' },
+      { label: 'Linear', state: 'upcoming' },
+      { label: 'Plan', state: 'upcoming' },
+      { label: 'Build', state: 'upcoming' },
+      { label: 'Validate', state: 'upcoming' },
+      { label: 'Review', state: 'upcoming' },
+      { label: 'Lint', state: 'upcoming' },
+      { label: 'Test', state: 'upcoming' },
+      { label: 'GitHub', state: 'upcoming' },
+    ]);
   });
 
   it('leaves every node greyed when the step is failed', () => {

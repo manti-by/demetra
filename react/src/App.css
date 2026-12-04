@@ -1289,6 +1289,7 @@
   flex-shrink: 0;
 }
 
+.session-step.draft,
 .session-step.initial,
 .session-step.plan,
 .session-step.research,
@@ -1301,7 +1302,9 @@
 .session-step.review,
 .session-step.validate,
 .session-step.lint,
-.session-step.test {
+.session-step.test,
+.session-step.merge,
+.session-step.rebase {
   background: var(--color-accent-subtle);
   color: var(--color-accent);
 }
@@ -2665,5 +2668,51 @@ textarea:focus:not(:focus-visible) {
 
   .chat-answer-submit-icon {
     display: inline;
+  }
+}
+
+/* ─── Deploy badge — app version and rollout status ─────── */
+.deploy-badge {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  box-shadow: var(--shadow-sm);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.deploy-badge-version {
+  color: var(--color-text-primary);
+}
+
+.deploy-badge-status {
+  padding-left: 0.5rem;
+  border-left: 1px solid var(--color-border);
+}
+
+.deploy-badge.idle .deploy-badge-status {
+  color: var(--color-success);
+}
+
+.deploy-badge.busy .deploy-badge-status {
+  color: var(--color-warning);
+}
+
+@media (max-width: 768px) {
+  .deploy-badge {
+    right: 0.5rem;
+    bottom: 0.5rem;
+    font-size: 0.65rem;
   }
 }

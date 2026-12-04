@@ -13,6 +13,7 @@ from demetra.library.types import FeedbackLoops, OpenRouterConfig, WaitlistStatu
 
 
 StepType = Literal[
+    "draft",
     "initial",
     "plan",
     "research",
@@ -23,6 +24,8 @@ StepType = Literal[
     "test",
     "wiki",
     "push",
+    "merge",
+    "rebase",
     "completed",
     "failed",
     "awaiting_input",
@@ -192,6 +195,13 @@ class CreateChat:
 
 
 @dataclass
+class UpdateChat:
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+
+
+@dataclass
 class CreateChatMessage:
     body: str
 
@@ -341,6 +351,27 @@ class Session:
     test_plan_posted: bool = False
 
 
+@dataclass(frozen=True)
+class SessionResumeState:
+    """The persisted state a re-picked session resumes from.
+
+    Read in one query on pickup so the watcher can decide whether the run
+    starts from ``plan`` or ``build`` before the workflow subprocess begins:
+    ``posted_to_linear`` is true only once the plan was approved and posted to
+    the ticket, so it separates a session parked on unanswered plan questions
+    from one parked after the plan was accepted.
+
+    Attributes:
+        step: The session's current workflow step.
+        has_build_plan: Whether a non-empty build plan is stored.
+        posted_to_linear: Whether the build plan was posted to the ticket.
+    """
+
+    step: str
+    has_build_plan: bool
+    posted_to_linear: bool
+
+
 def finite_timestamp(value: object) -> float:
     """Coerce a persisted value to a finite timestamp.
 
@@ -415,6 +446,36 @@ class DeployState:
             last_error=payload.get("last_error"),
             pending_recreate=bool(payload.get("pending_recreate")),
         )
+
+
+@dataclass
+class DeployStatus:
+    """Rollout progress of the worker service.
+
+    ``updated`` counts the workers already running the target revision and
+    ``busy`` counts those still running the previous one. ``target_revision``
+    is the commit the rollout is converging on, and ``state`` is the Swarm
+    update state (``completed``, ``paused``, ``none`` ...).
+    """
+
+    updated: int = 0
+    busy: int = 0
+    total: int = 0
+    target_revision: str | None = None
+    state: str | None = None
+
+    @property
+    def is_idle(self) -> bool:
+        """Return whether every worker runs the target revision."""
+        return self.busy == 0
+
+
+@dataclass
+class AppInfo:
+    """The app version and the current worker rollout status."""
+
+    version: str
+    deploy: DeployStatus = field(default_factory=DeployStatus)
 
 
 def empty_feedback_loops() -> FeedbackLoops:

@@ -8,8 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
-- [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — Implementation of MNT-336: Split plan and build into independent build and test agents (2026-12-04)
-
+- [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md) — Implementation of MNT-331: Draft state for chats. (2026-12-03)
 - [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — Implementation of MNT-330: Replace per-connection websocket polling with a shared status broadcaster (2026-12-03)
 - [A dark theme for the RQ dashboard, applied by nginx](pages/2026-12-03-rq-dashboard-dark-theme.md) — The dashboard keeps its stock Bootstrap 4 markup; nginx injects `configs/rq-theme.css` into the dashboard HTML with `sub_filter` and serves it from the checkout, so the theme is one CSS file with no dashboard change and no rebuild. (2026-12-03)
 - [Swarm rolling updates replace the Compose blue/green worker swap](pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md) — Production now runs from two Docker Swarm stacks with a per-commit image tag and a rolling worker update, keeping breaking upgrades on the manual big-bang path; this reverses the MNT-323 blue/green decision and removes `worker_swap`, `compose_services` and the two worker generations. (2026-12-02)
@@ -138,8 +137,9 @@ _Newest first._
 
 ## By topic
 
-### Workflow orchestration & agents (27 pages)
+### Workflow orchestration & agents (28 pages)
 
+- [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-326: Drop worktree and a session delete](pages/2026-11-27-mnt-326-drop-worktree-and-session-delete.md)
 - [Fix uncommitted wiki writes in merge, rebase and review-fixes workflows](pages/2026-11-27-fix-followup-workflow-wiki-writes.md)
 - [MNT-322: Run CI after merge](pages/2026-11-26-mnt-322-run-ci-after-merge.md)
@@ -168,8 +168,9 @@ _Newest first._
 - [Plan loop resolve agent received truncated context](pages/2026-08-04-fix-resolve-agent-truncated-context.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (21 pages)
+### React frontend / UI (22 pages)
 
+- [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-329 — Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md)
 - [MNT-325: Questions UI and context](pages/2026-11-27-mnt-325-questions-ui-and-context.md)
 - [Session list split into active, completed and backlog sections](pages/2026-11-15-session-list-three-sections.md)
@@ -230,7 +231,7 @@ _Newest first._
 - [CH-17: Build plan file](pages/2026-11-30-ch-17-build-plan-file.md) — 2026-12-02
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 - [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — 2026-12-03
-- [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — 2026-12-03
+- [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md) — 2026-12-03
 
 ### Deploy & infrastructure (16 pages)
 
