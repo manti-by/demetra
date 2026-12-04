@@ -10,12 +10,14 @@ from demetra.library.models import (
     CreateChat,
     CreateChatAnswer,
     CreateChatMessage,
+    UpdateChat,
     UserResponse,
 )
 from demetra.services.auth import get_current_user_dep
 from demetra.services.persistence.database import (
     claim_session_for_rerun,
     claim_session_for_resume,
+    claim_session_for_run,
     create_chat,
     get_chat,
     get_project_by_id,
@@ -26,6 +28,7 @@ from demetra.services.persistence.database import (
     post_chat_answer,
     post_chat_message,
     search_projects_by_name,
+    update_chat,
     update_session_step,
 )
 from demetra.services.persistence.queue import enqueue_workflow
@@ -130,21 +133,23 @@ async def create_chat_endpoint(
     request: CreateChat,
     user: UserResponse = Depends(get_current_user_dep),
 ) -> Chat:
-    """Create a chat-mode task and start its workflow.
+    """Create a chat-mode task in the draft state.
 
-    Creates the chat record and its pending session atomically, then enqueues
-    the same workflow the Linear watcher runs.
+    Creates the chat record and its pending session atomically. The session
+    starts in the ``draft`` step and no workflow is enqueued: the chat is only
+    started once the user presses Run, which lets them edit the title,
+    description and tags first.
 
     Args:
         request: The chat title, description, project and tags.
         user: The authenticated user.
 
     Returns:
-        Chat: The created chat.
+        Chat: The created draft chat.
 
     Raises:
         HTTPException: 400 for an empty title or an unready project, 404 when
-            the project is not owned, 503 when enqueueing fails.
+            the project is not owned, 409 when the project name is ambiguous.
     """
     title = request.title.strip()
     if not title:
@@ -157,15 +162,61 @@ async def create_chat_endpoint(
         raise HTTPException(status_code=400, detail="Project is not ready")
     await _assert_unique_project_name(project_name=project["name"])
 
-    chat = await create_chat(
+    return await create_chat(
         user_id=user.id,
         project_id=project["id"],
         title=title,
         description=request.description.strip(),
         tags=_normalize_tags(request.tags),
     )
-    await _enqueue(project_name=project["name"], task_id=chat.id)
-    return chat
+
+
+@router.patch("/{task_id}", response_model=Chat)
+async def update_chat_endpoint(
+    task_id: Annotated[str, PathParam(pattern=TASK_ID_PATTERN)],
+    request: UpdateChat,
+    user: UserResponse = Depends(get_current_user_dep),
+) -> Chat:
+    """Update the editable fields of a draft chat.
+
+    Only chats still in the ``draft`` step can be edited, so a running chat's
+    title and description cannot change underneath the workflow. Supplied
+    fields are written; omitted fields keep their current value.
+
+    Args:
+        task_id: The chat task id.
+        request: The fields to update.
+        user: The authenticated user.
+
+    Returns:
+        Chat: The updated chat.
+
+    Raises:
+        HTTPException: 400 for an empty title, 404 when the chat is absent or
+            not owned, 409 when the chat is no longer a draft.
+    """
+    chat = await get_chat(task_id=task_id, user_id=user.id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+
+    session = await get_session_state(task_id=task_id, user_id=user.id)
+    if session is None or session.step != "draft":
+        raise HTTPException(status_code=409, detail="Chat can only be edited while it is a draft")
+
+    title = request.title.strip() if request.title is not None else None
+    if title is not None and not title:
+        raise HTTPException(status_code=400, detail="Title cannot be empty")
+
+    updated = await update_chat(
+        task_id=task_id,
+        user_id=user.id,
+        title=title,
+        description=request.description.strip() if request.description is not None else None,
+        tags=_normalize_tags(request.tags) if request.tags is not None else None,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return updated
 
 
 @router.get("/{task_id}", response_model=dict)
@@ -194,6 +245,45 @@ async def get_chat_endpoint(
         "messages": await list_chat_messages(task_id=task_id),
         "session": await get_session_state(task_id=task_id, user_id=user.id),
     }
+
+
+@router.post("/{task_id}/run", response_model=dict)
+async def run_chat_endpoint(
+    task_id: Annotated[str, PathParam(pattern=TASK_ID_PATTERN)],
+    user: UserResponse = Depends(get_current_user_dep),
+) -> dict:
+    """Start a draft chat's first workflow run.
+
+    The claim moves the session out of ``draft`` atomically, so only one Run
+    request can start a workflow; a chat that already started is rejected. The
+    project is validated before the claim, so a rejected request leaves the
+    chat editable.
+
+    Args:
+        task_id: The chat task id.
+        user: The authenticated user.
+
+    Returns:
+        dict: ``started`` is True once the run was enqueued.
+
+    Raises:
+        HTTPException: 400 when the project is not ready, 404 when the chat or
+            its project is absent or not owned, 409 when the chat is not a
+            draft or the project name is ambiguous, 503 when enqueueing fails.
+    """
+    chat = await get_chat(task_id=task_id, user_id=user.id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    project = await get_project_by_id(project_id=chat.project_id or "", user_id=user.id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not is_project_ready(project=project):
+        raise HTTPException(status_code=400, detail="Project is not ready")
+    await _assert_unique_project_name(project_name=project["name"])
+    if not await claim_session_for_run(task_id=task_id):
+        raise HTTPException(status_code=409, detail="Chat cannot be run")
+    await _enqueue(project_name=project["name"], task_id=task_id)
+    return {"started": True}
 
 
 @router.post("/{task_id}/rerun", response_model=dict)

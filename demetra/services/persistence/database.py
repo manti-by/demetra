@@ -3816,8 +3816,10 @@ async def create_chat(
     known before any row exists. The generic task row is inserted first because
     both the session and the chat reference it, and all three are committed in
     a single transaction so the worker never observes a partial chat. The new
-    session status is broadcast after the commit, so a watcher opened before the
-    chat existed receives the ``initial`` status.
+    session starts in the ``draft`` step and no workflow is enqueued: the chat
+    is only run once the user explicitly starts it. The session status is
+    broadcast after the commit, so a watcher opened before the chat existed
+    receives the ``draft`` status.
 
     Args:
         user_id: The owning user id.
@@ -3858,7 +3860,7 @@ async def create_chat(
                 session_id=None,
                 build_plan="",
                 posted_to_linear=False,
-                step="initial",
+                step="draft",
                 is_research=False,
                 project_id=project_id,
                 user_id=user_id,
@@ -3948,6 +3950,57 @@ async def list_chats(user_id: str, tag: str | None = None) -> list[Chat]:
         result = await connection.execute(query.order_by(tasks.c.created_at.desc()))
         rows = result.fetchall()
     return [_chat_from_row(row) for row in rows]
+
+
+async def update_chat(
+    *,
+    task_id: str,
+    user_id: str,
+    title: str | None = None,
+    description: str | None = None,
+    tags: list[str] | None = None,
+) -> Chat | None:
+    """Update the editable fields of a chat-mode task.
+
+    Only the fields that are supplied are written, so a caller can change the
+    title without touching the description or the tags. The session display
+    name is kept in sync with the title so the sidebar entry keeps matching the
+    chat. The update is scoped by the owning user, so another user's chat is
+    reported as absent.
+
+    Args:
+        task_id: The ``CH-<id>`` task id.
+        user_id: The owning user id.
+        title: Optional new title.
+        description: Optional new description.
+        tags: Optional new tag list, already normalised by the caller.
+
+    Returns:
+        Chat | None: The updated chat record, or None when the chat does not
+            exist or is owned by another user.
+    """
+    values: dict = {"updated_at": datetime.now(UTC)}
+    if title is not None:
+        values["title"] = title
+    if description is not None:
+        values["description"] = description
+    if tags is not None:
+        values["tags"] = list(tags)
+    async with get_transaction() as connection:
+        result = await connection.execute(
+            update(tasks)
+            .where((tasks.c.id == task_id) & (tasks.c.user_id == user_id) & (tasks.c.kind == "chat"))
+            .values(**values)
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            return None
+        if title is not None:
+            await connection.execute(
+                update(sessions).where(sessions.c.task_id == task_id).values(name=f"{task_id}: {title}")
+            )
+        row = await connection.execute(_chat_select().where(chats.c.task_id == task_id))
+        chat_row = row.fetchone()
+    return _chat_from_row(chat_row) if chat_row else None
 
 
 async def post_chat_message(
@@ -4077,6 +4130,8 @@ RESUMABLE_CHAT_STEPS = ("awaiting_input", "failed", "completed", "researched")
 
 RERUNNABLE_CHAT_STEPS = ("failed", "awaiting_input")
 
+RUNNABLE_CHAT_STEPS = ("draft",)
+
 
 async def claim_session_for_rerun(task_id: str, allowed_steps: tuple[str, ...] = RERUNNABLE_CHAT_STEPS) -> bool:
     """Atomically claim a stopped chat session for a rerun.
@@ -4122,6 +4177,38 @@ async def claim_session_for_rerun(task_id: str, allowed_steps: tuple[str, ...] =
     if step == "initial":
         await record_session_step(task_id=task_id, step="initial", repeat=True)
     return True
+
+
+async def claim_session_for_run(task_id: str, allowed_steps: tuple[str, ...] = RUNNABLE_CHAT_STEPS) -> bool:
+    """Atomically claim a draft chat session for its first run.
+
+    The step check and the move happen in one conditional ``UPDATE`` so two
+    concurrent Run requests cannot both start a workflow: the loser sees an
+    affected-row count of zero. Only the ``draft`` step is accepted, so a chat
+    that already started cannot be run a second time. The build plan, posted
+    flag and run counters are left untouched — they are already empty on a
+    fresh draft. The claimed session broadcasts its new status, since the step
+    is part of what watchers display.
+
+    Args:
+        task_id: The task id.
+        allowed_steps: Session steps that may be run.
+
+    Returns:
+        bool: True when this call claimed the session, False when it was not in
+            a runnable step (or another request claimed it first).
+    """
+    async with get_connection() as connection:
+        result = await connection.execute(
+            update(sessions)
+            .where(sessions.c.task_id == task_id, sessions.c.step.in_(allowed_steps))
+            .values(step="initial", updated_at=datetime.now(UTC))
+        )
+        await connection.commit()
+    claimed = getattr(result, "rowcount", 0) > 0
+    if claimed:
+        await _broadcast_session_state(task_id=task_id)
+    return claimed
 
 
 async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] = RESUMABLE_CHAT_STEPS) -> bool:

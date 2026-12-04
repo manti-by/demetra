@@ -232,6 +232,12 @@ export interface Chat {
   kind: string;
 }
 
+export interface UpdateChat {
+  title?: string;
+  description?: string;
+  tags?: string[];
+}
+
 export type ChatMessageKind =
   | "message"
   | "question"
@@ -328,6 +334,39 @@ export async function rerunChat(taskId: string): Promise<{ resumed: boolean }> {
   if (!response.ok) {
     const error = await response.json();
     throw new Error(error.detail || "Failed to rerun chat");
+  }
+  return response.json();
+}
+
+export async function updateChat(
+  taskId: string,
+  data: UpdateChat,
+): Promise<Chat> {
+  const response = await authenticatedFetch(
+    `${API_URL}/api/v1/chats/${taskId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    },
+  );
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.detail || "Failed to update chat");
+  }
+  return response.json();
+}
+
+export async function runChat(taskId: string): Promise<{ started: boolean }> {
+  const response = await authenticatedFetch(
+    `${API_URL}/api/v1/chats/${taskId}/run`,
+    {
+      method: "POST",
+    },
+  );
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.detail || "Failed to start chat");
   }
   return response.json();
 }
