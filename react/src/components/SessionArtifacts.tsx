@@ -32,6 +32,8 @@ function SessionArtifactsInner(
   const [isRendered, setIsRendered] = useState(true);
   const [researchModalOpen, setResearchModalOpen] = useState(false);
   const [researchIsRendered, setResearchIsRendered] = useState(true);
+  const [testModalOpen, setTestModalOpen] = useState(false);
+  const [testIsRendered, setTestIsRendered] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -83,6 +85,12 @@ function SessionArtifactsInner(
     setResearchModalOpen(true);
   }, []);
   const closeResearchModal = useCallback(() => setResearchModalOpen(false), []);
+
+  const openTestModal = useCallback(() => {
+    setTestIsRendered(true);
+    setTestModalOpen(true);
+  }, []);
+  const closeTestModal = useCallback(() => setTestModalOpen(false), []);
 
   useEffect(() => {
     setHistoryOpen(false);
@@ -150,11 +158,12 @@ function SessionArtifactsInner(
 
   const hasPrLink = !!session.pr_link;
   const hasBuildPlan = !!session.build_plan;
+  const hasTestPlan = !!session.test_plan;
   const hasResearchReport = !!session.research_report;
   const hasLinearLink = !!session.linear_link;
   const hasHistory = session.has_history ?? !!session.session_id;
 
-  if (!hasPrLink && !hasBuildPlan && !hasResearchReport && !hasLinearLink && !hasHistory) {
+  if (!hasPrLink && !hasBuildPlan && !hasTestPlan && !hasResearchReport && !hasLinearLink && !hasHistory) {
     return <div className="session-artifacts" />;
   }
 
@@ -208,6 +217,15 @@ function SessionArtifactsInner(
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
           View Research Report
+        </a>
+      )}
+      {hasTestPlan && (
+        <a className="session-artifacts-link" href="#" onClick={(e) => { e.preventDefault(); openTestModal(); }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          View Test Plan
         </a>
       )}
       {hasHistory && (
@@ -265,6 +283,30 @@ function SessionArtifactsInner(
             <div className="modal-footer">
               <button className="modal-btn" onClick={() => setResearchIsRendered(!researchIsRendered)}>
                 {researchIsRendered ? 'Show Markdown' : 'Show Rendered'}
+              </button>
+            </div>
+        </div>
+        </div>
+      )}
+      {testModalOpen && hasTestPlan && (
+        <div className="modal-overlay" onClick={closeTestModal}>
+          <div className="modal-content research-plan-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Test Plan</h2>
+              <button className="modal-close" onClick={closeTestModal} aria-label="Close">
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="modal-body">
+              {!testIsRendered ? (
+                <pre className="build-plan-text">{session.test_plan}</pre>
+              ) : (
+                <MarkdownContent content={session.test_plan!} className="rendered-content" />
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="modal-btn" onClick={() => setTestIsRendered(!testIsRendered)}>
+                {testIsRendered ? 'Show Markdown' : 'Show Rendered'}
               </button>
             </div>
         </div>

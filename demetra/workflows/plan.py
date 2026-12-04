@@ -32,6 +32,7 @@ from demetra.services.runtime.utils import NO_ISSUE_TOKENS
 from demetra.settings import MAX_ATTEMPTS
 from demetra.workflows.notifications import notify_message, notify_status
 from demetra.workflows.resolve import run_resolve_step
+from demetra.workflows.test_plan import run_test_plan_step
 
 
 AWAITING_INPUT_RECOVERY_BODY = (
@@ -125,6 +126,10 @@ async def run_plan_step(context: Context) -> str | None:
         InfiniteLoopError: When the plan loop attempt budget is exhausted.
     """
     current_task: str = context.task.text
+    # The test-plan agent receives the clarified requirements (ticket plus the
+    # answers resolved during planning) without the plan-revision instructions
+    # the resolve path appends to ``current_task``.
+    test_plan_task: str = current_task
     answer_ids: list[str] = []
     if context.is_chat:
         question_block, answer_ids = compile_question_answers(
@@ -132,6 +137,7 @@ async def run_plan_step(context: Context) -> str | None:
         )
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
+            test_plan_task = current_task
 
     plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
@@ -212,6 +218,7 @@ async def run_plan_step(context: Context) -> str | None:
         questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
+            await run_test_plan_step(context=context, task=test_plan_task)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -229,12 +236,13 @@ async def run_plan_step(context: Context) -> str | None:
             resolve_output = await run_resolve_step(
                 context=context, original_task=context.task.text, questions=questions
             )
+            resolved_answers = f"Resolved Answers:\n{resolve_output}"
             current_task = (
-                f"Original Task:\n{context.task.text}\n\n"
-                f"Resolved Answers:\n{resolve_output}\n\n"
+                f"Original Task:\n{context.task.text}\n\n{resolved_answers}\n\n"
                 "Revisit your plan with these resolved answers, finalize it, "
                 "and re-emit the Implementation Plan section."
             )
+            test_plan_task = f"{test_plan_task}\n\n{resolved_answers}"
             continue
 
         if context.auto_mode:
@@ -257,6 +265,8 @@ async def run_plan_step(context: Context) -> str | None:
 
         elif result == "comment" and comment:
             current_task = comment
+            test_plan_task = f"{test_plan_task}\n\nAdditional requirements:\n{comment}"
             continue
 
+        await run_test_plan_step(context=context, task=test_plan_task)
         return build_plan

@@ -58,6 +58,8 @@ MAX_ATTEMPTS: dict = {
     "listener": env_get_int("MAX_LISTENER_ATTEMPTS", 5),
     "research": env_get_int("MAX_RESEARCH_ATTEMPTS", 5),
     "ci": env_get_int("MAX_CI_ATTEMPTS", 5),
+    "test_plan": env_get_int("MAX_TEST_PLAN_ATTEMPTS", 3),
+    "build_fix": env_get_int("MAX_BUILD_FIX_ATTEMPTS", 3),
 }
 
 SUBPROCESS_TIMEOUT = env_get_int("SUBPROCESS_TIMEOUT", 4 * 60 * 60)
@@ -193,6 +195,8 @@ OPENCODE: OpenCodeConfig = {
     "build_model": env_get_str("OPENCODE_BUILD_MODEL", "opencode-go/deepseek-v4-flash"),
     "validate_model": env_get_str("OPENCODE_VALIDATE_MODEL", "opencode-go/deepseek-v4-flash"),
     "research_model": env_get_str("OPENCODE_RESEARCH_MODEL", "opencode-go/minimax-m3"),
+    "test_plan_model": env_get_str("OPENCODE_TEST_PLAN_MODEL", "opencode-go/minimax-m3"),
+    "tests_model": env_get_str("OPENCODE_TESTS_MODEL", "opencode-go/deepseek-v4-flash"),
     "review_models": env_get_list(
         "OPENCODE_REVIEW_MODELS", ["opencode-go/qwen3.7-plus", "opencode-go/glm-5.2", "opencode-go/kimi-k2.7-code"]
     ),

@@ -820,7 +820,7 @@ async def upsert_pending_session(
                     user_id = COALESCE(EXCLUDED.user_id, sessions.user_id),
                     linear_link = COALESCE(EXCLUDED.linear_link, sessions.linear_link),
                     updated_at = EXCLUDED.updated_at
-                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, created_at, updated_at
+                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, test_plan, test_plan_posted, created_at, updated_at
                 """
             ),
             {
@@ -864,6 +864,8 @@ async def upsert_pending_session(
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1122,6 +1124,8 @@ async def get_session(task_id: str) -> Session | None:
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1159,6 +1163,8 @@ async def get_session_by_pr_link(pr_link: str) -> Session | None:
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1256,6 +1262,8 @@ async def save_session(
             pr_link=row.pr_link,
             linear_link=row.linear_link,
             research_report=row.research_report,
+            test_plan=row.test_plan,
+            test_plan_posted=bool(row.test_plan_posted),
             created_at=row.created_at.isoformat(),
             updated_at=row.updated_at.isoformat(),
         )
@@ -1393,6 +1401,51 @@ async def update_session_research_report(task_id: str, research_report: str) -> 
         )
         await connection.commit()
         return getattr(result, "rowcount", 0) > 0
+
+
+async def update_session_test_plan(task_id: str, test_plan: str | None) -> bool:
+    """Store or clear a session's test plan.
+
+    Args:
+        task_id: The task identifier.
+        test_plan: The test plan markdown to store, or None to clear the plan
+            so the build does not read a plan from an earlier run.
+
+    Returns:
+        bool: True when a session row was updated, False when no session matched.
+    """
+    now = datetime.now(UTC)
+    async with get_connection() as connection:
+        result = await connection.execute(
+            text(
+                """
+                UPDATE sessions
+                SET test_plan = :test_plan, updated_at = :updated_at
+                WHERE task_id = :task_id
+                """
+            ),
+            {
+                "task_id": task_id,
+                "test_plan": test_plan,
+                "updated_at": now,
+            },
+        )
+        await connection.commit()
+        return getattr(result, "rowcount", 0) > 0
+
+
+async def mark_session_test_plan_posted(task_id: str) -> None:
+    """Mark a session's test plan as posted to the ticket.
+
+    Args:
+        task_id: The task identifier.
+    """
+    now = datetime.now(UTC)
+    async with get_connection() as connection:
+        await connection.execute(
+            sessions.update().where(sessions.c.task_id == task_id).values(test_plan_posted=True, updated_at=now)
+        )
+        await connection.commit()
 
 
 _FEEDBACK_LOOP_STEPS = ("build", "review", "lint", "test")

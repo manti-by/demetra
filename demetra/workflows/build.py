@@ -1,14 +1,18 @@
+import asyncio
 import time
 
 from demetra.library.exceptions import BuildError, InfiniteLoopError
-from demetra.library.models import Context
+from demetra.library.models import Context, SessionHistory
 from demetra.services.agents.opencode import (
     agent_failure_error,
     capture_agent_session,
     get_opencode_session_tokens,
     opencode_build_agent,
+    opencode_build_fix_agent,
     opencode_compact_session,
     opencode_supports_compaction,
+    opencode_tests_agent,
+    opencode_tests_fix_agent,
 )
 from demetra.services.persistence.database import (
     increment_review_attempts,
@@ -19,6 +23,7 @@ from demetra.services.persistence.database import (
 from demetra.services.runtime.flow import user_input
 from demetra.services.runtime.project import bump_project_version
 from demetra.services.runtime.tui import print_message
+from demetra.services.vcs.git import git_add_all
 from demetra.settings import CONTEXT_COMPACTION_THRESHOLD, MAX_ATTEMPTS
 from demetra.workflows.lint import run_lint_and_test
 from demetra.workflows.review import run_review_agents
@@ -81,6 +86,279 @@ async def check_and_compact_context(context: Context, context_tokens: int | None
     print_message(f"Context size after compaction: {usage.context:,} tokens.", style="info")
 
 
+async def run_feature_and_tests_agents(
+    context: Context, build_plan: str, is_first_build: bool
+) -> SessionHistory | None:
+    """Run the feature-code and tests agents concurrently on one worktree.
+
+    With a persisted test plan, the feature agent keeps the fork-once session
+    behaviour so the build inherits the plan context, and the tests agent starts
+    a fresh session so it writes the tests from the test plan independently. Edit
+    ownership is disjoint by permission for the file-editing tools: the tests
+    agent may only write test paths and the feature agent may not. Shell commands
+    run with the host user's authority and no per-agent isolation, so both agent
+    prompts state the same boundary. Both runs are awaited before either
+    result is inspected; a non-zero exit from either raises a typed agent error.
+    Without a test plan the fallback ``build-solo-agent`` implements the feature
+    and its tests together, so test ownership stays with an agent that can edit
+    test files and the regular build agent still never writes them. On a later
+    iteration the tests agent receives the active feedback on top of the test
+    plan, so a review or validate comment that asks for a test change reaches the
+    agent allowed to make it.
+
+    Args:
+        context: The workflow context.
+        build_plan: The plan fed to the feature agent.
+        is_first_build: Whether this is the first build iteration, which forks
+            the plan session once.
+
+    Returns:
+        SessionHistory | None: The feature agent's captured invocation, or None
+            when it could not be attributed.
+
+    Raises:
+        AgentFailureError: When either agent's output matches a known failure
+            signature, or a run exhausts its retry budget.
+        BuildError: When either agent exits with an unclassified error.
+    """
+    fork = is_first_build and bool(context.session_id)
+    invoked_at = int(time.time() * 1000)
+    tests_title = f"{context.task.full_title} - tests"
+    test_plan = context.session.test_plan if context.session is not None else None
+
+    if not test_plan:
+        # Without a test plan there is nothing for the dedicated tests agent to
+        # implement, so the fallback solo agent implements the feature and its
+        # tests together; the feature-only build agent never writes tests.
+        print_message("Running BUILD agent", style="heading")
+        exit_code, stdout, stderr = await opencode_build_agent(
+            target_path=context.worktree_path,
+            task=f"{build_plan}\n\nNo test plan was produced for this build: also write the tests it implies.",
+            session_id=context.session_id,
+            task_title=context.task.full_title,
+            project_id=context.project.id,
+            environment=context.environment,
+            fork=fork,
+            agent="build-solo-agent",
+        )
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent="build-solo-agent",
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
+        history = await capture_agent_session(
+            task_id=context.task.id,
+            step="build",
+            target_path=context.worktree_path,
+            task_title=context.task.full_title,
+            session_id=context.session_id,
+            forked=fork,
+            is_primary=is_first_build,
+            environment=context.environment,
+            invoked_at=invoked_at,
+        )
+        if history is not None and history.session_id and context.session is not None:
+            context.session.session_id = history.session_id
+        return history
+
+    print_message("Running BUILD and TESTS agents", style="heading")
+    # On a later iteration the feature agent receives the review, validate or
+    # lint feedback; the tests agent receives the same feedback on top of the
+    # test plan so test-file changes reach the only agent allowed to make them.
+    tests_task = test_plan if is_first_build else f"{test_plan}\n\nFeedback to apply to the tests:\n{build_plan}"
+    futures = {
+        "build-agent": asyncio.ensure_future(
+            opencode_build_agent(
+                target_path=context.worktree_path,
+                task=build_plan,
+                session_id=context.session_id,
+                task_title=context.task.full_title,
+                project_id=context.project.id,
+                environment=context.environment,
+                fork=fork,
+                stage=False,
+            )
+        ),
+        "tests-agent": asyncio.ensure_future(
+            opencode_tests_agent(
+                target_path=context.worktree_path,
+                task=tests_task,
+                task_title=tests_title,
+                project_id=context.project.id,
+                environment=context.environment,
+                stage=False,
+            )
+        ),
+    }
+    failure: BaseException | None = None
+    tasks = list(futures.values())
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        # ``asyncio.wait`` does not cancel the tasks it leaves pending, so a
+        # cancelled parent would let an agent run on after the build exits.
+        # Cancel and join every task before the cancellation propagates.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    results: dict[str, tuple[int, str, str]] = {}
+    for name, future in futures.items():
+        if future.cancelled():
+            continue
+        exception = future.exception()
+        if exception is not None:
+            if failure is None:
+                failure = exception
+            continue
+        results[name] = future.result()
+
+    history = await capture_agent_session(
+        task_id=context.task.id,
+        step="build",
+        target_path=context.worktree_path,
+        task_title=context.task.full_title,
+        session_id=context.session_id,
+        forked=fork,
+        is_primary=is_first_build,
+        environment=context.environment,
+        invoked_at=invoked_at,
+    )
+    await capture_agent_session(
+        task_id=context.task.id,
+        step="tests",
+        target_path=context.worktree_path,
+        task_title=tests_title,
+        environment=context.environment,
+        invoked_at=invoked_at,
+    )
+
+    if failure is not None:
+        raise failure
+
+    for name, (exit_code, stdout, stderr) in results.items():
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent=name,
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
+
+    if history is not None and history.session_id and context.session is not None:
+        context.session.session_id = history.session_id
+
+    return history
+
+
+async def run_build_fix_pass(context: Context) -> bool:
+    """Run the suite after the concurrent build and fix failing tests.
+
+    Runs the test suite, extracts the actionable errors, and re-invokes the
+    feature agent with them. The feature agent only changes feature code: a test
+    that is itself wrong is corrected by the tests agent, whose policy permits a
+    correction but never a weakened, skipped or deleted test. Repeats up to
+    ``MAX_ATTEMPTS["build_fix"]`` times and rechecks after the last fix. Budget
+    exhaustion is reported but does not abort the workflow; the caller's
+    validate/review/lint loop continues.
+
+    Args:
+        context: The workflow context.
+
+    Returns:
+        bool: True when the suite passes, False when the fix budget is spent.
+
+    Raises:
+        AgentFailureError: When either fix agent's output matches a known
+            failure signature.
+        BuildError: When either fix agent exits with an unclassified error.
+    """
+    attempts = MAX_ATTEMPTS["build_fix"]
+    for attempt in range(attempts + 1):
+        has_errors, errors = await run_lint_and_test(
+            target_path=context.worktree_path,
+            session_id=context.session_id,
+            task_id=context.task.id,
+            environment=context.environment,
+            full_suite=True,
+        )
+        if not has_errors:
+            print_message("Tests pass after the build.", style="result")
+            return True
+        if attempt == attempts:
+            break
+        if not errors:
+            errors = "Tests failed with no captured output; inspect the worktree and fix the feature."
+
+        await update_session_step(task_id=context.task.id, step="fix")
+        await record_session_step(task_id=context.task.id, step="fix", repeat=True)
+        print_message(f"Running BUILD agent to fix failing tests (attempt {attempt + 1}/{attempts})", style="heading")
+        invoked_at = int(time.time() * 1000)
+        exit_code, stdout, stderr = await opencode_build_fix_agent(
+            target_path=context.worktree_path,
+            task=errors,
+            session_id=context.session_id,
+            task_title=context.task.full_title,
+            project_id=context.project.id,
+            environment=context.environment,
+        )
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent="build-agent",
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
+        await capture_agent_session(
+            task_id=context.task.id,
+            step="fix",
+            target_path=context.worktree_path,
+            task_title=context.task.full_title,
+            session_id=context.session_id,
+            environment=context.environment,
+            invoked_at=invoked_at,
+        )
+
+        tests_title = f"{context.task.full_title} - fix tests"
+        test_plan = context.session.test_plan if context.session is not None else None
+        print_message(
+            f"Running TESTS agent to correct a wrong test (attempt {attempt + 1}/{attempts})", style="heading"
+        )
+        tests_invoked_at = int(time.time() * 1000)
+        exit_code, stdout, stderr = await opencode_tests_fix_agent(
+            target_path=context.worktree_path,
+            task=errors,
+            test_plan=test_plan,
+            task_title=tests_title,
+            project_id=context.project.id,
+            environment=context.environment,
+        )
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent="tests-agent",
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
+        await capture_agent_session(
+            task_id=context.task.id,
+            step="fix",
+            target_path=context.worktree_path,
+            task_title=tests_title,
+            environment=context.environment,
+            invoked_at=tests_invoked_at,
+        )
+
+    print_message(f"Fix pass exhausted after {attempts} attempts, continuing to validation.", style="warning")
+    return False
+
+
 async def run_build_step(build_plan: str, context: Context) -> None:
     """Run the build, validate, review, version bump and lint/test loop.
 
@@ -125,50 +403,34 @@ async def run_build_step(build_plan: str, context: Context) -> None:
     is_version_updated = False
     review_step_finished = False
     is_first_build = True
+    fix_pass_done = False
     review_round = 0
     while rerun_attempts:
-        print_message("Running BUILD agent", style="heading")
         await update_session_step(task_id=context.task.id, step="build")
         await record_session_step(task_id=context.task.id, step="build", repeat=True)
 
-        fork = is_first_build and bool(context.session_id)
-        invoked_at = int(time.time() * 1000)
-        exit_code, stdout, stderr = await opencode_build_agent(
-            target_path=context.worktree_path,
-            task=current_task,
-            session_id=context.session_id,
-            task_title=context.task.full_title,
-            project_id=context.project.id,
-            environment=context.environment,
-            fork=fork,
+        history = await run_feature_and_tests_agents(
+            context=context, build_plan=current_task, is_first_build=is_first_build
         )
-        if exit_code != 0:
-            raise agent_failure_error(
-                agent="build-agent",
-                exit_code=exit_code,
-                stdout=stdout,
-                stderr=stderr,
-                fallback=BuildError,
-            )
-
-        history = await capture_agent_session(
-            task_id=context.task.id,
-            step="build",
-            target_path=context.worktree_path,
-            task_title=context.task.full_title,
-            session_id=context.session_id,
-            forked=fork,
-            is_primary=is_first_build,
-            environment=context.environment,
-            invoked_at=invoked_at,
-        )
-        if forked_session_id := (history.session_id if history is not None else None):
-            if context.session is not None:
-                context.session.session_id = forked_session_id
         context_tokens = history.context_tokens if history is not None else None
         is_first_build = False
 
         await check_and_compact_context(context, context_tokens)
+
+        has_test_plan = context.session is not None and bool(context.session.test_plan)
+        if has_test_plan and not fix_pass_done:
+            fix_pass_done = True
+            await run_build_fix_pass(context=context)
+
+        if has_test_plan:
+            # The concurrent agents left their changes unstaged to avoid racing
+            # on the git index; stage the combined worktree here so validate and
+            # review see the full staged diff.
+            await git_add_all(
+                target_path=context.worktree_path,
+                environment=context.environment,
+                project_id=context.project.id,
+            )
 
         if review_attempts > 0 and validate_attempts > 0 and not review_step_finished:
             await update_session_step(task_id=context.task.id, step="validate")
@@ -248,6 +510,7 @@ async def run_build_step(build_plan: str, context: Context) -> None:
             session_id=context.session_id,
             task_id=context.task.id,
             environment=context.environment,
+            full_suite=True,
         )
         if has_errors and lint_result:
             current_task = lint_result

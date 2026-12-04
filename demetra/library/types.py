@@ -60,6 +60,8 @@ class OpenCodeConfig(PathConfig):
     review_models: list[str]
     validate_model: str
     research_model: str
+    test_plan_model: str
+    tests_model: str
 
 
 class GitConfig(PathConfig):
