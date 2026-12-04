@@ -12,6 +12,7 @@ vi.mock('./services/api', () => ({
   deleteSession: vi.fn(),
   getSessions: vi.fn().mockResolvedValue([]),
   getLiveSessionIds: vi.fn().mockResolvedValue([]),
+  getAppInfo: vi.fn().mockResolvedValue(null),
   getChat: vi.fn(),
   rerunChat: vi.fn(),
   postChatMessage: vi.fn(),

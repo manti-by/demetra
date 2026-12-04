@@ -18,7 +18,10 @@
   "ses_093670774ffeRqtTEflrkIDv8O": "2026-09-14-listener-readline-limit-crash.md",
   "ses_094983da7ffe4Xk4LIfYPUrftI": "2026-08-18-test-db-isolation-logging.md",
   "ses_8f3a2b1c-20260825": "2026-08-25-loader-styleguide.md",
+  "ses_dc30947b0ffeUWSUdxt0Dz0WAM": "2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md",
+  "ses_dc514d4a0ffe5MzeqI1OkjGDzE": "2026-12-03-rq-dashboard-dark-theme.md",
   "ses_dca04d09cffeB9AMR4K3ASdcNt": "2026-12-02-mnt-329-protect-in-progress-env-form-state.md",
+  "ses_dcd0f5c6dffeKtjx1tHAbtQeu0": "2026-12-02-swarm-rolling-deploy-replaces-blue-green.md",
   "ses_dd46e09a2ffepfR44K2ZF5bOfI": "2026-11-30-mnt-256-mobile-template-update.md",
   "ses_de34740b1ffeUTbxqZMCRsUtwZ": "2026-11-27-mnt-326-drop-worktree-and-session-delete.md",
   "ses_dec5c8c34ffeC0aGwaqNcUVfpE": "2026-11-25-mnt-323-worker-generation-swap.md",
@@ -60,7 +63,5 @@
   "ses_worktree_20260722": "2026-07-22-warp-theme-review-fixes-and-ops.md",
   "sess_3c168c00-25c9-41f5-b4bb-f0c70d0e67a3": "2026-09-02-mobile-template-react-frontend.md",
   "sess_6664750b-7e75-4d94-b0da-7cb892b4bbbc": "2026-11-23-docker-image-size-optimization.md",
-  "sess_6b76ec20-b97f-4c01-895f-d3c162bdf7e8": "2026-11-27-fix-followup-workflow-wiki-writes.md",
-  "ses_dcd0f5c6dffeKtjx1tHAbtQeu0": "2026-12-02-swarm-rolling-deploy-replaces-blue-green.md",
-  "ses_dc514d4a0ffe5MzeqI1OkjGDzE": "2026-12-03-rq-dashboard-dark-theme.md"
+  "sess_6b76ec20-b97f-4c01-895f-d3c162bdf7e8": "2026-11-27-fix-followup-workflow-wiki-writes.md"
 }

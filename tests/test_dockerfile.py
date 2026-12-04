@@ -32,3 +32,6 @@ class TestDockerfileDeployerImage:
 
         assert "COPY demetra/ /opt/demetra/src/demetra/" in dockerfile
         assert "chmod -R go-w /opt/demetra/src" in dockerfile
+
+    def test_packages_the_version_manifest_next_to_the_code(self):
+        assert "COPY pyproject.toml /opt/demetra/src/pyproject.toml" in _dockerfile()

@@ -698,3 +698,24 @@ export async function deleteUserEnvironment(key: string): Promise<void> {
     );
   }
 }
+
+export interface DeployStatus {
+  updated: number;
+  busy: number;
+  total: number;
+  target_revision: string | null;
+  state: string | null;
+}
+
+export interface AppInfo {
+  version: string;
+  deploy: DeployStatus;
+}
+
+export async function getAppInfo(): Promise<AppInfo | null> {
+  const response = await authenticatedFetch(`${API_URL}/api/v1/deploy/status`);
+  if (!response.ok) {
+    return null;
+  }
+  return response.json();
+}

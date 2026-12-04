@@ -443,6 +443,36 @@ class DeployState:
         )
 
 
+@dataclass
+class DeployStatus:
+    """Rollout progress of the worker service.
+
+    ``updated`` counts the workers already running the target revision and
+    ``busy`` counts those still running the previous one. ``target_revision``
+    is the commit the rollout is converging on, and ``state`` is the Swarm
+    update state (``completed``, ``paused``, ``none`` ...).
+    """
+
+    updated: int = 0
+    busy: int = 0
+    total: int = 0
+    target_revision: str | None = None
+    state: str | None = None
+
+    @property
+    def is_idle(self) -> bool:
+        """Return whether every worker runs the target revision."""
+        return self.busy == 0
+
+
+@dataclass
+class AppInfo:
+    """The app version and the current worker rollout status."""
+
+    version: str
+    deploy: DeployStatus = field(default_factory=DeployStatus)
+
+
 def empty_feedback_loops() -> FeedbackLoops:
     """Return the zero-valued feedback-loop counts shared by fresh sessions.
 
