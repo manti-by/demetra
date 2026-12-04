@@ -236,13 +236,13 @@ async def run_plan_step(context: Context) -> str | None:
             resolve_output = await run_resolve_step(
                 context=context, original_task=context.task.text, questions=questions
             )
-            resolved_requirements = f"Original Task:\n{context.task.text}\n\nResolved Answers:\n{resolve_output}"
+            resolved_answers = f"Resolved Answers:\n{resolve_output}"
             current_task = (
-                f"{resolved_requirements}\n\n"
+                f"Original Task:\n{context.task.text}\n\n{resolved_answers}\n\n"
                 "Revisit your plan with these resolved answers, finalize it, "
                 "and re-emit the Implementation Plan section."
             )
-            test_plan_task = resolved_requirements
+            test_plan_task = f"{test_plan_task}\n\n{resolved_answers}"
             continue
 
         if context.auto_mode:

@@ -32,8 +32,9 @@ export interface FlowNode {
   tone: FlowTone;
   terminal?: boolean;
   finalSteps?: string[];
-  // History step for a done node whose current step is past it: the Plan node
-  // keeps its own history instead of the later test_plan alias.
+  // History step for a done node whose current step is past it: Plan keeps
+  // "plan" instead of the later test_plan alias, and Build keeps "build" when
+  // no test-failure retry produced a "fix" record.
   doneStep?: string;
 }
 
@@ -66,7 +67,7 @@ export const BUILD_FLOW: FlowNode[] = [
     tone: "warning",
     doneStep: "plan",
   },
-  { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent" },
+  { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent", doneStep: "build" },
   { key: "validate", label: "Validate", steps: ["validate"], tone: "accent" },
   { key: "review", label: "Review", steps: ["review"], tone: "accent" },
   { key: "lint", label: "Lint", steps: ["lint"], tone: "accent" },
