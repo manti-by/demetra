@@ -317,24 +317,28 @@ class TestDecodeDeployStatus:
 
 
 class TestPublishDeployStatus:
-    async def test_publishes_and_stores_the_encoded_status(self):
+    async def test_publishes_and_stores_the_encoded_status_in_one_transaction(self):
         status = DeployStatus(updated=1, busy=1, total=2, target_revision="abc")
+        connection = MagicMock()
+        pipe = connection.pipeline.return_value.__enter__.return_value
 
-        with patch("demetra.services.persistence.status_bus.connection") as connection:
+        with patch("demetra.services.persistence.status_bus.connection", connection):
             await publish_deploy_status(status=status)
 
         expected = encode_deploy_status(status=status)
-        connection.set.assert_called_once_with(DEPLOY_STATUS_KEY, expected)
-        connection.publish.assert_called_once_with(STATUS_BUS_DEPLOY_CHANNEL, expected)
+        connection.pipeline.assert_called_once_with(transaction=True)
+        pipe.set.assert_called_once_with(DEPLOY_STATUS_KEY, expected)
+        pipe.publish.assert_called_once_with(STATUS_BUS_DEPLOY_CHANNEL, expected)
+        pipe.execute.assert_called_once_with()
 
     async def test_a_broker_failure_does_not_fail_the_publisher(self):
         connection = MagicMock()
-        connection.set.side_effect = RedisError("broker down")
+        connection.pipeline.return_value.__enter__.return_value.execute.side_effect = RedisError("broker down")
 
         with patch("demetra.services.persistence.status_bus.connection", connection):
             await publish_deploy_status(status=DeployStatus())
 
-        connection.set.assert_called_once()
+        connection.pipeline.return_value.__enter__.return_value.execute.assert_called_once()
 
 
 class TestReadDeployStatus:

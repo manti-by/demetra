@@ -32,15 +32,20 @@ export function DeployBadge() {
   const [deploy, setDeploy] = useState<DeployStatus | null>(null);
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  // Incremented on every valid stream status. A REST response that started
+  // before the newest one is discarded: it was read earlier and would otherwise
+  // move the badge backwards while the socket stays open and polling is off.
+  const streamGeneration = useRef(0);
 
   useEffect(() => {
     let disposed = false;
 
+    const generation = streamGeneration.current;
     getAppInfo()
       .then((info) => {
         if (disposed || !info) return;
         setVersion(info.version);
-        setDeploy(info.deploy);
+        if (streamGeneration.current === generation) setDeploy(info.deploy);
       })
       .catch(() => undefined);
 
@@ -83,11 +88,13 @@ export function DeployBadge() {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        reconnectAttempt = 0;
         setConnected(true);
+        const generation = streamGeneration.current;
         getAppInfo()
           .then((info) => {
-            if (!disposed && info) setDeploy(info.deploy);
+            if (disposed || !info) return;
+            setVersion(info.version);
+            if (streamGeneration.current === generation) setDeploy(info.deploy);
           })
           .catch(() => undefined);
       };
@@ -101,6 +108,10 @@ export function DeployBadge() {
         try {
           const envelope = JSON.parse(event.data);
           if (envelope?.type === "deploy" && envelope.data) {
+            // A socket that only opens and closes (the logged-out 4001 path)
+            // must keep backing off; only a delivered status proves it works.
+            reconnectAttempt = 0;
+            streamGeneration.current += 1;
             setDeploy(envelope.data as DeployStatus);
           }
         } catch {
@@ -126,11 +137,12 @@ export function DeployBadge() {
     if (connected) return;
     let disposed = false;
     const timer = setInterval(() => {
+      const generation = streamGeneration.current;
       getAppInfo()
         .then((info) => {
           if (disposed || !info) return;
           setVersion(info.version);
-          setDeploy(info.deploy);
+          if (streamGeneration.current === generation) setDeploy(info.deploy);
         })
         .catch(() => undefined);
     }, POLL_INTERVAL);

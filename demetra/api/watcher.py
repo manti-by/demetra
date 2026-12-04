@@ -408,6 +408,11 @@ async def watcher_deploy(
 
     try:
         await _wait_for_subscription(ready=ready, status_task=status_task)
+        if not ready.is_set():
+            # A subscription that never became live has no source to stream
+            # from; closing lets the badge reconnect and fall back to polling.
+            await websocket.close(code=4002, reason="Stream error")
+            return
         await send_deploy_status(websocket=websocket, status=await read_deploy_status())
 
         while not disconnect_task.done():

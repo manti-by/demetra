@@ -24,6 +24,7 @@ from demetra.services.daemons.deployer import (
     RECREATE_REVISION_WAITS,
     RECREATE_STEP_BUDGET,
     STACK_WAIT_BUDGET,
+    STATUS_PUBLICATION_QUERIES,
     acquire_deploy_lock,
     build_deploy_steps,
     checkout_has_no_local_changes,
@@ -447,10 +448,13 @@ class TestCheckoutOwnerPrefix:
 
 
 class TestDeployLockTimeout:
-    def test_covers_every_step_and_the_api_convergence_poll(self):
+    def test_covers_every_step_the_api_convergence_poll_and_the_status_queries(self):
         steps = build_deploy_steps(checkout_path=Path("/srv/checkout"))
+        status_queries = STATUS_PUBLICATION_QUERIES * DEPLOY["step_timeout"]
 
-        expected = (len(steps) + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT
+        expected = (
+            (len(steps) + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT + status_queries
+        )
         assert deploy_lock_timeout(checkout_path=Path("/srv/checkout")) == expected
 
     def test_budgets_the_post_pull_head_read(self):
@@ -560,14 +564,15 @@ class TestRunDeploy:
                 "service": mock_service,
             }
 
-    async def _run(self) -> bool:
+    async def _run(self) -> tuple[bool, str | None]:
         return await run_deploy(checkout_path=Path("/srv/checkout"), sha=SHA)
 
     @pytest.mark.asyncio
     async def test_runs_every_step_in_order(self, deploy_mocks):
-        result = await self._run()
+        succeeded, applied = await self._run()
 
-        assert result is True
+        assert succeeded is True
+        assert applied == SHA
         names = [call.kwargs["name"] for call in deploy_mocks["step"].await_args_list]
         assert names == ["pull", "build", "migrate", "react_build", "nginx_reload"]
 
@@ -609,16 +614,20 @@ class TestRunDeploy:
     async def test_aborts_without_migrating_when_postgres_never_starts(self, deploy_mocks):
         deploy_mocks["service"].return_value = False
 
-        assert await self._run() is False
+        succeeded, applied = await self._run()
 
+        assert succeeded is False
+        assert applied is None
         assert [call.kwargs["name"] for call in deploy_mocks["step"].await_args_list] == ["pull", "build"]
 
     @pytest.mark.asyncio
     async def test_aborts_when_the_stack_cannot_be_deployed(self, deploy_mocks):
         deploy_mocks["stack"].return_value = False
 
-        assert await self._run() is False
+        succeeded, applied = await self._run()
 
+        assert succeeded is False
+        assert applied is None
         assert [call.kwargs["name"] for call in deploy_mocks["step"].await_args_list] == [
             "pull",
             "build",
@@ -630,9 +639,10 @@ class TestRunDeploy:
     async def test_stops_at_the_first_required_failure(self, deploy_mocks):
         deploy_mocks["step"].side_effect = [True, False]
 
-        result = await self._run()
+        succeeded, applied = await self._run()
 
-        assert result is False
+        assert succeeded is False
+        assert applied is None
         assert deploy_mocks["step"].await_count == 2
         deploy_mocks["stack"].assert_not_awaited()
 
@@ -640,27 +650,39 @@ class TestRunDeploy:
     async def test_continues_after_a_failed_nginx_reload(self, deploy_mocks):
         deploy_mocks["step"].side_effect = [True, True, True, True, False]
 
-        result = await self._run()
+        succeeded, applied = await self._run()
 
-        assert result is True
+        assert succeeded is True
+        assert applied == SHA
         assert deploy_mocks["step"].await_count == 5
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_applied_revision_when_a_later_step_fails(self, deploy_mocks):
+        deploy_mocks["step"].side_effect = [True, True, True, False]
+
+        succeeded, applied = await self._run()
+
+        assert succeeded is False
+        assert applied == SHA
 
     @pytest.mark.asyncio
     async def test_aborts_before_building_when_the_pull_checked_out_another_commit(self, deploy_mocks):
         deploy_mocks["match"].return_value = False
 
-        result = await self._run()
+        succeeded, applied = await self._run()
 
-        assert result is False
+        assert succeeded is False
+        assert applied is None
         assert deploy_mocks["step"].await_count == 1
 
     @pytest.mark.asyncio
     async def test_aborts_when_the_api_does_not_converge(self, deploy_mocks):
         deploy_mocks["revision"].return_value = False
 
-        result = await self._run()
+        succeeded, applied = await self._run()
 
-        assert result is False
+        assert succeeded is False
+        assert applied is None
         assert [call.kwargs["name"] for call in deploy_mocks["step"].await_args_list] == [
             "pull",
             "build",
@@ -934,14 +956,16 @@ class TestRunDeployCycle:
             ) as mock_wait_revision,
             patch("demetra.services.daemons.deployer.prune_deployer_helpers", new_callable=AsyncMock),
             patch("demetra.services.daemons.deployer.requeue_abandoned_jobs", return_value=[]) as mock_requeue,
-            patch("demetra.services.daemons.deployer.publish_worker_deploy_status", new_callable=AsyncMock),
+            patch(
+                "demetra.services.daemons.deployer.publish_worker_deploy_status", new_callable=AsyncMock
+            ) as mock_publish,
             patch("demetra.services.daemons.deployer.connection") as mock_connection,
         ):
             mock_remote.return_value = SHA
             mock_revision.return_value = None
             mock_repo.return_value = "manti-by/demetra"
             mock_ci.return_value = CI_STATUS_PASSED
-            mock_deploy.return_value = True
+            mock_deploy.return_value = (True, SHA)
             mock_recreate.return_value = True
             mock_list_revisions.return_value = []
             mock_wait_revision.return_value = True
@@ -957,6 +981,7 @@ class TestRunDeployCycle:
                 "requeue": mock_requeue,
                 "lock": lock,
                 "connection": mock_connection,
+                "publish": mock_publish,
                 "state_path": tmp_path / "state.json",
             }
 
@@ -1006,7 +1031,7 @@ class TestRunDeployCycle:
 
     @pytest.mark.asyncio
     async def test_does_not_recreate_the_deployer_after_a_failed_deploy(self, cycle_mocks):
-        cycle_mocks["deploy"].return_value = False
+        cycle_mocks["deploy"].return_value = (False, None)
 
         await run_deploy_cycle()
 
@@ -1116,7 +1141,7 @@ class TestRunDeployCycle:
 
     @pytest.mark.asyncio
     async def test_failed_deploy_is_retried_on_the_next_cycle(self, cycle_mocks):
-        cycle_mocks["deploy"].return_value = False
+        cycle_mocks["deploy"].return_value = (False, None)
 
         await run_deploy_cycle()
 
@@ -1124,6 +1149,21 @@ class TestRunDeployCycle:
         assert state.last_deployed_sha is None
         assert state.last_failed_sha == SHA
         assert state.last_error == "deploy failed"
+
+    @pytest.mark.asyncio
+    async def test_publishes_the_applied_worker_revision_after_a_later_step_fails(self, cycle_mocks):
+        cycle_mocks["deploy"].return_value = (False, SHA)
+
+        await run_deploy_cycle()
+
+        assert cycle_mocks["publish"].await_args_list[-1].kwargs["target_revision"] == SHA
+        assert load_state(path=cycle_mocks["state_path"]).last_deployed_sha is None
+
+    @pytest.mark.asyncio
+    async def test_publishes_the_deployed_revision_after_a_successful_deploy(self, cycle_mocks):
+        await run_deploy_cycle()
+
+        assert cycle_mocks["publish"].await_args_list[-1].kwargs["target_revision"] == SHA
 
     @pytest.mark.asyncio
     async def test_rechecks_the_state_after_acquiring_the_lock(self, cycle_mocks):

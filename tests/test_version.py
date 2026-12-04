@@ -22,6 +22,12 @@ class TestReadVersionFromFile:
 
         assert read_version_from_file(path=manifest) is None
 
+    def test_returns_none_for_a_manifest_that_is_not_utf8(self, tmp_path: Path):
+        manifest = tmp_path / "pyproject.toml"
+        manifest.write_bytes(b'[project]\nname = "\xff\xfe"\n')
+
+        assert read_version_from_file(path=manifest) is None
+
     def test_returns_none_without_a_project_section(self, tmp_path: Path):
         manifest = tmp_path / "pyproject.toml"
         manifest.write_text("[tool.ruff]\nline-length = 120\n")
@@ -51,3 +57,6 @@ class TestReadAppVersion:
 
         assert version != UNKNOWN_VERSION
         assert version == read_version_from_file(path=REPOSITORY_ROOT / "pyproject.toml")
+
+    def test_reads_the_manifest_packaged_next_to_the_code_by_default(self):
+        assert read_app_version() == read_version_from_file(path=REPOSITORY_ROOT / "pyproject.toml")

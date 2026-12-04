@@ -299,15 +299,18 @@ def _publish_deploy_status(payload: str) -> None:
 
     A deploy status broadcast is best-effort: a broker outage must never fail
     the deploy cycle that produced it, so the error is logged and the caller
-    continues. The key is written next to the publish so a client that connects
-    later can read the latest status without waiting for the next change.
+    continues. The snapshot key and the publish are sent in one transaction, so
+    a subscriber can never receive an older status after reading a newer
+    snapshot.
 
     Args:
         payload: The encoded deploy status to publish.
     """
     try:
-        connection.set(DEPLOY_STATUS_KEY, payload)
-        connection.publish(STATUS_BUS_DEPLOY_CHANNEL, payload)
+        with connection.pipeline(transaction=True) as pipe:
+            pipe.set(DEPLOY_STATUS_KEY, payload)
+            pipe.publish(STATUS_BUS_DEPLOY_CHANNEL, payload)
+            pipe.execute()
     except (RedisError, OSError) as e:
         logger.warning(f"Failed to publish deploy status: {e}")
 

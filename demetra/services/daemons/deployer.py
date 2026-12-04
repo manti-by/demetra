@@ -78,6 +78,8 @@ SETPRIV_COMMAND = "setpriv"
 
 STACK_WAIT_BUDGET = 2
 
+STATUS_PUBLICATION_QUERIES = 3
+
 DEPLOY_LOCK_NAME = "demetra:deployer"
 
 LOG_TAIL_CHARS = 2000
@@ -266,9 +268,12 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
     """Return a lock TTL that covers a whole multi-step deploy.
 
     Every step is bounded by ``step_timeout``. The stack step is followed by a
-    bounded revision poll that waits for the api to converge, and the post-pull
-    head read and state writes add a little slack. A shorter TTL would let the
-    lock expire mid-deploy and allow a second daemon to start a concurrent one.
+    bounded revision poll that waits for the api to converge, and the worker
+    status published inside the lock costs up to three more bounded Docker
+    queries (the worker container list, the revision inspect and the update
+    state). The post-pull head read and state writes add a little slack. A
+    shorter TTL would let the lock expire mid-deploy and allow a second daemon
+    to start a concurrent one.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
@@ -277,7 +282,8 @@ def deploy_lock_timeout(checkout_path: Path) -> int:
         int: The lock TTL in seconds.
     """
     steps = len(build_deploy_steps(checkout_path=checkout_path))
-    return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT
+    status_queries = STATUS_PUBLICATION_QUERIES * DEPLOY["step_timeout"]
+    return (steps + 1 + STACK_WAIT_BUDGET) * DEPLOY["step_timeout"] + REVISION_WAIT_TIMEOUT + status_queries
 
 
 def deploy_job_timeout(checkout_path: Path) -> int:
@@ -796,7 +802,7 @@ async def request_deployer_recreate(*, state_path: Path, checkout_path: Path) ->
     )
 
 
-async def run_deploy(checkout_path: Path, sha: str) -> bool:
+async def run_deploy(checkout_path: Path, sha: str) -> tuple[bool, str | None]:
     """Run the deploy steps in order, stopping at the first required failure.
 
     The migration runs before the stack update: it is the expand half of an
@@ -816,8 +822,13 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
         sha: The gated commit the deploy is allowed to build.
 
     Returns:
-        bool: True when every required step succeeded.
+        tuple[bool, str | None]: Whether every required step succeeded, and the
+            revision the workers were rolled to, or None when the stack was
+            never applied. The applied revision is kept even when a later step
+            fails, because the workers already run it and the status published
+            afterwards must keep reporting it as the target.
     """
+    applied: str | None = None
     for name, command in build_deploy_steps(checkout_path=checkout_path, sha=sha):
         if name == STACK_STEP:
             succeeded = await deploy_stack(checkout_path=checkout_path, image=image_tag(sha=sha))
@@ -829,7 +840,7 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
                 healthy=True,
             ):
                 logger.error("Deploy aborted because postgres did not start")
-                return False
+                return False, applied
             succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
         else:
             succeeded = await run_deploy_step(name=name, command=command, checkout_path=checkout_path)
@@ -838,17 +849,18 @@ async def run_deploy(checkout_path: Path, sha: str) -> bool:
                 logger.warning(f"Deploy step '{name}' failed, continuing with the deploy")
                 continue
             logger.error(f"Deploy aborted at step '{name}'")
-            return False
+            return False, applied
         if name == PULL_STEP and not await checkout_matches_sha(checkout_path=checkout_path, sha=sha):
-            return False
+            return False, applied
         if name == STACK_STEP and not await wait_for_revision(
             checkout_path=checkout_path, service=API_SERVICE, sha=sha
         ):
             logger.error("Deploy aborted because the api did not converge on this commit")
-            return False
+            return False, applied
         if name == STACK_STEP:
+            applied = sha
             await publish_worker_deploy_status(checkout_path=checkout_path, state=DeployState(), target_revision=sha)
-    return True
+    return True, applied
 
 
 async def run_deploy_cycle() -> None:
@@ -951,6 +963,7 @@ async def run_deploy_cycle() -> None:
         logger.info("Another deploy is already running, skipping this cycle")
         return
 
+    applied: str | None = None
     try:
         # Another deploy may have committed this commit between the checks above
         # and the lock: reloading here is what makes the lock, and not the poll
@@ -960,7 +973,7 @@ async def run_deploy_cycle() -> None:
             logger.info(f"Deploy of {sha} is already recorded, skipping this cycle")
             return
         logger.info(f"Deploying origin/master {sha}")
-        succeeded = await run_deploy(checkout_path=checkout_path, sha=sha)
+        succeeded, applied = await run_deploy(checkout_path=checkout_path, sha=sha)
         state.last_deploy_at = time.time()
         if succeeded:
             state.last_deployed_sha = sha
@@ -976,7 +989,7 @@ async def run_deploy_cycle() -> None:
     finally:
         lock.release()
 
-    await publish_worker_deploy_status(checkout_path=checkout_path, state=state)
+    await publish_worker_deploy_status(checkout_path=checkout_path, state=state, target_revision=applied)
 
     if state.pending_recreate:
         await request_deployer_recreate(state_path=state_path, checkout_path=checkout_path)
