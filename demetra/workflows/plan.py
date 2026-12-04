@@ -265,7 +265,7 @@ async def run_plan_step(context: Context) -> str | None:
 
         elif result == "comment" and comment:
             current_task = comment
-            test_plan_task = comment
+            test_plan_task = f"{test_plan_task}\n\nAdditional requirements:\n{comment}"
             continue
 
         await run_test_plan_step(context=context, task=test_plan_task)

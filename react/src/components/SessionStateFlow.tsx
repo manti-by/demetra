@@ -32,6 +32,9 @@ export interface FlowNode {
   tone: FlowTone;
   terminal?: boolean;
   finalSteps?: string[];
+  // History step for a done node whose current step is past it: the Plan node
+  // keeps its own history instead of the later test_plan alias.
+  doneStep?: string;
 }
 
 export interface FlowFeedback {
@@ -61,6 +64,7 @@ export const BUILD_FLOW: FlowNode[] = [
     label: "Plan",
     steps: ["plan", "awaiting_input", "test_plan"],
     tone: "warning",
+    doneStep: "plan",
   },
   { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent" },
   { key: "validate", label: "Validate", steps: ["validate"], tone: "accent" },
@@ -134,7 +138,8 @@ export function historyStepForNode(
   if (candidates.length === 0) return null;
   if (state === "done") {
     const index = candidates.indexOf(currentStep ?? "");
-    return index === -1 ? candidates[candidates.length - 1] : candidates[index];
+    if (index !== -1) return candidates[index];
+    return node.doneStep ?? candidates[candidates.length - 1];
   }
   if (state === "active") {
     const index = candidates.indexOf(currentStep ?? "");

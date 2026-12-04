@@ -94,8 +94,10 @@ async def run_feature_and_tests_agents(
     With a persisted test plan, the feature agent keeps the fork-once session
     behaviour so the build inherits the plan context, and the tests agent starts
     a fresh session so it writes the tests from the test plan independently. Edit
-    ownership is disjoint by permission: the tests agent may only write test
-    paths and the feature agent may not. Both runs are awaited before either
+    ownership is disjoint by permission for the file-editing tools: the tests
+    agent may only write test paths and the feature agent may not. Shell commands
+    run with the host user's authority and no per-agent isolation, so both agent
+    prompts state the same boundary. Both runs are awaited before either
     result is inspected; a non-zero exit from either raises a typed agent error.
     Without a test plan the fallback ``build-solo-agent`` implements the feature
     and its tests together, so test ownership stays with an agent that can edit

@@ -21,7 +21,13 @@ permissions:
     resource: "test_*.py"
     effect: deny
   - action: edit
+    resource: "**/test_*.py"
+    effect: deny
+  - action: edit
     resource: "*_test.py"
+    effect: deny
+  - action: edit
+    resource: "**/*_test.py"
     effect: deny
   - action: shell
     resource: "*"
