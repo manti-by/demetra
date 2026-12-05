@@ -1,11 +1,12 @@
 ARG OPENCODE_VERSION=2.4.0
 ARG DOCKER_CLI_VERSION=29.9.3
 ARG DOCKER_COMPOSE_VERSION=v5.7.2
+ARG CODERABBIT_VERSION=0.9.8
 
 FROM python:3.14-slim AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl ca-certificates gnupg git \
+    curl ca-certificates gnupg git unzip openssl \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       | gpg --dearmor -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -20,6 +21,9 @@ RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "${OPENCODE
 
 ARG WI_VERSION=v0.2.1
 RUN curl -LsSf "https://raw.githubusercontent.com/manti-by/wi/${WI_VERSION}/install.sh" | sh -s -- --version "${WI_VERSION}" --dir /usr/local/bin
+
+ARG CODERABBIT_VERSION
+RUN curl -fsSL https://cli.coderabbit.ai/install.sh | CODERABBIT_VERSION="${CODERABBIT_VERSION}" CODERABBIT_INSTALL_DIR=/usr/local/bin CI=1 sh
 
 ARG DOCKER_CLI_VERSION
 ARG DOCKER_COMPOSE_VERSION
@@ -48,6 +52,7 @@ FROM python:3.14-slim
 ARG OPENCODE_VERSION
 ARG DOCKER_CLI_VERSION
 ARG DOCKER_COMPOSE_VERSION
+ARG CODERABBIT_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git vim-tiny gnupg openssh-client gcc g++ make libc6-dev pkg-config \
@@ -59,6 +64,8 @@ RUN useradd -m -s /bin/bash -d /home/demetra demetra
 COPY --from=builder /root/.opencode/bin/opencode /usr/local/bin/opencode
 RUN opencode --version | grep -qF "${OPENCODE_VERSION}"
 COPY --from=builder /usr/local/bin/wi /usr/local/bin/wi
+COPY --from=builder /usr/local/bin/coderabbit /usr/local/bin/coderabbit
+RUN coderabbit --version | grep -qF "${CODERABBIT_VERSION}"
 COPY --from=builder /usr/bin/gh /usr/bin/gh
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=builder /bin/uv /bin/uvx /bin/

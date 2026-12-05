@@ -4,6 +4,7 @@ from pathlib import Path
 
 from demetra.library.exceptions import SettingsError
 from demetra.library.types import (
+    CodeRabbitConfig,
     DBConfig,
     DeployConfig,
     GitConfig,
@@ -73,6 +74,8 @@ FEATURES: dict = {
     "is_ruff_enabled": env_get_bool("IS_RUFF_ENABLED", False),
     "is_pytest_enabled": env_get_bool("IS_PYTEST_ENABLED", False),
     "is_worktree_cleanup_enabled": env_get_bool("WORKTREE_CLEANUP", False),
+    "is_coderabbit_enabled": env_get_bool("IS_CODERABBIT_ENABLED", False),
+    "is_coderabbit_every_round_enabled": env_get_bool("CODERABBIT_REVIEW_EVERY_ROUND", False),
 }
 
 SEARCH: dict = {
@@ -198,8 +201,10 @@ CURSOR: PathConfig = {
     "path": env_get_path("CURSOR_PATH", HOME_PATH / ".local/bin/cursor-agent"),
 }
 
-CODERABBIT: PathConfig = {
-    "path": env_get_path("CODERABBIT_PATH", HOME_PATH / ".local/bin/coderabbit"),
+CODERABBIT: CodeRabbitConfig = {
+    "path": env_get_path("CODERABBIT_PATH", Path("/usr/local/bin/coderabbit")),
+    "api_key": env_get_str("CODERABBIT_API_KEY", None),
+    "region": env_get_str("CODERABBIT_REGION", "us"),
 }
 
 UV: PathConfig = {

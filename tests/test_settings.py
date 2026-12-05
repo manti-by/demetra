@@ -51,6 +51,40 @@ class TestSettings:
             monkeypatch.delenv("WORKTREE_CLEANUP", raising=False)
             importlib.reload(settings_module)
 
+    def test_coderabbit_flags_default_false(self, monkeypatch):
+        monkeypatch.delenv("IS_CODERABBIT_ENABLED", raising=False)
+        monkeypatch.delenv("CODERABBIT_REVIEW_EVERY_ROUND", raising=False)
+
+        import importlib
+
+        import demetra.settings as settings_module
+
+        importlib.reload(settings_module)
+
+        try:
+            assert settings_module.FEATURES["is_coderabbit_enabled"] is False
+            assert settings_module.FEATURES["is_coderabbit_every_round_enabled"] is False
+        finally:
+            importlib.reload(settings_module)
+
+    def test_coderabbit_flags_env_override(self, monkeypatch):
+        monkeypatch.setenv("IS_CODERABBIT_ENABLED", "true")
+        monkeypatch.setenv("CODERABBIT_REVIEW_EVERY_ROUND", "true")
+
+        import importlib
+
+        import demetra.settings as settings_module
+
+        importlib.reload(settings_module)
+
+        try:
+            assert settings_module.FEATURES["is_coderabbit_enabled"] is True
+            assert settings_module.FEATURES["is_coderabbit_every_round_enabled"] is True
+        finally:
+            monkeypatch.delenv("IS_CODERABBIT_ENABLED", raising=False)
+            monkeypatch.delenv("CODERABBIT_REVIEW_EVERY_ROUND", raising=False)
+            importlib.reload(settings_module)
+
     def test_os_env_allowlist_contains_expected_keys(self, monkeypatch):
         monkeypatch.delenv("OS_ENV_PROJECT_OPTINS", raising=False)
 

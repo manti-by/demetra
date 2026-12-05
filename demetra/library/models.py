@@ -617,7 +617,7 @@ def settings_default(key: str) -> str | None:
         str | None: The configured default, or None when settings does not
             define the key.
     """
-    from demetra.settings import DATABASE, LANGSMITH, LINEAR, OPENCODE, OPENROUTER
+    from demetra.settings import CODERABBIT, DATABASE, LANGSMITH, LINEAR, OPENCODE, OPENROUTER
 
     match key:
         case "DB_HOST":
@@ -654,6 +654,11 @@ def settings_default(key: str) -> str | None:
 
         case "OPENCODE_REVIEW_MODELS":
             return ",".join(OPENCODE["review_models"])
+
+        case "CODERABBIT_API_KEY":
+            return CODERABBIT["api_key"]
+        case "CODERABBIT_REGION":
+            return CODERABBIT["region"]
 
     if key.startswith("OPENCODE_") and key.endswith("_MODEL"):
         agent = key[len("OPENCODE_") : -len("_MODEL")].lower()
@@ -804,6 +809,28 @@ class SessionEnvironment:
             list[str]: The resolved models, empty entries removed.
         """
         return [model.strip() for model in self.get("OPENCODE_REVIEW_MODELS").split(",") if model.strip()]
+
+    @property
+    def coderabbit_api_key(self) -> str | None:
+        """Return the resolved CodeRabbit Agentic API key.
+
+        Uses :meth:`lookup` rather than :meth:`get` so a project that has not
+        configured CodeRabbit yields None instead of raising, letting the review
+        workflow skip the reviewer instead of failing the round.
+
+        Returns:
+            str | None: The resolved API key, or None when unconfigured.
+        """
+        return self.lookup("CODERABBIT_API_KEY")
+
+    @property
+    def coderabbit_region(self) -> str:
+        """Return the CodeRabbit region used for inline API-key authentication.
+
+        Returns:
+            str: The resolved region, ``us`` by default.
+        """
+        return self.get("CODERABBIT_REGION")
 
     @property
     def openrouter_config(self) -> OpenRouterConfig:

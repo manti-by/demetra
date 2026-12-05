@@ -2120,6 +2120,155 @@ class TestWorkflowReview:
 
         assert mock_capture.await_count == 2
 
+    @pytest.fixture
+    def mock_coderabbit_agent(self):
+        with patch("demetra.workflows.review.coderabbit_review_agent", new_callable=AsyncMock) as m:
+            m.return_value = (0, [], "")
+            yield m
+
+    def _coderabbit_environment(self, *, api_key: str | None = "cr-key") -> SessionEnvironment:
+        project_environment = {"OPENCODE_REVIEW_MODELS": "project/a"}
+        if api_key is not None:
+            project_environment["CODERABBIT_API_KEY"] = api_key
+        return SessionEnvironment(project_environment=project_environment, user_environment={})
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_runs_coderabbit_on_the_first_round(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_coderabbit_agent.return_value = (
+            0,
+            [
+                {
+                    "severity": "major",
+                    "file_name": "demetra/app.py",
+                    "start_line": 4,
+                    "end_line": 6,
+                    "title": "Bug",
+                    "instructions": "Fix the CodeRabbit bug",
+                }
+            ],
+            "",
+        )
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+
+        mock_coderabbit_agent.assert_awaited_once()
+        review_output = mock_summarize_review.call_args.kwargs["review_output"]
+        assert "Fix the CodeRabbit bug" in review_output
+        assert "Opencode finding text." in review_output
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_skips_coderabbit_after_the_first_round(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=2, environment=self._coderabbit_environment())
+
+        mock_coderabbit_agent.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_runs_coderabbit_every_round_when_enabled(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": True},
+        ):
+            await run_review_agents(target_path, round_index=2, environment=self._coderabbit_environment())
+
+        mock_coderabbit_agent.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_skips_coderabbit_when_disabled(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": False, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+
+        mock_coderabbit_agent.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_skips_coderabbit_without_an_api_key(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with (
+            patch(
+                "demetra.workflows.review.FEATURES",
+                {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+            ),
+            patch(
+                "demetra.settings.CODERABBIT",
+                {"path": Path("/usr/local/bin/coderabbit"), "api_key": None, "region": "us"},
+            ),
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment(api_key=None))
+
+        mock_coderabbit_agent.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_treats_a_coderabbit_failure_as_a_soft_warning(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_coderabbit_agent.return_value = (1, [], "review impossible")
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+
+        mock_summarize_review.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_treats_a_coderabbit_os_error_as_a_soft_warning(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_coderabbit_agent.side_effect = FileNotFoundError("coderabbit not installed")
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+
+        mock_summarize_review.assert_awaited_once()
+
 
 class TestWorkflowLint:
     @pytest.fixture

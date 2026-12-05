@@ -11,6 +11,13 @@ LANGSMITH_ENV_DEFAULTS: dict[str, str] = {
     "LANGSMITH_API_KEY": "",
     "LANGSMITH_PROJECT": "Demetra",
 }
+CODERABBIT_ENV_DEFAULTS: dict[str, str] = {
+    "IS_CODERABBIT_ENABLED": "false",
+    "CODERABBIT_REVIEW_EVERY_ROUND": "false",
+    "CODERABBIT_API_KEY": "",
+    "CODERABBIT_REGION": "us",
+    "CODERABBIT_PATH": "/usr/local/bin/coderabbit",
+}
 OPENCODE_SERVICES = ("api", "worker", "watcher")
 
 
@@ -42,6 +49,20 @@ class TestDockerComposeLangSmithEnv:
             environment = compose["services"][service_name]["environment"]
             for key in LANGSMITH_ENV_DEFAULTS:
                 assert environment[key] == _expected_interpolation(key)
+
+
+class TestDockerComposeCodeRabbitEnv:
+    def test_coderabbit_keys_interpolated_from_host(self):
+        env_anchor = _load_compose()["x-demetra-env"]
+
+        for key, default in CODERABBIT_ENV_DEFAULTS.items():
+            assert env_anchor[key] == f"${{{key}:-{default}}}"
+
+    def test_coderabbit_keys_keep_existing_env_anchor_entries(self):
+        env_anchor = _load_compose()["x-demetra-env"]
+
+        assert env_anchor["DB_HOST"] == "postgres"
+        assert env_anchor["REDIS_URL"] == "redis://redis:6379/1"
 
 
 class TestDockerComposeWatcherService:
