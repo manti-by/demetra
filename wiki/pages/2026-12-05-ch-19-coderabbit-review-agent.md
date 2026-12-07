@@ -1,7 +1,7 @@
 ---
 title: 'CH-19: CodeRabbit review'
 generated: {by: demetra, at: '2026-12-07T00:00:00Z'}
-description: The CodeRabbit review agent was restored as a first-class reviewer by integrating its CLI into the Docker image, wiring it into the review workflow with isolated error handling, and ensuring all 1602 tests passed successfully.
+description: The session successfully integrated CodeRabbit as a review agent in Demetra by adding its CLI to the Docker image, configuring authentication, updating the agent service, and wiring it into the review workflow to combine findings with OpenCode results.
 type: implementation
 status: stable
 session_id: ses_db99dfa52ffe3V5R92R63GF1PP
@@ -16,22 +16,20 @@ related: [2026-11-26-mnt-324-comments-listener.md]
 
 ## TL;DR
 
-Restored CodeRabbit as a first-class review agent by baking its CLI into the Docker image and wiring it into the review workflow. The implementation isolates CodeRabbit failures from OpenCode reviews while maintaining fail-fast behavior for OpenCode errors. All tests pass with 1602 successful assertions.
+This session implemented CodeRabbit as a first-class review agent in Demetra. The CodeRabbit CLI was added to the Docker image, authenticated via an API key, and wired into the review workflow. Findings from CodeRabbit are now parsed and passed to the build agent alongside OpenCode findings. The implementation includes feature flags to control when CodeRabbit runs and handles incomplete runs gracefully.
 
 ## Overview
 
-The session implemented CodeRabbit review agent integration with these key changes:
+The goal was to restore CodeRabbit as a review agent in Demetra. This required:
 
-1. Added CodeRabbit CLI to Docker image with version pinning
-2. Implemented environment-based authentication and feature flags
-3. Wired CodeRabbit into the review workflow with isolated error handling
-4. Added comprehensive tests for failure isolation scenarios
+1. Adding the CodeRabbit CLI to the Docker image
+2. Authenticating CodeRabbit via an API key
+3. Updating the dead `coderabbit_review_agent` service to run CodeRabbit and parse its findings
+4. Wiring CodeRabbit into the review workflow so its findings are summarized alongside OpenCode findings
 
-## Step 1 — Docker integration
+## Step 1 — Add CodeRabbit CLI to Docker image
 
 **File:** Dockerfile
-
-Added CodeRabbit installation with version pinning and verification:
 
 ```dockerfile
 ARG CODERABBIT_VERSION=0.9.8
@@ -40,14 +38,13 @@ COPY --from=builder /usr/local/bin/coderabbit /usr/local/bin/coderabbit
 RUN coderabbit --version | grep -qF "${CODERABBIT_VERSION}"
 ```
 
-## Step 2 — Configuration
+The CodeRabbit CLI is installed via its installer script, pinned to version 0.9.8. The binary is copied to `/usr/local/bin` and its version is verified.
+
+## Step 2 — Add CodeRabbit authentication
 
 **File:** .env.docker.example
 
-Added environment variables for CodeRabbit configuration:
-
-```python
-# CodeRabbit CLI reviewer
+```env
 IS_CODERABBIT_ENABLED=false
 CODERABBIT_API_KEY=
 CODERABBIT_REGION=us
@@ -55,58 +52,61 @@ CODERABBIT_PATH=/usr/local/bin/coderabbit
 CODERABBIT_REVIEW_EVERY_ROUND=false
 ```
 
-## Step 3 — Workflow integration
+CodeRabbit runs only when `IS_CODERABBIT_ENABLED` is true and `CODERABBIT_API_KEY` is set. By default, it reviews only the first round of each build loop unless `CODERABBIT_REVIEW_EVERY_ROUND` is enabled.
 
-**File:** demetra/workflows/review.py
+## Step 3 — Update CodeRabbit agent
 
-Modified review workflow to:
-- Run CodeRabbit concurrently with OpenCode reviews
-- Isolate CodeRabbit failures
-- Maintain fail-fast for OpenCode errors
+**File:** demetra/services/agents/coderabbit.py
 
-Key changes:
+The `coderabbit_review_agent` was updated to run `coderabbit review --agent` and parse its NDJSON `finding` events into `CodeRabbitFinding` records. Findings are only retained when the exit code is 0:
 
 ```python
-if is_coderabbit_enabled and coderabbit_api_key and (is_coderabbit_every_round_enabled or round_index == 1):
-    coderabbit_task = asyncio.create_task(_run_coderabbit_review(...))
-    # OpenCode tasks run under FIRST_EXCEPTION wait
+if exit_code != 0:
+    logger.warning(f"CodeRabbit review incomplete (exit code {exit_code}): {stderr.strip()[:500]}")
 else:
-    coderabbit_task = None
+    coderabbit_findings = findings
 ```
 
-## Step 4 — Error isolation
+## Step 4 — Wire CodeRabbit into review workflow
 
 **File:** demetra/workflows/review.py
 
-Implemented isolated error handling:
+CodeRabbit was added to `run_review_agents` so its findings join the LLM-summarized review output that `run_build_step` feeds to the build agent on the next turn. The CodeRabbit task is awaited separately from the OpenCode tasks:
 
 ```python
-if coderabbit_task:
-    if opencode_tasks:
-        outcome = (await asyncio.gather(coderabbit_task, return_exceptions=True))[0]
-        if isinstance(outcome, BaseException):
-            logger.warning(f"CodeRabbit review failed: {outcome}")
-    else:
-        await asyncio.gather(coderabbit_task, return_exceptions=True)
+coderabbit_task = asyncio.create_task(
+    coderabbit_review_agent(target_path, environment=environment),
+    name="coderabbit_review",
+)
 ```
 
 ## Test Results
 
-Added comprehensive tests verifying:
+A new test `test_run_review_agents_discards_findings_from_an_incomplete_coderabbit_run` was added to verify that incomplete CodeRabbit runs don't contribute findings:
 
-1. CodeRabbit exceptions don't affect OpenCode reviews
-2. OpenCode failures still propagate and cancel CodeRabbit
-3. All combinations of enabled/disabled states
+```python
+async def test_run_review_agents_discards_findings_from_an_incomplete_coderabbit_run(self):
+    mock_coderabbit_agent.return_value = (
+        1,
+        [{"severity": "major", "file_name": "demetra/app.py", ...}],
+        "review interrupted",
+    )
+    await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+    assert "Fix the CodeRabbit bug" not in review_output
+```
 
-**Verification:**
-- 1602 tests passed
-- All lint/format checks clean
-- Pre-commit hooks pass
+All tests pass:
+
+```
+$ pytest tests/test_workflows.py -k TestWorkflowReview
+====================== 15 passed, 94 deselected in 0.79s =======================
+```
 
 ## Follow-ups
 
 - None
 
 ## References
-- External: <linear ticket URL>
+
+- External: -
 - Related: [2026-11-26-mnt-324-comments-listener](/pages/2026-11-26-mnt-324-comments-listener.md)

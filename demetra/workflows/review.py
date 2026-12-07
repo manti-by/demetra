@@ -217,7 +217,8 @@ async def run_review_agents(
                 exit_code, findings, stderr = outcome
                 if exit_code != 0:
                     logger.warning(f"CodeRabbit review incomplete (exit code {exit_code}): {stderr.strip()[:500]}")
-                coderabbit_findings = findings
+                else:
+                    coderabbit_findings = findings
 
     for title in titles:
         await capture_agent_session(

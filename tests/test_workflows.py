@@ -2254,6 +2254,38 @@ class TestWorkflowReview:
         mock_summarize_review.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_run_review_agents_discards_findings_from_an_incomplete_coderabbit_run(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_review_agent.return_value = (0, "Opencode finding text.", None)
+        mock_coderabbit_agent.return_value = (
+            1,
+            [
+                {
+                    "severity": "major",
+                    "file_name": "demetra/app.py",
+                    "start_line": 4,
+                    "end_line": 6,
+                    "title": "Incomplete finding",
+                    "instructions": "Fix the CodeRabbit bug",
+                }
+            ],
+            "review interrupted",
+        )
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
+
+        review_output = mock_summarize_review.call_args.kwargs["review_output"]
+        assert "Opencode finding text." in review_output
+        assert "Fix the CodeRabbit bug" not in review_output
+
+    @pytest.mark.asyncio
     async def test_run_review_agents_treats_a_coderabbit_os_error_as_a_soft_warning(
         self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent
     ):
