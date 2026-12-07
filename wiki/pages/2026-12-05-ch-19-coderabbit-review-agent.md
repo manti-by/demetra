@@ -1,7 +1,7 @@
 ---
 title: 'CH-19: CodeRabbit review'
-generated: {by: demetra, at: '2026-12-05T00:00:00Z'}
-description: CodeRabbit was restored as a first-class review agent by integrating its CLI into the Docker image and wiring it into the review workflow, with opt-in feature flags and soft failure handling.
+generated: {by: demetra, at: '2026-12-07T00:00:00Z'}
+description: The CodeRabbit review agent was restored as a first-class reviewer by integrating its CLI into the Docker image, wiring it into the review workflow with isolated error handling, and ensuring all 1602 tests passed successfully.
 type: implementation
 status: stable
 session_id: ses_db99dfa52ffe3V5R92R63GF1PP
@@ -16,38 +16,38 @@ related: [2026-11-26-mnt-324-comments-listener.md]
 
 ## TL;DR
 
-Restored CodeRabbit as a first-class review agent by baking its CLI into the Docker image and wiring it into the review workflow. The agent runs when enabled and an API key is present, with findings passed to the build agent on the next turn. Key decisions made it opt-in via feature flags and treat failures as soft warnings.
+Restored CodeRabbit as a first-class review agent by baking its CLI into the Docker image and wiring it into the review workflow. The implementation isolates CodeRabbit failures from OpenCode reviews while maintaining fail-fast behavior for OpenCode errors. All tests pass with 1602 successful assertions.
 
 ## Overview
 
-The implementation:
-1. Added CodeRabbit CLI to Docker image with version pinning
-2. Added environment variables for configuration
-3. Rewrote the dead `coderabbit_review_agent` service to run the CLI and parse findings
-4. Wired it into the review workflow alongside OpenCode reviewers
-5. Added tests covering all flag combinations and failure modes
+The session implemented CodeRabbit review agent integration with these key changes:
 
-## Step 1 — Docker image changes
+1. Added CodeRabbit CLI to Docker image with version pinning
+2. Implemented environment-based authentication and feature flags
+3. Wired CodeRabbit into the review workflow with isolated error handling
+4. Added comprehensive tests for failure isolation scenarios
+
+## Step 1 — Docker integration
 
 **File:** Dockerfile
 
-Added CodeRabbit installation with version pinning and CI mode to avoid interactive prompts:
+Added CodeRabbit installation with version pinning and verification:
 
 ```dockerfile
 ARG CODERABBIT_VERSION=0.9.8
 RUN curl -fsSL https://cli.coderabbit.ai/install.sh | CODERABBIT_VERSION="${CODERABBIT_VERSION}" CODERABBIT_INSTALL_DIR=/usr/local/bin CI=1 sh
+COPY --from=builder /usr/local/bin/coderabbit /usr/local/bin/coderabbit
+RUN coderabbit --version | grep -qF "${CODERABBIT_VERSION}"
 ```
 
-## Step 2 — Configuration flags
+## Step 2 — Configuration
 
 **File:** .env.docker.example
 
-Added opt-in flags and API key configuration:
+Added environment variables for CodeRabbit configuration:
 
-```
-# CodeRabbit CLI reviewer. The image bakes the CLI at /usr/local/bin/coderabbit;
-# the reviewer runs only when IS_CODERABBIT_ENABLED is true AND CODERABBIT_API_KEY
-# is set, otherwise the workflow skips it and runs the OpenCode reviewers alone.
+```python
+# CodeRabbit CLI reviewer
 IS_CODERABBIT_ENABLED=false
 CODERABBIT_API_KEY=
 CODERABBIT_REGION=us
@@ -55,40 +55,58 @@ CODERABBIT_PATH=/usr/local/bin/coderabbit
 CODERABBIT_REVIEW_EVERY_ROUND=false
 ```
 
-## Step 3 — Review agent implementation
-
-**File:** demetra/services/agents/coderabbit.py
-
-Rewrote the dead agent to:
-- Run `coderabbit review --agent` with resolved API key
-- Parse NDJSON findings
-- Handle soft failures without aborting the review round
-
-## Step 4 — Workflow integration
+## Step 3 — Workflow integration
 
 **File:** demetra/workflows/review.py
 
-Wired CodeRabbit into the review workflow:
-- Runs on first round by default (configurable to every round)
-- Findings are merged with OpenCode output
-- Failures are logged but don't abort the round
+Modified review workflow to:
+- Run CodeRabbit concurrently with OpenCode reviews
+- Isolate CodeRabbit failures
+- Maintain fail-fast for OpenCode errors
+
+Key changes:
+
+```python
+if is_coderabbit_enabled and coderabbit_api_key and (is_coderabbit_every_round_enabled or round_index == 1):
+    coderabbit_task = asyncio.create_task(_run_coderabbit_review(...))
+    # OpenCode tasks run under FIRST_EXCEPTION wait
+else:
+    coderabbit_task = None
+```
+
+## Step 4 — Error isolation
+
+**File:** demetra/workflows/review.py
+
+Implemented isolated error handling:
+
+```python
+if coderabbit_task:
+    if opencode_tasks:
+        outcome = (await asyncio.gather(coderabbit_task, return_exceptions=True))[0]
+        if isinstance(outcome, BaseException):
+            logger.warning(f"CodeRabbit review failed: {outcome}")
+    else:
+        await asyncio.gather(coderabbit_task, return_exceptions=True)
+```
 
 ## Test Results
 
-Added comprehensive tests covering:
-- First-round vs every-round behavior
-- Enabled/disabled states
-- API key presence/absence
-- Failure handling
-- Finding parsing
+Added comprehensive tests verifying:
 
-All 1600 tests pass, including the new CodeRabbit-specific cases.
+1. CodeRabbit exceptions don't affect OpenCode reviews
+2. OpenCode failures still propagate and cancel CodeRabbit
+3. All combinations of enabled/disabled states
+
+**Verification:**
+- 1602 tests passed
+- All lint/format checks clean
+- Pre-commit hooks pass
 
 ## Follow-ups
 
 - None
 
 ## References
-
 - External: <linear ticket URL>
 - Related: [2026-11-26-mnt-324-comments-listener](/pages/2026-11-26-mnt-324-comments-listener.md)

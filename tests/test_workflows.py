@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -2268,6 +2269,83 @@ class TestWorkflowReview:
             await run_review_agents(target_path, round_index=1, environment=self._coderabbit_environment())
 
         mock_summarize_review.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_isolates_a_coderabbit_exception(
+        self, faker, mock_review_agent, mock_summarize_review, mock_coderabbit_agent, caplog
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_summarize_review.return_value = ["A meaningful finding here"]
+        reviews_started = asyncio.Event()
+        invocations = 0
+
+        async def review(**kwargs):
+            nonlocal invocations
+            invocations += 1
+            if invocations == 2:
+                reviews_started.set()
+            await reviews_started.wait()
+            await asyncio.sleep(0.05)
+            return (0, "Opencode finding text.", "")
+
+        async def coderabbit(**kwargs):
+            await reviews_started.wait()
+            raise ValueError("unexpected CodeRabbit output")
+
+        mock_review_agent.side_effect = review
+        mock_coderabbit_agent.side_effect = coderabbit
+        environment = SessionEnvironment(
+            project_environment={"OPENCODE_REVIEW_MODELS": "project/a,project/b", "CODERABBIT_API_KEY": "cr-key"},
+            user_environment={},
+        )
+
+        with (
+            patch(
+                "demetra.workflows.review.FEATURES",
+                {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+            ),
+            caplog.at_level(logging.WARNING, logger="demetra.workflows.review"),
+        ):
+            async with asyncio.timeout(5):
+                await run_review_agents(target_path, round_index=1, environment=environment)
+
+        assert invocations == 2
+        review_output = mock_summarize_review.call_args.kwargs["review_output"]
+        assert "Opencode finding text." in review_output
+        assert "CodeRabbit" not in review_output
+        assert "CodeRabbit review failed" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_run_review_agents_propagates_an_opencode_failure_with_coderabbit_running(
+        self, faker, mock_review_agent, mock_coderabbit_agent
+    ):
+        from demetra.library.exceptions import AgentNetworkError
+
+        target_path = Path(f"/tmp/{faker.slug()}")
+        coderabbit_cancelled = asyncio.Event()
+
+        async def coderabbit(**kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                coderabbit_cancelled.set()
+
+        mock_review_agent.side_effect = AgentNetworkError(agent="review-agent", stderr="read ECONNRESET")
+        mock_coderabbit_agent.side_effect = coderabbit
+        environment = SessionEnvironment(
+            project_environment={"OPENCODE_REVIEW_MODELS": "project/a", "CODERABBIT_API_KEY": "cr-key"},
+            user_environment={},
+        )
+
+        with patch(
+            "demetra.workflows.review.FEATURES",
+            {"is_coderabbit_enabled": True, "is_coderabbit_every_round_enabled": False},
+        ):
+            async with asyncio.timeout(5):
+                with pytest.raises(AgentNetworkError):
+                    await run_review_agents(target_path, round_index=1, environment=environment)
+
+        assert coderabbit_cancelled.is_set()
 
 
 class TestWorkflowLint:

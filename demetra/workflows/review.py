@@ -138,12 +138,15 @@ async def run_review_agents(
     no-issue lines, summarizes them via the LLM and keeps only meaningful
     findings.
 
-    The CodeRabbit CLI reviewer joins the same parallel batch when it is enabled
-    and an API key resolves (see :func:`should_run_coderabbit`), and its NDJSON
-    findings are formatted into the same raw review text, so the build agent
-    receives them through the identical summarizer path as the OpenCode
-    reviewers. A CodeRabbit failure is a soft warning: it contributes no
-    findings and never aborts the round.
+    The CodeRabbit CLI reviewer runs alongside the OpenCode reviewers when it is
+    enabled and an API key resolves (see :func:`should_run_coderabbit`), and its
+    NDJSON findings are formatted into the same raw review text, so the build
+    agent receives them through the identical summarizer path as the OpenCode
+    reviewers. Its failure is a soft warning that contributes no findings and
+    never aborts the round: the task is coordinated separately, so a CodeRabbit
+    error cannot cancel the OpenCode reviews still running. An OpenCode failure
+    keeps its own propagation and cancels only the remaining OpenCode reviews
+    (and the CodeRabbit one).
 
     Args:
         target_path: Directory to run the reviews in.
@@ -183,12 +186,11 @@ async def run_review_agents(
         coderabbit_task = asyncio.ensure_future(
             _run_coderabbit_review(target_path=target_path, project_id=project_id, environment=environment)
         )
-    all_tasks = [*tasks, *([coderabbit_task] if coderabbit_task is not None else [])]
     results: list[tuple[int, str, str]] = []
     coderabbit_findings: list[CodeRabbitFinding] = []
     failure: BaseException | None = None
-    if all_tasks:
-        _, pending = await asyncio.wait(all_tasks, return_when=asyncio.FIRST_EXCEPTION)
+    if tasks:
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -203,12 +205,16 @@ async def run_review_agents(
                 continue
             results.append(task.result())
 
-        if coderabbit_task is not None and not coderabbit_task.cancelled():
-            exception = coderabbit_task.exception()
-            if exception is not None:
-                logger.warning(f"CodeRabbit review failed: {exception}")
+    if coderabbit_task is not None:
+        if failure is not None:
+            coderabbit_task.cancel()
+            await asyncio.gather(coderabbit_task, return_exceptions=True)
+        else:
+            outcome = (await asyncio.gather(coderabbit_task, return_exceptions=True))[0]
+            if isinstance(outcome, BaseException):
+                logger.warning(f"CodeRabbit review failed: {outcome}")
             else:
-                exit_code, findings, stderr = coderabbit_task.result()
+                exit_code, findings, stderr = outcome
                 if exit_code != 0:
                     logger.warning(f"CodeRabbit review incomplete (exit code {exit_code}): {stderr.strip()[:500]}")
                 coderabbit_findings = findings

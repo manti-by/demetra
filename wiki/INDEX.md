@@ -8,7 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
-- [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md) — Implementation of CH-19: CodeRabbit review (2026-12-05)
+- [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md) — Implementation of CH-19: CodeRabbit review (2026-12-07)
 
 - [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — Implementation of MNT-330: Replace per-connection websocket polling with a shared status broadcaster (2026-12-03)
 - [A dark theme for the RQ dashboard, applied by nginx](pages/2026-12-03-rq-dashboard-dark-theme.md) — The dashboard keeps its stock Bootstrap 4 markup; nginx injects `configs/rq-theme.css` into the dashboard HTML with `sub_filter` and serves it from the checkout, so the theme is one CSS file with no dashboard change and no rebuild. (2026-12-03)
