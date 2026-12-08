@@ -187,3 +187,54 @@ ERROR tests/test_broken.py
 
         assert len(entries) == 1
         assert entries[0].startswith("tests/test_broken.py - SyntaxError: invalid syntax")
+
+    def test_parameter_id_may_hold_the_message_separator(self):
+        output = """\
+=================================== FAILURES ===================================
+______________________ TestParser.test_parse[empty - input] ______________________
+tests/test_parser.py:5: in test_parse
+    assert parse("") == "x"
+E   assert "" == "x"
+=========================== short test summary info ============================
+FAILED tests/test_parser.py::TestParser::test_parse[empty - input] - AssertionError: boom
+"""
+
+        assert parse_pytest_errors(output=output) == [
+            'tests/test_parser.py::TestParser::test_parse[empty - input] - assert "" == "x" (at tests/test_parser.py:5)'
+        ]
+
+    def test_the_block_kind_follows_the_summary_status(self):
+        output = """\
+=================================== ERRORS ====================================
+_________________________ ERROR at teardown of test_x __________________________
+tests/test_a.py:20: in test_x
+    raise RuntimeError("db down")
+E   RuntimeError: db down
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+tests/test_a.py:5: in test_x
+    assert 1 == 2
+E   assert 1 == 2
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_x - assert 1 == 2
+ERROR tests/test_a.py::test_x - RuntimeError: db down
+"""
+
+        assert parse_pytest_errors(output=output) == [
+            "tests/test_a.py::test_x - assert 1 == 2 (at tests/test_a.py:5)",
+            "tests/test_a.py::test_x - RuntimeError: db down (at tests/test_a.py:20)",
+        ]
+
+    def test_the_last_short_summary_section_wins(self):
+        captured = "\n".join(f"ERROR diagnostic_{index}" for index in range(MAX_ERROR_ENTRIES))
+        output = f"""\
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_captured - AssertionError: boom
+----------------------------- Captured stdout call -----------------------------
+=========================== short test summary info ============================
+{captured}
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_real - AssertionError: boom
+"""
+
+        assert parse_pytest_errors(output=output) == ["tests/test_a.py::test_real - AssertionError: boom"]

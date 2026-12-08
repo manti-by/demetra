@@ -2191,12 +2191,40 @@ async def get_primary_agent_session_origin_step(*, task_id: str) -> str | None:
             return None
         result = await connection.execute(
             select(session_history.c.step)
-            .where(session_history.c.agent_session_id == row.id)
+            .where((session_history.c.agent_session_id == row.id) & (session_history.c.task_id == task_id))
             .order_by(session_history.c.created_at.asc())
             .limit(1)
         )
         origin = result.fetchone()
     return origin.step if origin is not None else None
+
+
+async def promote_agent_session(*, task_id: str, session_id: str) -> None:
+    """Make an agent session the task's primary session.
+
+    The primary marker names the session the workflow continues from, so it is
+    only set once the run behind the session succeeded: a failed run must not
+    become the session the next run resumes.
+
+    Args:
+        task_id: The Linear task identifier.
+        session_id: The opencode session id to promote.
+    """
+    now = datetime.now(UTC)
+    async with get_transaction() as connection:
+        await connection.execute(
+            update(agent_sessions)
+            .where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.session_id != session_id))
+            .values(is_primary=False, updated_at=now)
+        )
+        await connection.execute(
+            update(agent_sessions)
+            .where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.session_id == session_id))
+            .values(is_primary=True, updated_at=now)
+        )
+        await connection.execute(
+            update(sessions).where(sessions.c.task_id == task_id).values(session_id=session_id, updated_at=now)
+        )
 
 
 async def invalidate_agent_sessions(task_id: str) -> None:

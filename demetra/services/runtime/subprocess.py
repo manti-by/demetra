@@ -232,6 +232,76 @@ def _signal_process_group(pgid: int, sig: int) -> None:
         return
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Return whether a process id is currently held by a process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _process_group_exists(pgid: int) -> bool:
+    """Return whether a process group still holds a member."""
+    if not hasattr(os, "killpg"):
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _root_process_group(process: asyncio.subprocess.Process) -> int | None:
+    """Return the process group the root process leads.
+
+    The root is started in its own session, so its group id is its pid. The
+    process table is consulted first: it names the group even when the root
+    could not be started in a new session.
+
+    Args:
+        process: The subprocess to look up.
+
+    Returns:
+        int | None: The group id, or None when the root has no usable pid.
+    """
+    pid = process.pid
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    for known_pid, _ppid, pgid in read_process_table():
+        if known_pid == pid:
+            return pgid
+    return pid
+
+
+def _root_group_is_signalable(process: asyncio.subprocess.Process, root_pgid: int | None) -> bool:
+    """Return whether the root's process group can still be signalled.
+
+    The group outlives the root: a child that keeps the pipes open holds it
+    after the root exited. The group id is the root's pid, so the group is
+    only ours while the pid was not recycled by another process.
+
+    Args:
+        process: The root subprocess.
+        root_pgid: The group the root led.
+
+    Returns:
+        bool: True when the group can be signalled without hitting an
+            unrelated one.
+    """
+    if root_pgid is None:
+        return False
+    if process.returncode is None:
+        return True
+    if root_pgid != process.pid:
+        return False
+    return not _pid_is_alive(pid=process.pid)
+
+
 def live_process_groups(pids: set[int], pgids: set[int]) -> set[int]:
     """Return the captured groups that still hold one of the captured pids.
 
@@ -263,18 +333,41 @@ def signal_process_groups(pids: set[int], pgids: set[int], sig: int) -> None:
         _signal_process_group(pgid=pgid, sig=sig)
 
 
-def _signal_root_process(process: asyncio.subprocess.Process, sig: int) -> None:
-    """Signal the direct subprocess and the process group it leads."""
+def _signal_root_process(process: asyncio.subprocess.Process, sig: int, root_pgid: int | None) -> None:
+    """Signal the direct subprocess and the process group it leads.
+
+    The group outlives the root: a child that keeps the pipes open holds it
+    after the root exited, so the group is signalled even then. Only the
+    direct ``terminate`` and ``kill`` calls depend on the root still running.
+
+    Args:
+        process: The root subprocess.
+        sig: The signal to deliver.
+        root_pgid: The group the root led.
+    """
+    if root_pgid is not None and _root_group_is_signalable(process=process, root_pgid=root_pgid):
+        _signal_process_group(pgid=root_pgid, sig=sig)
     if process.returncode is not None:
         return
-    if isinstance(process.pid, int) and hasattr(os, "killpg"):
-        _signal_process_group(pgid=process.pid, sig=sig)
     try:
         if sig == signal.SIGKILL:
             process.kill()
         else:
             process.terminate()
     except ProcessLookupError:
+        return
+
+
+def _stop_root_process(process: asyncio.subprocess.Process) -> None:
+    """Stop the root process so it cannot start further children.
+
+    A root that ignored SIGTERM keeps running for the whole grace period and
+    can start a child in that time. A stopped process cannot fork, so the
+    snapshot taken after the stop still sees every child it started.
+    """
+    try:
+        process.send_signal(signal.SIGSTOP)
+    except (ProcessLookupError, OSError):
         return
 
 
@@ -289,10 +382,21 @@ async def terminate_process_tree(
     shell commands it started detached from an exit hook, and that hook is
     skipped when the process is killed outright. The descendant tree is
     captured before any signal is sent, because a killed parent reparents its
-    children and the ancestry that identifies their groups is lost. Every
-    captured group is then killed, so commands running outside the direct
-    process's own group cannot survive, and the groups are re-checked until
-    they are gone.
+    children and the ancestry that identifies their groups is lost. The root's
+    own group is signalled as well, and it outlives the root: a child that
+    keeps the pipes open holds the group after the root exited, and the group
+    is only signalled while its id was not recycled by another process.
+
+    A root that ignored SIGTERM can start children while the grace period
+    runs, so it is stopped before the escalation: a stopped process cannot
+    fork, and the fresh snapshot taken after the stop then sees every child it
+    started. The captured groups are killed and re-checked until they are
+    gone.
+
+    The cleanup bounds what it can reach: a child that was reparented before
+    the first snapshot and left the root's group is not found, and the
+    confirmation gives up when its timeout expires, so a process that survives
+    the signals can outlive the call.
 
     A cancellation that arrives while the cleanup waits does not skip the kill
     step: it is remembered, the cleanup still runs to the end, and it is
@@ -308,8 +412,9 @@ async def terminate_process_tree(
     """
     grace = TERMINATION_GRACE_PERIOD if grace_period is None else grace_period
     cancelled = False
+    root_pgid = _root_process_group(process=process)
     descendant_pids, descendant_pgids = collect_descendant_processes(root_pid=process.pid)
-    _signal_root_process(process=process, sig=signal.SIGTERM)
+    _signal_root_process(process=process, sig=signal.SIGTERM, root_pgid=root_pgid)
     try:
         async with asyncio.timeout(grace):
             await process.wait()
@@ -318,11 +423,22 @@ async def terminate_process_tree(
     except asyncio.CancelledError:
         cancelled = True
 
-    _signal_root_process(process=process, sig=signal.SIGKILL)
+    _stop_root_process(process=process)
+    fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=process.pid)
+    descendant_pids |= fresh_pids
+    descendant_pgids |= fresh_pgids
+
+    _signal_root_process(process=process, sig=signal.SIGKILL, root_pgid=root_pgid)
     signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
     deadline = time.monotonic() + TERMINATION_CONFIRM_TIMEOUT
-    while descendant_pids and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
         groups = live_process_groups(pids=descendant_pids, pgids=descendant_pgids)
+        if (
+            root_pgid is not None
+            and _root_group_is_signalable(process=process, root_pgid=root_pgid)
+            and _process_group_exists(pgid=root_pgid)
+        ):
+            groups.add(root_pgid)
         if not groups:
             break
         for pgid in groups:

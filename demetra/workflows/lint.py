@@ -1,5 +1,6 @@
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from demetra.library.exceptions import BuildError, LintError
 from demetra.library.models import SessionEnvironment
@@ -18,6 +19,19 @@ from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import is_package_installed
 from demetra.services.vcs.git import git_add_all, git_commit, git_force_push
 from demetra.settings import FEATURES, MAX_ATTEMPTS
+
+
+class LintTestResult(NamedTuple):
+    """The outcome of the optional ruff and pytest checks.
+
+    ``has_errors`` alone cannot tell a passing check from a skipped one: both
+    report no errors. The steps that ran are named next to it, so a caller
+    never reports a pass for a check that never ran.
+    """
+
+    has_errors: bool
+    errors: str | None
+    ran_pytest: bool
 
 
 async def _extract_errors(
@@ -88,12 +102,13 @@ async def run_lint_and_test(
     full_suite: bool = False,
     step: str | None = None,
     include_lint: bool = True,
-) -> tuple[bool, str | None]:
+) -> LintTestResult:
     """Run the optional ruff and pytest steps over a project directory.
 
     Ruff and pytest only run when the package is installed and the matching
     feature flag is enabled. The first failing step returns its extracted
-    errors as feedback for the build agent.
+    errors as feedback for the build agent. A step that is skipped is
+    reported as not run, so a caller cannot mistake it for a pass.
 
     Args:
         target_path: Directory to lint and test.
@@ -108,8 +123,8 @@ async def run_lint_and_test(
         include_lint: Run the ruff step before pytest; False runs only pytest.
 
     Returns:
-        tuple[bool, str | None]: Whether a step failed, and the failure
-            output when one did.
+        LintTestResult: Whether a step failed, the failure output when one did
+            and whether pytest actually ran.
     """
     if (
         include_lint
@@ -129,13 +144,16 @@ async def run_lint_and_test(
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
-            return True, errors
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
+
+    ran_pytest = False
 
     if (
         await is_package_installed(target_path=target_path, package_name="pytest", environment=environment)
         and FEATURES["is_pytest_enabled"]
     ):
         print_message("Running PYTESTs", style="heading")
+        ran_pytest = True
         if task_id:
             await _mark_step(task_id=task_id, step="test", status=step)
             await record_session_step(task_id=task_id, step="test", repeat=True)
@@ -149,11 +167,11 @@ async def run_lint_and_test(
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
-            return True, errors
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=True)
 
     if task_id:
         await _mark_step(task_id=task_id, step="lint", status=step)
-    return False, None
+    return LintTestResult(has_errors=False, errors=None, ran_pytest=ran_pytest)
 
 
 async def _commit_and_push_ci_fixes(
@@ -221,7 +239,7 @@ async def run_ci_loop(
     await _mark_step(task_id=task_id, step="build", status=step)
 
     for attempt in range(MAX_ATTEMPTS["ci"] + 1):
-        has_errors, errors = await run_lint_and_test(
+        result = await run_lint_and_test(
             target_path=target_path,
             session_id=session_id,
             task_id=task_id,
@@ -229,7 +247,7 @@ async def run_ci_loop(
             full_suite=True,
             step=step,
         )
-        if not has_errors:
+        if not result.has_errors:
             await _mark_step(task_id=task_id, step="build", status=step)
             await _commit_and_push_ci_fixes(
                 target_path=target_path,
@@ -239,6 +257,7 @@ async def run_ci_loop(
                 project_id=project_id,
             )
             return True
+        errors = result.errors
         if not errors:
             errors = "Lint or tests failed with no captured output; inspect the worktree and rerun the checks."
         if attempt == MAX_ATTEMPTS["ci"]:

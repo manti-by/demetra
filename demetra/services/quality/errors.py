@@ -11,8 +11,10 @@ MAX_ERROR_DETAIL_CHARS = 300
 # required: a diagnostic whose code the report does not spell out is still a
 # diagnostic the repair agent has to see.
 RUFF_LINE_RE = re.compile(r"^\S.*?:\d+:\d+: \S.*$")
-PYTEST_SUMMARY_RE = re.compile(r"^(FAILED|ERROR) (.+?)(?: - (.*))?$")
+PYTEST_SUMMARY_RE = re.compile(r"^(FAILED|ERROR) (.+)$")
 PYTEST_SUMMARY_HEADER_RE = re.compile(r"^=+ short test summary info =+$")
+PYTEST_FAILURES_HEADER_RE = re.compile(r"^=+ FAILURES =+$")
+PYTEST_ERRORS_HEADER_RE = re.compile(r"^=+ ERRORS =+$")
 PYTEST_BLOCK_HEADER_RE = re.compile(r"^_{3,} (?:ERROR at (?:setup|teardown) of |(ERROR collecting) )?(.+?) _{3,}$")
 PYTEST_LOCATION_RE = re.compile(r"^(\S+\.py):(\d+): ")
 PYTEST_EXCEPTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure|Failed|Exit|Interrupt)\b")
@@ -24,6 +26,7 @@ class _PytestBlock:
 
     name: str
     is_collection: bool
+    kind: str = "failed"
     files: list[str] = field(default_factory=list)
     location: str | None = None
     details: list[str] = field(default_factory=list)
@@ -74,12 +77,29 @@ def _pytest_blocks(lines: list[str]) -> list[_PytestBlock]:
     """
     blocks: list[_PytestBlock] = []
     current: _PytestBlock | None = None
+    section = "failed"
     for line in lines:
-        header = PYTEST_BLOCK_HEADER_RE.match(line.strip())
-        if header or line.startswith("="):
-            current = _PytestBlock(name=header.group(2), is_collection=bool(header.group(1))) if header else None
-            if current is not None:
-                blocks.append(current)
+        stripped = line.strip()
+        if PYTEST_FAILURES_HEADER_RE.match(stripped):
+            section = "failed"
+            current = None
+            continue
+        if PYTEST_ERRORS_HEADER_RE.match(stripped):
+            section = "error"
+            current = None
+            continue
+        header = PYTEST_BLOCK_HEADER_RE.match(stripped)
+        if header:
+            is_error = bool(header.group(1)) or section == "error"
+            current = _PytestBlock(
+                name=header.group(2),
+                is_collection=bool(header.group(1)),
+                kind="error" if is_error else "failed",
+            )
+            blocks.append(current)
+            continue
+        if line.startswith("="):
+            current = None
             continue
         if current is None:
             continue
@@ -107,15 +127,19 @@ def _normalize_block_name(name: str) -> str:
     return f"{head.replace('.', '::')}{bracket}{tail}"
 
 
-def _match_block(blocks: list[_PytestBlock], test_id: str) -> _PytestBlock | None:
+def _match_block(blocks: list[_PytestBlock], test_id: str, kind: str) -> _PytestBlock | None:
     """Pick the unused block that belongs to a summary node id.
 
     Blocks sharing a function name across modules are told apart by the file of
-    their first traceback frame, then by report order.
+    their first traceback frame, then by report order. A test whose assertion
+    failed and whose teardown also errored has two blocks for the same node id,
+    and the report prints the teardown one first: the kind of the summary line
+    selects the block it is about.
 
     Args:
         blocks: The report's blocks.
         test_id: The node id from a ``FAILED``/``ERROR`` summary line.
+        kind: The result the summary line reports, ``failed`` or ``error``.
 
     Returns:
         _PytestBlock | None: The matching block, marked used, or None.
@@ -134,7 +158,12 @@ def _match_block(blocks: list[_PytestBlock], test_id: str) -> _PytestBlock | Non
             candidates.append(block)
     if not candidates:
         return None
-    chosen = next((block for block in candidates if block.files and block.files[0] == path), None) or candidates[0]
+    chosen = (
+        next((block for block in candidates if block.kind == kind and block.files and block.files[0] == path), None)
+        or next((block for block in candidates if block.kind == kind), None)
+        or next((block for block in candidates if block.files and block.files[0] == path), None)
+        or candidates[0]
+    )
     chosen.used = True
     return chosen
 
@@ -144,9 +173,9 @@ def _pytest_summary_lines(lines: list[str]) -> list[str]:
 
     Pytest prints the captured output of a test before the summary, so a
     captured line can look like a summary entry and its number can push the
-    real failure out of the entry limit. Only the section after the ``short
-    test summary info`` header holds real failures; a report without that
-    header is parsed as a whole.
+    real failure out of the entry limit. A captured report can hold a
+    summary header of its own, so the last header wins: the report's own
+    summary is the last one it prints.
 
     Args:
         lines: The report lines.
@@ -154,10 +183,38 @@ def _pytest_summary_lines(lines: list[str]) -> list[str]:
     Returns:
         list[str]: The lines to read the summary entries from.
     """
+    summary_start = None
     for index, line in enumerate(lines):
         if PYTEST_SUMMARY_HEADER_RE.match(line.strip()):
-            return lines[index + 1 :]
-    return lines
+            summary_start = index + 1
+    if summary_start is None:
+        return lines
+    return lines[summary_start:]
+
+
+def _split_summary_entry(entry: str) -> tuple[str, str]:
+    """Split a short-summary entry into its node id and its message.
+
+    Pytest writes the node id and only then appends the message after a
+    `` - `` separator. A parameter id may hold a `` - `` of its own, so the
+    separator is read outside the parameter brackets only.
+
+    Args:
+        entry: The summary entry without its status.
+
+    Returns:
+        tuple[str, str]: The node id and the message, which is empty when the
+            entry carries none.
+    """
+    depth = 0
+    for index, char in enumerate(entry):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and entry.startswith(" - ", index):
+            return entry[:index], entry[index + 3 :]
+    return entry, ""
 
 
 def _block_detail(details: list[str]) -> str:
@@ -204,8 +261,9 @@ def parse_pytest_errors(output: str) -> list[str]:
         summary = PYTEST_SUMMARY_RE.match(line.strip())
         if not summary:
             continue
-        test_id, message = summary.group(2), summary.group(3) or ""
-        block = _match_block(blocks=blocks, test_id=test_id)
+        status = summary.group(1)
+        test_id, message = _split_summary_entry(entry=summary.group(2))
+        block = _match_block(blocks=blocks, test_id=test_id, kind="error" if status == "ERROR" else "failed")
         location = block.location if block is not None else None
         detail = _block_detail(details=block.details) if block is not None and block.details else message
         entry = f"{test_id} - {detail[:MAX_ERROR_DETAIL_CHARS]}" if detail else test_id

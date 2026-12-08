@@ -157,17 +157,26 @@ async def run_plan_step(context: Context) -> str | None:
     # a fresh invocation that cannot be attributed must not resume the stale
     # session the previous iteration left behind.
     plan_session_id = context.session_id if resume_plan_session else None
+    fresh_plan_runs = 0
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="plan")
         remove_plan_file(path=plan_file)
 
         resumed_session_id = plan_session_id if resume_plan_session else None
+        if resumed_session_id is None:
+            # A fresh run gets its own title, so the session it creates is the
+            # only one the title can match: an older session of the same task
+            # is never mistaken for the run that just happened.
+            fresh_plan_runs += 1
+            plan_title = f"{context.task.full_title} - plan a{fresh_plan_runs}"
+        else:
+            plan_title = context.task.full_title
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_plan_agent(
             target_path=context.worktree_path,
             task=current_task,
-            task_title=context.task.full_title,
+            task_title=plan_title,
             project_id=context.project.id,
             environment=context.environment,
             session_id=resumed_session_id,
@@ -185,11 +194,14 @@ async def run_plan_step(context: Context) -> str | None:
         # Each plan run is its own session; capture it (resolving the id from the
         # unique title, which also fixes the plan-loop stale-id bug) and mark it
         # primary so sessions.session_id always points at the live plan session.
+        # A resumed run passes its known id, so no title lookup can pick an
+        # older session instead.
         history = await capture_agent_session(
             task_id=context.task.id,
             step="plan",
             target_path=context.worktree_path,
-            task_title=context.task.full_title,
+            task_title=plan_title,
+            session_id=resumed_session_id,
             is_primary=True,
             environment=context.environment,
             invoked_at=invoked_at,

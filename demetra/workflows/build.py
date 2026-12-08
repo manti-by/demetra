@@ -18,6 +18,7 @@ from demetra.services.agents.opencode import (
 from demetra.services.persistence.database import (
     get_primary_agent_session_origin_step,
     increment_review_attempts,
+    promote_agent_session,
     record_session_step,
     reset_review_attempts,
     update_session_step,
@@ -109,7 +110,9 @@ async def run_feature_and_tests_agents(
     plan, so a review or validate comment that asks for a test change reaches the
     agent allowed to make it. ``feedback`` carries first-iteration feedback (such
     as a CodeRabbit review summary) straight to the tests agent without exposing
-    the initial implementation plan to it.
+    the initial implementation plan to it. The feature session only becomes the
+    task's primary session once both agents succeeded, so a failed run is never
+    the session the next run resumes.
 
     Args:
         context: The workflow context.
@@ -250,7 +253,6 @@ async def run_feature_and_tests_agents(
         task_title=context.task.full_title,
         session_id=context.session_id,
         forked=fork,
-        is_primary=is_first_build,
         environment=context.environment,
         invoked_at=invoked_at,
     )
@@ -275,6 +277,11 @@ async def run_feature_and_tests_agents(
                 stderr=stderr,
                 fallback=BuildError,
             )
+
+    # The fork only becomes the primary session once the agents succeeded: a
+    # failed run must not be the session the next run resumes.
+    if is_first_build and history is not None and history.session_id:
+        await promote_agent_session(task_id=context.task.id, session_id=history.session_id)
 
     if history is not None and history.session_id and context.session is not None:
         context.session.session_id = history.session_id
@@ -319,7 +326,7 @@ async def run_build_fix_pass(context: Context) -> bool:
         print_message("Tests skipped after the build: pytest is disabled or not installed.", style="warning")
         return True
     for attempt in range(attempts + 1):
-        has_errors, errors = await run_lint_and_test(
+        result = await run_lint_and_test(
             target_path=context.worktree_path,
             session_id=context.session_id,
             task_id=context.task.id,
@@ -327,9 +334,13 @@ async def run_build_fix_pass(context: Context) -> bool:
             full_suite=True,
             include_lint=False,
         )
-        if not has_errors:
-            print_message("Tests pass after the build.", style="result")
+        if not result.has_errors:
+            if result.ran_pytest:
+                print_message("Tests pass after the build.", style="result")
+            else:
+                print_message("Tests skipped after the build: pytest is disabled or not installed.", style="warning")
             return True
+        errors = result.errors
         if attempt == attempts:
             break
         if not errors:
@@ -367,7 +378,7 @@ async def run_build_fix_pass(context: Context) -> bool:
 
         # The feature repair may already have fixed the failure, so recheck
         # before invoking the tests agent with the stale errors.
-        has_errors, errors = await run_lint_and_test(
+        result = await run_lint_and_test(
             target_path=context.worktree_path,
             session_id=context.session_id,
             task_id=context.task.id,
@@ -375,9 +386,13 @@ async def run_build_fix_pass(context: Context) -> bool:
             full_suite=True,
             include_lint=False,
         )
-        if not has_errors:
-            print_message("Tests pass after the build.", style="result")
+        if not result.has_errors:
+            if result.ran_pytest:
+                print_message("Tests pass after the build.", style="result")
+            else:
+                print_message("Tests skipped after the build: pytest is disabled or not installed.", style="warning")
             return True
+        errors = result.errors
         if not errors:
             errors = "Tests failed with no captured output; inspect the worktree and fix the feature."
 
@@ -565,15 +580,15 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
             print_message(f"Updated project version to {new_version}", style="info")
             is_version_updated = True
 
-        has_errors, lint_result = await run_lint_and_test(
+        lint_result = await run_lint_and_test(
             target_path=context.worktree_path,
             session_id=context.session_id,
             task_id=context.task.id,
             environment=context.environment,
             full_suite=True,
         )
-        if has_errors and lint_result:
-            current_task = lint_result
+        if lint_result.has_errors and lint_result.errors:
+            current_task = lint_result.errors
             rerun_attempts -= 1
             continue
         return

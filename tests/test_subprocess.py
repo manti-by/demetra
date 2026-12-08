@@ -84,6 +84,22 @@ STUBBORN_DETACHED_CHILD_SCRIPT = (
     "time.sleep(120)\n"
 )
 
+EXITED_ROOT_SCRIPT = (
+    "import subprocess, sys\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+    "print(child.pid, flush=True)\n"
+)
+
+SPAWNING_ROOT_SCRIPT = (
+    "import signal, subprocess, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(0.2)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+    "print(child.pid, flush=True)\n"
+    "time.sleep(120)\n"
+)
+
 
 class TestSubprocessService:
     @pytest.fixture
@@ -435,6 +451,45 @@ class TestProcessTreeCleanup:
         cleanup.cancel()
         with pytest.raises(asyncio.CancelledError):
             await cleanup
+
+        assert await _wait_until_gone(pid=child_pid)
+        assert process.returncode is not None
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_kills_a_child_that_outlived_the_root(self):
+        """A child that holds the pipes open keeps the root's group alive."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            EXITED_ROOT_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        child_pid = int(await _read_first_line(process=process))
+        await process.wait()
+
+        await terminate_process_tree(process=process, grace_period=0.1)
+
+        assert await _wait_until_gone(pid=child_pid)
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_kills_a_child_started_during_the_grace_period(self):
+        """A root that ignores SIGTERM can still start a child while it waits."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            SPAWNING_ROOT_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+
+        assert await _read_first_line(process=process) == "ready"
+
+        cleanup = asyncio.ensure_future(terminate_process_tree(process=process, grace_period=0.5))
+        child_pid = int(await _read_first_line(process=process))
+        await cleanup
 
         assert await _wait_until_gone(pid=child_pid)
         assert process.returncode is not None
