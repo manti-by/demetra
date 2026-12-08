@@ -50,6 +50,26 @@ class TestParseRuffErrors:
         assert len(entries) == MAX_ERROR_ENTRIES + 1
         assert entries[-1].startswith("5 more errors omitted")
 
+    def test_keeps_a_diagnostic_with_a_space_in_the_path(self):
+        output = "space dir/file.py:1:8: F401 [*] `os` imported but unused\n"
+
+        assert parse_ruff_errors(output=output) == ["space dir/file.py:1:8: F401 [*] `os` imported but unused"]
+
+    def test_keeps_the_invalid_syntax_diagnostic(self):
+        output = "broken.py:1:12: invalid-syntax: Expected a parameter or the end of the parameter list\n"
+
+        assert parse_ruff_errors(output=output) == [
+            "broken.py:1:12: invalid-syntax: Expected a parameter or the end of the parameter list"
+        ]
+
+    def test_keeps_every_diagnostic_of_a_mixed_report(self):
+        output = (
+            "broken.py:1:12: invalid-syntax: Expected a parameter\n"
+            "space dir/file.py:1:8: F401 [*] `os` imported but unused\n"
+        )
+
+        assert len(parse_ruff_errors(output=output)) == 2
+
 
 class TestParsePytestErrors:
     def test_combines_summary_ids_with_traceback_detail(self):
@@ -129,3 +149,41 @@ FAILED tests/test_a.py::TestA::test_b[1.5] - assert False
         assert parse_pytest_errors(output=output) == [
             "tests/test_a.py::TestA::test_b[1.5] - assert False (at tests/test_a.py:12)"
         ]
+
+    def test_captured_output_before_the_summary_does_not_hide_the_failure(self):
+        diagnostics = "\n".join(f"ERROR diagnostic_{index}" for index in range(MAX_ERROR_ENTRIES))
+        output = f"""\
+=================================== FAILURES ===================================
+__________________________________ test_noisy __________________________________
+tests/test_a.py:7: in test_noisy
+    assert False, "boom"
+E   AssertionError: boom
+E   assert False
+----------------------------- Captured stdout call -----------------------------
+{diagnostics}
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_noisy - AssertionError: boom
+"""
+
+        assert parse_pytest_errors(output=output) == [
+            "tests/test_a.py::test_noisy - AssertionError: boom assert False (at tests/test_a.py:7)"
+        ]
+
+    def test_collection_syntax_error_keeps_the_exception_message(self):
+        output = """\
+=================================== ERRORS ====================================
+____________________ ERROR collecting tests/test_broken.py ____________________
+tests/test_broken.py:1: in <module>
+    def broken(:
+E     File "/tmp/tests/test_broken.py", line 1
+E       def broken(:
+E                  ^
+E   SyntaxError: invalid syntax
+=========================== short test summary info ============================
+ERROR tests/test_broken.py
+"""
+
+        entries = parse_pytest_errors(output=output)
+
+        assert len(entries) == 1
+        assert entries[0].startswith("tests/test_broken.py - SyntaxError: invalid syntax")

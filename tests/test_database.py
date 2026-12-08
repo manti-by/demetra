@@ -17,6 +17,7 @@ from demetra.services.persistence.database import (
     get_connection,
     get_exhausted_session_task_ids,
     get_pending_session_task_ids,
+    get_primary_agent_session_origin_step,
     get_session,
     get_session_history,
     get_session_id_by_task_id,
@@ -486,6 +487,34 @@ class TestAgentSessions:
         await record_agent_invocation(task_id=task_id, step="build", session_id=session_id, usage=None)
 
         assert (await _fetch_agent_sessions(task_id))[session_id]["cursor_input"] == 1000
+
+    @pytest.mark.asyncio
+    async def test_origin_step_survives_a_later_fix_invocation(self):
+        task_id = _unique_task_id()
+        session_id = _unique_session_id()
+        await record_agent_invocation(
+            task_id=task_id, step="build", session_id=session_id, usage=TokenUsage(input=100), is_primary=True
+        )
+
+        await record_agent_invocation(task_id=task_id, step="fix", session_id=session_id, usage=TokenUsage(input=10))
+
+        assert (await _fetch_agent_sessions(task_id))[session_id]["step"] == "fix"
+        assert await get_primary_agent_session_origin_step(task_id=task_id) == "build"
+
+    @pytest.mark.asyncio
+    async def test_origin_step_is_the_step_that_created_the_primary_session(self):
+        task_id = _unique_task_id()
+        await record_agent_invocation(
+            task_id=task_id, step="plan", session_id=_unique_session_id(), usage=TokenUsage(input=100), is_primary=True
+        )
+
+        assert await get_primary_agent_session_origin_step(task_id=task_id) == "plan"
+
+    @pytest.mark.asyncio
+    async def test_origin_step_is_none_without_a_primary_session(self):
+        task_id = _unique_task_id()
+
+        assert await get_primary_agent_session_origin_step(task_id=task_id) is None
 
 
 class TestAgentAttribution:

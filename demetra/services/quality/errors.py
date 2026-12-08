@@ -5,10 +5,17 @@ from dataclasses import dataclass, field
 MAX_ERROR_ENTRIES = 30
 MAX_ERROR_DETAIL_CHARS = 300
 
-RUFF_LINE_RE = re.compile(r"^\S+?:\d+:\d+: [A-Z]+\d+ .+$")
+# Ruff's concise format is one ``path:line:col: CODE message`` line per
+# violation. The path may contain spaces and a syntax error is reported with
+# the ``invalid-syntax`` code, so only the location and the message shape are
+# required: a diagnostic whose code the report does not spell out is still a
+# diagnostic the repair agent has to see.
+RUFF_LINE_RE = re.compile(r"^\S.*?:\d+:\d+: \S.*$")
 PYTEST_SUMMARY_RE = re.compile(r"^(FAILED|ERROR) (.+?)(?: - (.*))?$")
+PYTEST_SUMMARY_HEADER_RE = re.compile(r"^=+ short test summary info =+$")
 PYTEST_BLOCK_HEADER_RE = re.compile(r"^_{3,} (?:ERROR at (?:setup|teardown) of |(ERROR collecting) )?(.+?) _{3,}$")
 PYTEST_LOCATION_RE = re.compile(r"^(\S+\.py):(\d+): ")
+PYTEST_EXCEPTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure|Failed|Exit|Interrupt)\b")
 
 
 @dataclass
@@ -41,6 +48,10 @@ def _limit_entries(entries: list[str]) -> list[str]:
 
 def parse_ruff_errors(output: str) -> list[str]:
     """Extract the violations from a ruff concise report without an LLM.
+
+    Every diagnostic line is kept, including the forms a strict code pattern
+    rejects (a path with spaces, the ``invalid-syntax`` code), so a report
+    never loses a diagnostic to a partial parse.
 
     Args:
         output: The raw ``ruff check --output-format=concise`` output.
@@ -128,12 +139,56 @@ def _match_block(blocks: list[_PytestBlock], test_id: str) -> _PytestBlock | Non
     return chosen
 
 
+def _pytest_summary_lines(lines: list[str]) -> list[str]:
+    """Return the report lines that hold the short test summary.
+
+    Pytest prints the captured output of a test before the summary, so a
+    captured line can look like a summary entry and its number can push the
+    real failure out of the entry limit. Only the section after the ``short
+    test summary info`` header holds real failures; a report without that
+    header is parsed as a whole.
+
+    Args:
+        lines: The report lines.
+
+    Returns:
+        list[str]: The lines to read the summary entries from.
+    """
+    for index, line in enumerate(lines):
+        if PYTEST_SUMMARY_HEADER_RE.match(line.strip()):
+            return lines[index + 1 :]
+    return lines
+
+
+def _block_detail(details: list[str]) -> str:
+    """Join a block's lines into one detail within the character budget.
+
+    The exception message is the actionable part of the block: pytest prints
+    it first for a test failure and last for a collection error, and the
+    summary line of a collection error carries no message of its own. It is
+    kept first, so a truncated detail still names the exception.
+
+    Args:
+        details: The block's lines.
+
+    Returns:
+        str: The detail, at most ``MAX_ERROR_DETAIL_CHARS`` characters.
+    """
+    index = next((i for i, line in enumerate(details) if PYTEST_EXCEPTION_RE.match(line)), None)
+    if index is None:
+        return " ".join(details)[:MAX_ERROR_DETAIL_CHARS]
+    parts = [details[index], *details[:index], *details[index + 1 :]]
+    return " ".join(parts)[:MAX_ERROR_DETAIL_CHARS]
+
+
 def parse_pytest_errors(output: str) -> list[str]:
     """Extract the failing tests from a pytest report without an LLM.
 
     Reads the ``FAILED``/``ERROR`` short-summary lines for the test ids and, when
     the matching short-traceback block is present, adds its failing location and
     error detail, because the summary line is truncated to the terminal width.
+    Only the short-summary section is read for the entries: the captured output
+    a test printed before it can look like a failure line.
 
     Args:
         output: The raw pytest output of a run with ``--tb=short``.
@@ -145,14 +200,14 @@ def parse_pytest_errors(output: str) -> list[str]:
     lines = output.splitlines()
     blocks = _pytest_blocks(lines=lines)
     entries: list[str] = []
-    for line in lines:
+    for line in _pytest_summary_lines(lines=lines):
         summary = PYTEST_SUMMARY_RE.match(line.strip())
         if not summary:
             continue
         test_id, message = summary.group(2), summary.group(3) or ""
         block = _match_block(blocks=blocks, test_id=test_id)
         location = block.location if block is not None else None
-        detail = " ".join(block.details[:3]) if block is not None and block.details else message
+        detail = _block_detail(details=block.details) if block is not None and block.details else message
         entry = f"{test_id} - {detail[:MAX_ERROR_DETAIL_CHARS]}" if detail else test_id
         entries.append(f"{entry} (at {location})" if location else entry)
     return _limit_entries(entries=entries)

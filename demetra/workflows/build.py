@@ -16,7 +16,7 @@ from demetra.services.agents.opencode import (
     opencode_tests_fix_agent,
 )
 from demetra.services.persistence.database import (
-    get_primary_agent_session_step,
+    get_primary_agent_session_origin_step,
     increment_review_attempts,
     record_session_step,
     reset_review_attempts,
@@ -130,10 +130,13 @@ async def run_feature_and_tests_agents(
             signature, or a run exhausts its retry budget.
         BuildError: When either agent exits with an unclassified error.
     """
+    # The decision uses the step that created the primary session, not its
+    # current step: a feature repair records ``fix`` on the build session, and
+    # a mutable step would fork that session again on the next review batch.
     fork = (
         is_first_build
         and bool(context.session_id)
-        and await get_primary_agent_session_step(task_id=context.task.id) != "build"
+        and await get_primary_agent_session_origin_step(task_id=context.task.id) != "build"
     )
     invoked_at = int(time.time() * 1000)
     tests_title = f"{context.task.full_title} - tests"

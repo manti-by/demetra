@@ -29,11 +29,13 @@ async def _extract_errors(
 ) -> str:
     """Return the cleaned errors for the build agent, or the capped raw output.
 
-    The errors are parsed deterministically first; the LLM extractor only runs
-    when the output has no recognizable format. The extraction never hides the failures: when the LLM call fails or
-    returns nothing, the raw tool output is passed through, capped to the same
-    window ``extract_errors`` reads (head for ruff, tail for pytest) so an
-    unbounded log never becomes the agent prompt.
+    The errors are parsed deterministically first: the pytest parser reads only
+    the short-summary section, so the captured output a test printed cannot
+    hide the real failure. The LLM extractor only runs when the output has no
+    recognizable format. The extraction never hides the failures: when the LLM
+    call fails or returns nothing, the raw tool output is passed through, capped
+    to the same window ``extract_errors`` reads (head for ruff, tail for pytest)
+    so an unbounded log never becomes the agent prompt.
 
     Args:
         raw_output: The raw ruff or pytest output.

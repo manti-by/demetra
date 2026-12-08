@@ -2166,22 +2166,37 @@ async def record_agent_invocation(
     return history
 
 
-async def get_primary_agent_session_step(*, task_id: str) -> str | None:
-    """Return the workflow step that created the task's primary agent session.
+async def get_primary_agent_session_origin_step(*, task_id: str) -> str | None:
+    """Return the step that created the task's primary agent session.
+
+    ``agent_sessions.step`` names the last invocation recorded for the
+    session, so a feature repair rewrites a build session's step to ``fix``.
+    The first invocation row of the session is stable and names the step that
+    created it, which is what tells a plan session from an already-built one.
 
     Args:
         task_id: The Linear task identifier.
 
     Returns:
-        str | None: The step of the primary session (``plan`` or ``build``), or
-            None when the task has no primary session.
+        str | None: The step that created the primary session (``plan`` or
+            ``build``), or None when the task has no primary session or no
+            recorded invocation.
     """
     async with get_connection() as connection:
-        result = await connection.execute(
-            select(agent_sessions.c.step).where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.is_primary))
+        primary = await connection.execute(
+            select(agent_sessions.c.id).where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.is_primary))
         )
-        row = result.fetchone()
-    return row.step if row is not None else None
+        row = primary.fetchone()
+        if row is None:
+            return None
+        result = await connection.execute(
+            select(session_history.c.step)
+            .where(session_history.c.agent_session_id == row.id)
+            .order_by(session_history.c.created_at.asc())
+            .limit(1)
+        )
+        origin = result.fetchone()
+    return origin.step if origin is not None else None
 
 
 async def invalidate_agent_sessions(task_id: str) -> None:

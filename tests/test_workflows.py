@@ -28,6 +28,7 @@ from demetra.library.models import (
     Project,
     Session,
     SessionEnvironment,
+    SessionHistory,
     TokenUsage,
 )
 from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS, RESEARCH_HEADER_STRING
@@ -1112,6 +1113,142 @@ class TestWorkflowPlanLoop:
         assert "Resolved Answers" in plan_calls[1]
 
     @pytest.mark.asyncio
+    async def test_plan_loop_resumes_the_session_of_the_current_iteration(
+        self,
+        faker,
+        mock_plan_loop_base,
+        mock_run_resolve_step,
+        mock_max_plan_attempts_3,
+    ):
+        (
+            mock_plan_agent,
+            mock_read_plan_file,
+            mock_extract_questions,
+            mock_save_session,
+        ) = mock_plan_loop_base
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            plan_loop=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=Session(
+                task_id="TASK-1",
+                session_id="ses-stale",
+                build_plan="",
+                posted_to_linear=False,
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+        )
+
+        mock_plan_agent.return_value = (0, "Plan\n## Implementation Plan\ncontent", None)
+        mock_read_plan_file.side_effect = ["build plan v1", "build plan v2"]
+        mock_extract_questions.side_effect = [["How does X work?"], []]
+        mock_run_resolve_step.return_value = "resolved answers"
+        mock_save_session.return_value = context.session
+
+        with patch(
+            "demetra.workflows.plan.capture_agent_session",
+            new_callable=AsyncMock,
+            return_value=SessionHistory(
+                id=str(uuid4()),
+                session_id="ses-new",
+                step="plan",
+                created_at=datetime.now().isoformat(),
+                task_id="TASK-1",
+            ),
+        ):
+            result = await run_plan_step(context)
+
+        assert result == "build plan v2"
+        assert mock_plan_agent.await_count == 2
+        assert mock_plan_agent.await_args_list[0].kwargs["session_id"] is None
+        assert mock_plan_agent.await_args_list[1].kwargs["session_id"] == "ses-new"
+
+    @pytest.mark.asyncio
+    async def test_plan_loop_starts_fresh_when_the_capture_fails(
+        self,
+        faker,
+        mock_plan_loop_base,
+        mock_run_resolve_step,
+        mock_max_plan_attempts_3,
+    ):
+        (
+            mock_plan_agent,
+            mock_read_plan_file,
+            mock_extract_questions,
+            mock_save_session,
+        ) = mock_plan_loop_base
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            plan_loop=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=Session(
+                task_id="TASK-1",
+                session_id="ses-stale",
+                build_plan="",
+                posted_to_linear=False,
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+        )
+
+        mock_plan_agent.return_value = (0, "Plan\n## Implementation Plan\ncontent", None)
+        mock_read_plan_file.side_effect = ["build plan v1", "build plan v2"]
+        mock_extract_questions.side_effect = [["How does X work?"], []]
+        mock_run_resolve_step.return_value = "resolved answers"
+        mock_save_session.return_value = context.session
+
+        result = await run_plan_step(context)
+
+        assert result == "build plan v2"
+        assert mock_plan_agent.await_count == 2
+        assert mock_plan_agent.await_args_list[1].kwargs["session_id"] is None
+
+    @pytest.mark.asyncio
     async def test_plan_loop_max_attempts_raises(
         self,
         faker,
@@ -1573,11 +1710,11 @@ class TestWorkflowBuild:
         assert call_kwargs["fork"] is False
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("primary_step", "expected_fork"), [("plan", True), ("build", False), (None, True)])
+    @pytest.mark.parametrize(("origin_step", "expected_fork"), [("plan", True), ("build", False), (None, True)])
     async def test_run_build_step_forks_only_a_plan_session(
         self,
         faker,
-        primary_step,
+        origin_step,
         expected_fork,
         mock_build_agent,
         mock_run_review_agents,
@@ -1628,9 +1765,9 @@ class TestWorkflowBuild:
         mock_user_input.return_value = ("1", None)
 
         with patch(
-            "demetra.workflows.build.get_primary_agent_session_step",
+            "demetra.workflows.build.get_primary_agent_session_origin_step",
             new_callable=AsyncMock,
-            return_value=primary_step,
+            return_value=origin_step,
         ):
             await run_build_step("test build plan", context)
 

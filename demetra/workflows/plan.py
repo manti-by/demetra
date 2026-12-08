@@ -113,6 +113,9 @@ async def run_plan_step(context: Context) -> str | None:
     Iterates the plan agent, reads and saves the build plan file, records
     session token history, and resolves open questions either automatically
     (plan loop / resolve agent), via Linear comments, or through user input.
+    The loop resumes the session of the current iteration: a fresh invocation
+    that cannot be attributed starts fresh again instead of resuming the
+    stored session of an earlier one.
 
     Args:
         context: The workflow context.
@@ -150,11 +153,16 @@ async def run_plan_step(context: Context) -> str | None:
     plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
     resume_plan_session = bool(answer_ids)
+    # The session of the current invocation, tracked apart from the stored one:
+    # a fresh invocation that cannot be attributed must not resume the stale
+    # session the previous iteration left behind.
+    plan_session_id = context.session_id if resume_plan_session else None
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="plan")
         remove_plan_file(path=plan_file)
 
+        resumed_session_id = plan_session_id if resume_plan_session else None
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_plan_agent(
             target_path=context.worktree_path,
@@ -162,7 +170,7 @@ async def run_plan_step(context: Context) -> str | None:
             task_title=context.task.full_title,
             project_id=context.project.id,
             environment=context.environment,
-            session_id=context.session_id if resume_plan_session else None,
+            session_id=resumed_session_id,
             plan_file=plan_file,
         )
         if exit_code != 0:
@@ -186,6 +194,10 @@ async def run_plan_step(context: Context) -> str | None:
             environment=context.environment,
             invoked_at=invoked_at,
         )
+        # A captured session is the one this invocation used; a resumed run
+        # keeps its session even when the capture fails, but a fresh run that
+        # cannot be attributed has no session to resume.
+        plan_session_id = (history.session_id if history is not None else None) or resumed_session_id
         if history is not None and history.session_id and context.session is not None:
             context.session.session_id = history.session_id
 
@@ -252,7 +264,7 @@ async def run_plan_step(context: Context) -> str | None:
                 "and re-emit the Implementation Plan section."
             )
             test_plan_task = f"{test_plan_task}\n\n{resolved_answers}"
-            resume_plan_session = bool(context.session_id)
+            resume_plan_session = bool(plan_session_id)
             continue
 
         if context.auto_mode:
