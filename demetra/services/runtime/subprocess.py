@@ -18,6 +18,7 @@ from demetra.settings import OS_ENV_PROJECT_OPTINS, SUBPROCESS_READ_LIMIT, SUBPR
 TERMINATION_GRACE_PERIOD = 5.0
 TERMINATION_CONFIRM_TIMEOUT = 5.0
 TERMINATION_POLL_INTERVAL = 0.05
+TERMINATION_QUIESCE_ROUNDS = 3
 
 
 def filter_os_env(project_id: str | None = None) -> dict[str, str]:
@@ -371,6 +372,45 @@ def _stop_root_process(process: asyncio.subprocess.Process) -> None:
         return
 
 
+def _stop_process(pid: int) -> None:
+    """Stop a process so it cannot start further children."""
+    try:
+        os.kill(pid, signal.SIGSTOP)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+
+
+def _quiesce_process_tree(pids: set[int], pgids: set[int], root_pid: int) -> tuple[set[int], set[int]]:
+    """Stop the tree below the root so that it cannot grow any further.
+
+    A stopped process cannot fork, so a tree whose every member is stopped
+    cannot start a new child. The scan is repeated until it finds no member
+    that was not stopped yet, so a child that was created while the tree was
+    being stopped is caught as well.
+
+    Args:
+        pids: The pids known to belong to the tree.
+        pgids: The process-group ids known to belong to the tree.
+        root_pid: The pid of the root process.
+
+    Returns:
+        tuple[set[int], set[int]]: The pids and the group ids of the stopped
+            tree, including the ones the scan found.
+    """
+    known = set(pids)
+    groups = set(pgids)
+    for _ in range(TERMINATION_QUIESCE_ROUNDS):
+        for pid in known:
+            _stop_process(pid=pid)
+        fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=root_pid)
+        groups |= fresh_pgids
+        new_pids = fresh_pids - known
+        known |= fresh_pids
+        if not new_pids:
+            break
+    return known, groups
+
+
 async def terminate_process_tree(
     process: asyncio.subprocess.Process,
     grace_period: float | None = None,
@@ -388,10 +428,12 @@ async def terminate_process_tree(
     is only signalled while its id was not recycled by another process.
 
     A root that ignored SIGTERM can start children while the grace period
-    runs, so it is stopped before the escalation: a stopped process cannot
-    fork, and the fresh snapshot taken after the stop then sees every child it
-    started. The captured groups are killed and re-checked until they are
-    gone.
+    runs, so the root is stopped before the escalation and the tree below it
+    is stopped with it: a stopped process cannot fork, so the fresh scan
+    taken after the stop sees every child the tree started. The scan only
+    runs while the root is alive, because a reaped root's pid can already
+    belong to another process. The captured groups are killed and re-checked
+    until they are gone.
 
     The cleanup bounds what it can reach: a child that was reparented before
     the first snapshot and left the root's group is not found, and the
@@ -424,9 +466,15 @@ async def terminate_process_tree(
         cancelled = True
 
     _stop_root_process(process=process)
-    fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=process.pid)
-    descendant_pids |= fresh_pids
-    descendant_pgids |= fresh_pgids
+    if process.returncode is None:
+        # The root cannot fork while it is stopped, and neither can the
+        # descendants it already started: the whole tree is quiesced before
+        # the final scan, so a child created during the grace period is found
+        # and stopped too. The scan only runs while the root is alive, because
+        # a reaped root's pid can already belong to another process.
+        descendant_pids, descendant_pgids = _quiesce_process_tree(
+            pids=descendant_pids, pgids=descendant_pgids, root_pid=process.pid
+        )
 
     _signal_root_process(process=process, sig=signal.SIGKILL, root_pgid=root_pgid)
     signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)

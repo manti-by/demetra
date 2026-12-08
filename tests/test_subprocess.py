@@ -1,5 +1,7 @@
 import asyncio
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -10,6 +12,7 @@ import pytest
 from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
+    _quiesce_process_tree,
     build_subprocess_env,
     collect_descendant_processes,
     filter_os_env,
@@ -62,6 +65,24 @@ async def _read_first_line(process: asyncio.subprocess.Process) -> str:
     return (await process.stdout.readline()).decode().strip()
 
 
+def _process_state(pid: int) -> str:
+    """Return the state letter of a process, ``T`` while it is stopped."""
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.exists():
+        return stat_path.read_text().rsplit(")", 1)[1].split()[0]
+    completed = subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return completed.stdout.strip()
+
+
+async def _wait_until_stopped(pid: int, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _process_state(pid).startswith("T"):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
 DETACHED_CHILD_SCRIPT = (
     "import subprocess, sys, time\n"
     "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
@@ -95,6 +116,20 @@ SPAWNING_ROOT_SCRIPT = (
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
     "print('ready', flush=True)\n"
     "time.sleep(0.2)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+    "print(child.pid, flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+STUBBORN_CHILD_SCRIPT = (
+    "import signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+STUBBORN_ROOT_WITH_CHILD_SCRIPT = (
+    "import subprocess, sys, time\n"
     "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
     "print(child.pid, flush=True)\n"
     "time.sleep(120)\n"
@@ -492,6 +527,72 @@ class TestProcessTreeCleanup:
         await cleanup
 
         assert await _wait_until_gone(pid=child_pid)
+        assert process.returncode is not None
+
+    @pytest.mark.asyncio
+    async def test_the_quiesce_stops_the_descendants_so_they_cannot_fork(self):
+        """A stopped descendant cannot start a child of its own."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            STUBBORN_ROOT_WITH_CHILD_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        child_pid = int(await _read_first_line(process=process))
+
+        pids, _pgids = _quiesce_process_tree(pids={child_pid}, pgids=set(), root_pid=process.pid)
+
+        assert pids == {child_pid}
+        assert await _wait_until_stopped(pid=child_pid)
+
+        os.kill(child_pid, signal.SIGKILL)
+        os.kill(process.pid, signal.SIGKILL)
+        await process.wait()
+
+    @pytest.mark.asyncio
+    async def test_the_fresh_scan_is_skipped_when_the_root_exited(self):
+        """A reaped root's pid can already belong to another process."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            EXITED_ROOT_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        child_pid = int(await _read_first_line(process=process))
+        await process.wait()
+
+        with patch(
+            "demetra.services.runtime.subprocess.collect_descendant_processes",
+            wraps=collect_descendant_processes,
+        ) as mock_scan:
+            await terminate_process_tree(process=process, grace_period=0.1)
+
+        assert mock_scan.call_count == 1
+        assert await _wait_until_gone(pid=child_pid)
+
+    @pytest.mark.asyncio
+    async def test_the_fresh_scan_runs_while_the_root_is_alive(self):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            STUBBORN_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        await _read_first_line(process=process)
+
+        with patch(
+            "demetra.services.runtime.subprocess.collect_descendant_processes",
+            wraps=collect_descendant_processes,
+        ) as mock_scan:
+            await terminate_process_tree(process=process, grace_period=0.1)
+
+        assert mock_scan.call_count > 1
         assert process.returncode is not None
 
 
