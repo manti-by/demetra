@@ -56,7 +56,14 @@ class TestProcessGroupWorker:
         )
         detached_pid = int(await _read_first_line(process=horse))
         connection = Redis.from_url(url="redis://localhost:6379")
-        worker = ProcessGroupWorker(queues=[Queue(name="default", connection=connection)], connection=connection)
+        # ``prepare_for_work=False`` skips the CLIENT SETNAME handshake, so the
+        # test needs no Redis server: only the process-group cleanup of the
+        # hard stop is under test here.
+        worker = ProcessGroupWorker(
+            queues=[Queue(name="default", connection=connection)],
+            connection=connection,
+            prepare_for_work=False,
+        )
         worker._horse_pid = horse.pid
 
         worker.kill_horse(sig=signal.SIGKILL)
