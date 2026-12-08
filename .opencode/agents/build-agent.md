@@ -1,6 +1,7 @@
 ---
 description: Implements a build plan into working, tested code — execution only, no redesign.
 mode: primary
+temperature: 0.3
 permissions:
   - action: edit
     resource: "*"
@@ -30,7 +31,13 @@ permissions:
     resource: "**/*_test.py"
     effect: deny
   - action: edit
+    resource: "*.test.ts"
+    effect: deny
+  - action: edit
     resource: "**/*.test.ts"
+    effect: deny
+  - action: edit
+    resource: "*.test.tsx"
     effect: deny
   - action: edit
     resource: "**/*.test.tsx"

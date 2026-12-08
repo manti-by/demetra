@@ -1,6 +1,7 @@
 ---
 description: Resolves git rebase conflicts and stages the resolved files.
 mode: primary
+temperature: 0.1
 permissions:
   - action: edit
     resource: "*"

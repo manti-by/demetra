@@ -1406,6 +1406,9 @@ async def update_session_research_report(task_id: str, research_report: str) -> 
 async def update_session_test_plan(task_id: str, test_plan: str | None) -> bool:
     """Store or clear a session's test plan.
 
+    Clearing the plan also resets ``test_plan_posted``, so the next generated
+    plan is posted to the ticket instead of being skipped as already posted.
+
     Args:
         task_id: The task identifier.
         test_plan: The test plan markdown to store, or None to clear the plan
@@ -1415,21 +1418,11 @@ async def update_session_test_plan(task_id: str, test_plan: str | None) -> bool:
         bool: True when a session row was updated, False when no session matched.
     """
     now = datetime.now(UTC)
+    values: dict[str, object] = {"test_plan": test_plan, "updated_at": now}
+    if test_plan is None:
+        values["test_plan_posted"] = False
     async with get_connection() as connection:
-        result = await connection.execute(
-            text(
-                """
-                UPDATE sessions
-                SET test_plan = :test_plan, updated_at = :updated_at
-                WHERE task_id = :task_id
-                """
-            ),
-            {
-                "task_id": task_id,
-                "test_plan": test_plan,
-                "updated_at": now,
-            },
-        )
+        result = await connection.execute(sessions.update().where(sessions.c.task_id == task_id).values(**values))
         await connection.commit()
         return getattr(result, "rowcount", 0) > 0
 

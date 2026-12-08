@@ -71,6 +71,7 @@ async def run_lint_and_test(
     environment: SessionEnvironment | None = None,
     full_suite: bool = False,
     step: str | None = None,
+    include_lint: bool = True,
 ) -> tuple[bool, str | None]:
     """Run the optional ruff and pytest steps over a project directory.
 
@@ -88,13 +89,15 @@ async def run_lint_and_test(
         full_suite: Run the whole pytest suite instead of only the last failures.
         step: Optional session status to report instead of ``lint`` or ``test``,
             used by the merge and rebase workflows.
+        include_lint: Run the ruff step before pytest; False runs only pytest.
 
     Returns:
         tuple[bool, str | None]: Whether a step failed, and the failure
             output when one did.
     """
     if (
-        await is_package_installed(target_path=target_path, package_name="ruff", environment=environment)
+        include_lint
+        and await is_package_installed(target_path=target_path, package_name="ruff", environment=environment)
         and FEATURES["is_ruff_enabled"]
     ):
         print_message("Running RUFF linter", style="heading")

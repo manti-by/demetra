@@ -1,6 +1,7 @@
 ---
 description: Validates Linear tickets against wiki and web sources and produces a research report.
 mode: primary
+temperature: 0.5
 permissions:
   - action: edit
     resource: "*"

@@ -93,6 +93,7 @@ function SessionArtifactsInner(
   const closeTestModal = useCallback(() => setTestModalOpen(false), []);
 
   useEffect(() => {
+    setTestModalOpen(false);
     setHistoryOpen(false);
     setHistoryFocusStep(null);
     setHistoryData(null);

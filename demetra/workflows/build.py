@@ -258,8 +258,10 @@ async def run_feature_and_tests_agents(
 async def run_build_fix_pass(context: Context) -> bool:
     """Run the suite after the concurrent build and fix failing tests.
 
-    Runs the test suite, extracts the actionable errors, and re-invokes the
-    feature agent with them. The feature agent only changes feature code: a test
+    Runs only the test suite, not ruff: neither fix agent may fix style in a
+    test file, so lint errors are left to the main loop's lint step, whose
+    feedback reaches the tests agent too. Extracts the actionable errors and
+    re-invokes the feature agent with them. The feature agent only changes feature code: a test
     that is itself wrong is corrected by the tests agent, whose policy permits a
     correction but never a weakened, skipped or deleted test. Repeats up to
     ``MAX_ATTEMPTS["build_fix"]`` times and rechecks after the last fix. Budget
@@ -285,6 +287,7 @@ async def run_build_fix_pass(context: Context) -> bool:
             task_id=context.task.id,
             environment=context.environment,
             full_suite=True,
+            include_lint=False,
         )
         if not has_errors:
             print_message("Tests pass after the build.", style="result")

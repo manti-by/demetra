@@ -1,6 +1,6 @@
 import time
 
-from demetra.library.exceptions import PlanError
+from demetra.library.exceptions import AgentFailureError, LinearError, PlanError
 from demetra.library.models import Context
 from demetra.services.agents.opencode import (
     TEST_PLAN_HEADER_STRING,
@@ -104,7 +104,13 @@ async def _post_test_plan(context: Context, test_plan: str) -> None:
         print_message("Test plan already posted, skipping.", style="info")
         return
 
-    if await notify_message(context=context, body=test_plan, kind="comment"):
+    try:
+        posted = await notify_message(context=context, body=test_plan, kind="comment")
+    except LinearError as e:
+        print_message(f"Failed to post the test plan to the ticket: {e}, continuing.", style="warning")
+        return
+
+    if posted:
         await mark_session_test_plan_posted(task_id=context.task.id)
         if context.session is not None:
             context.session.test_plan_posted = True
@@ -121,27 +127,28 @@ async def run_test_plan_step(context: Context, task: str | None = None) -> str |
     test-plan artifact file. Any plan from an earlier run is cleared first, so a
     failed regeneration cannot leave the build reading specifications that
     belong to a previous build plan. The plan is persisted on the session and
-    posted as a ticket comment exactly once: a retry sees the posted flag and
-    does not re-post.
+    posted as a ticket comment once. Clearing the old plan also resets the
+    posted flag, so a regenerated plan is posted instead of being skipped. The test plan is optional: a failing
+    test-plan agent is logged and the build falls back to the solo agent.
 
     Args:
         context: The workflow context.
         task: Optional task text for the agent; defaults to the ticket text.
 
     Returns:
-        str | None: The persisted test plan, or None when the agent produced
-            nothing after all attempts.
-
-    Raises:
-        AgentFailureError: When the test-plan agent's output matches a known
-            failure signature.
-        PlanError: When the test-plan agent exits with an unclassified error.
+        str | None: The persisted test plan, or None when the agent failed or
+            produced nothing after all attempts.
     """
     if context.session is not None:
         context.session.test_plan = None
+        context.session.test_plan_posted = False
     await update_session_test_plan(task_id=context.task.id, test_plan=None)
 
-    test_plan = await _run_test_plan_agent(context=context, task=task or context.task.text)
+    try:
+        test_plan = await _run_test_plan_agent(context=context, task=task or context.task.text)
+    except (AgentFailureError, PlanError) as e:
+        print_message(f"Test-plan agent failed: {e}; continuing without a test plan.", style="warning")
+        return None
     if test_plan is None:
         print_message("Test-plan agent produced no plan after all attempts.", style="error")
         return None
