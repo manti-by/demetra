@@ -41,6 +41,9 @@ permissions:
   - action: edit
     resource: "**/*.test.tsx"
     effect: allow
+  - action: edit
+    resource: "demetra/**"
+    effect: deny
   - action: shell
     resource: "*"
     effect: allow

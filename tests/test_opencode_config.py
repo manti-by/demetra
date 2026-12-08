@@ -196,3 +196,31 @@ class TestDockerProviderCredentialsMount:
         entrypoint = (REPO_ROOT / "configs" / "docker-entrypoint.sh").read_text(encoding="utf-8")
 
         assert "-path /home/demetra/.config/opencode/providers.json" in entrypoint
+
+
+class TestContextLimitClamp:
+    def test_clamps_only_windows_above_the_limit(self, tmp_path):
+        module = _load_derive_module()
+        source = tmp_path / "providers.json"
+        source.write_text(
+            json.dumps(
+                {
+                    "provider": {
+                        "p": {
+                            "models": {
+                                "big": {"limit": {"context": 1_000_000, "output": 1}},
+                                "small": {"limit": {"context": 64_000, "output": 1}},
+                                "none": {"name": "no limit"},
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        models = module.derive_config(source=source, context_limit=200_000)["provider"]["p"]["models"]
+
+        assert models["big"]["limit"] == {"context": 200_000, "output": 1}
+        assert models["small"]["limit"]["context"] == 64_000
+        assert models["none"] == {"name": "no limit"}

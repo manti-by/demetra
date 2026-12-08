@@ -4,6 +4,7 @@ import time
 from demetra.library.exceptions import BuildError, InfiniteLoopError
 from demetra.library.models import Context, SessionHistory
 from demetra.services.agents.opencode import (
+    FEEDBACK_POLICY,
     agent_failure_error,
     capture_agent_session,
     get_opencode_session_tokens,
@@ -15,6 +16,7 @@ from demetra.services.agents.opencode import (
     opencode_tests_fix_agent,
 )
 from demetra.services.persistence.database import (
+    get_primary_agent_session_step,
     increment_review_attempts,
     record_session_step,
     reset_review_attempts,
@@ -23,8 +25,9 @@ from demetra.services.persistence.database import (
 from demetra.services.runtime.flow import user_input
 from demetra.services.runtime.project import bump_project_version
 from demetra.services.runtime.tui import print_message
+from demetra.services.runtime.utils import is_package_installed
 from demetra.services.vcs.git import git_add_all
-from demetra.settings import CONTEXT_COMPACTION_THRESHOLD, MAX_ATTEMPTS
+from demetra.settings import CONTEXT_COMPACTION_THRESHOLD, FEATURES, MAX_ATTEMPTS
 from demetra.workflows.lint import run_lint_and_test
 from demetra.workflows.review import run_review_agents
 from demetra.workflows.validate import run_validate_agent
@@ -87,7 +90,7 @@ async def check_and_compact_context(context: Context, context_tokens: int | None
 
 
 async def run_feature_and_tests_agents(
-    context: Context, build_plan: str, is_first_build: bool
+    context: Context, build_plan: str, is_first_build: bool, feedback: str | None = None
 ) -> SessionHistory | None:
     """Run the feature-code and tests agents concurrently on one worktree.
 
@@ -104,13 +107,19 @@ async def run_feature_and_tests_agents(
     test files and the regular build agent still never writes them. On a later
     iteration the tests agent receives the active feedback on top of the test
     plan, so a review or validate comment that asks for a test change reaches the
-    agent allowed to make it.
+    agent allowed to make it. ``feedback`` carries first-iteration feedback (such
+    as a CodeRabbit review summary) straight to the tests agent without exposing
+    the initial implementation plan to it.
 
     Args:
         context: The workflow context.
         build_plan: The plan fed to the feature agent.
         is_first_build: Whether this is the first build iteration, which forks
-            the plan session once.
+            the plan session once. A primary session that is already a build
+            session (a rerun or commit retry) is resumed instead of re-forked,
+            so fork chains never nest.
+        feedback: Optional first-iteration feedback to hand to the tests agent
+            alongside the test plan.
 
     Returns:
         SessionHistory | None: The feature agent's captured invocation, or None
@@ -121,10 +130,16 @@ async def run_feature_and_tests_agents(
             signature, or a run exhausts its retry budget.
         BuildError: When either agent exits with an unclassified error.
     """
-    fork = is_first_build and bool(context.session_id)
+    fork = (
+        is_first_build
+        and bool(context.session_id)
+        and await get_primary_agent_session_step(task_id=context.task.id) != "build"
+    )
     invoked_at = int(time.time() * 1000)
     tests_title = f"{context.task.full_title} - tests"
     test_plan = context.session.test_plan if context.session is not None else None
+    if not is_first_build:
+        build_plan = f"{build_plan}{FEEDBACK_POLICY}"
 
     if not test_plan:
         # Without a test plan there is nothing for the dedicated tests agent to
@@ -168,7 +183,13 @@ async def run_feature_and_tests_agents(
     # On a later iteration the feature agent receives the review, validate or
     # lint feedback; the tests agent receives the same feedback on top of the
     # test plan so test-file changes reach the only agent allowed to make them.
-    tests_task = test_plan if is_first_build else f"{test_plan}\n\nFeedback to apply to the tests:\n{build_plan}"
+    # On the first iteration an explicit ``feedback`` value (such as a
+    # CodeRabbit summary) also reaches the tests agent, while the initial
+    # implementation plan stays out of its prompt.
+    tests_feedback = feedback if is_first_build else build_plan
+    tests_task = test_plan
+    if tests_feedback:
+        tests_task = f"{test_plan}\n\nFeedback to apply to the tests:\n{tests_feedback}"
     futures = {
         "build-agent": asyncio.ensure_future(
             opencode_build_agent(
@@ -200,7 +221,9 @@ async def run_feature_and_tests_agents(
     finally:
         # ``asyncio.wait`` does not cancel the tasks it leaves pending, so a
         # cancelled parent would let an agent run on after the build exits.
-        # Cancel and join every task before the cancellation propagates.
+        # Cancel and join every task before the cancellation propagates;
+        # run_command kills each agent's process group so the shell commands it
+        # started cannot keep writing to the worktree after the join.
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -260,10 +283,14 @@ async def run_build_fix_pass(context: Context) -> bool:
 
     Runs only the test suite, not ruff: neither fix agent may fix style in a
     test file, so lint errors are left to the main loop's lint step, whose
-    feedback reaches the tests agent too. Extracts the actionable errors and
-    re-invokes the feature agent with them. The feature agent only changes feature code: a test
-    that is itself wrong is corrected by the tests agent, whose policy permits a
-    correction but never a weakened, skipped or deleted test. Repeats up to
+    feedback reaches the tests agent too. When pytest is disabled or not
+    installed the checks are reported as skipped instead of claimed as passed.
+    Extracts the actionable errors and re-invokes the feature agent with them.
+    The feature agent only changes feature code: a test that is itself wrong is
+    corrected by the tests agent, whose policy permits a correction but never a
+    weakened, skipped or deleted test. The suite is rechecked after the feature
+    repair, so the tests agent is skipped when the repair already fixed the
+    failure and otherwise receives the refreshed errors. Repeats up to
     ``MAX_ATTEMPTS["build_fix"]`` times and rechecks after the last fix. Budget
     exhaustion is reported but does not abort the workflow; the caller's
     validate/review/lint loop continues.
@@ -272,7 +299,8 @@ async def run_build_fix_pass(context: Context) -> bool:
         context: The workflow context.
 
     Returns:
-        bool: True when the suite passes, False when the fix budget is spent.
+        bool: True when the suite passes or the check is skipped, False when
+            the fix budget is spent.
 
     Raises:
         AgentFailureError: When either fix agent's output matches a known
@@ -280,6 +308,12 @@ async def run_build_fix_pass(context: Context) -> bool:
         BuildError: When either fix agent exits with an unclassified error.
     """
     attempts = MAX_ATTEMPTS["build_fix"]
+    pytest_available = FEATURES["is_pytest_enabled"] and await is_package_installed(
+        target_path=context.worktree_path, package_name="pytest", environment=context.environment
+    )
+    if not pytest_available:
+        print_message("Tests skipped after the build: pytest is disabled or not installed.", style="warning")
+        return True
     for attempt in range(attempts + 1):
         has_errors, errors = await run_lint_and_test(
             target_path=context.worktree_path,
@@ -327,6 +361,22 @@ async def run_build_fix_pass(context: Context) -> bool:
             invoked_at=invoked_at,
         )
 
+        # The feature repair may already have fixed the failure, so recheck
+        # before invoking the tests agent with the stale errors.
+        has_errors, errors = await run_lint_and_test(
+            target_path=context.worktree_path,
+            session_id=context.session_id,
+            task_id=context.task.id,
+            environment=context.environment,
+            full_suite=True,
+            include_lint=False,
+        )
+        if not has_errors:
+            print_message("Tests pass after the build.", style="result")
+            return True
+        if not errors:
+            errors = "Tests failed with no captured output; inspect the worktree and fix the feature."
+
         tests_title = f"{context.task.full_title} - fix tests"
         test_plan = context.session.test_plan if context.session is not None else None
         print_message(
@@ -362,7 +412,7 @@ async def run_build_fix_pass(context: Context) -> bool:
     return False
 
 
-async def run_build_step(build_plan: str, context: Context) -> None:
+async def run_build_step(build_plan: str, context: Context, feedback: str | None = None) -> None:
     """Run the build, validate, review, version bump and lint/test loop.
 
     Iterates the build agent, feeding it missing plan items, review comments or
@@ -382,6 +432,9 @@ async def run_build_step(build_plan: str, context: Context) -> None:
     Args:
         build_plan: The plan to feed the build agent on the first iteration.
         context: The workflow context.
+        feedback: Optional first-iteration feedback (such as a review summary
+            from the comments workflow) forwarded to the tests agent alongside
+            the test plan, keeping the initial implementation plan out of it.
 
     Raises:
         AgentFailureError: When a build or validate agent's output matches a
@@ -413,7 +466,7 @@ async def run_build_step(build_plan: str, context: Context) -> None:
         await record_session_step(task_id=context.task.id, step="build", repeat=True)
 
         history = await run_feature_and_tests_agents(
-            context=context, build_plan=current_task, is_first_build=is_first_build
+            context=context, build_plan=current_task, is_first_build=is_first_build, feedback=feedback
         )
         context_tokens = history.context_tokens if history is not None else None
         is_first_build = False

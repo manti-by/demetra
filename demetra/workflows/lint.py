@@ -3,9 +3,15 @@ from pathlib import Path
 
 from demetra.library.exceptions import BuildError, LintError
 from demetra.library.models import SessionEnvironment
-from demetra.services.agents.opencode import agent_failure_error, capture_agent_session, opencode_build_agent
-from demetra.services.llm.openrouter import ErrorSource, extract_errors
+from demetra.services.agents.opencode import (
+    FEEDBACK_POLICY,
+    agent_failure_error,
+    capture_agent_session,
+    opencode_build_agent,
+)
+from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS, ErrorSource, extract_errors
 from demetra.services.persistence.database import record_session_step, update_session_step
+from demetra.services.quality.errors import parse_pytest_errors, parse_ruff_errors
 from demetra.services.quality.lint import run_ruff_checks, run_ruff_format
 from demetra.services.quality.test import run_pytests
 from demetra.services.runtime.tui import print_message
@@ -21,10 +27,13 @@ async def _extract_errors(
     task_id: str | None,
     environment: SessionEnvironment | None,
 ) -> str:
-    """Return the cleaned errors for the build agent, or the raw output.
+    """Return the cleaned errors for the build agent, or the capped raw output.
 
-    The extraction never hides the failures: when the LLM call fails or
-    returns nothing, the raw tool output is passed through unchanged.
+    The errors are parsed deterministically first; the LLM extractor only runs
+    when the output has no recognizable format. The extraction never hides the failures: when the LLM call fails or
+    returns nothing, the raw tool output is passed through, capped to the same
+    window ``extract_errors`` reads (head for ruff, tail for pytest) so an
+    unbounded log never becomes the agent prompt.
 
     Args:
         raw_output: The raw ruff or pytest output.
@@ -33,18 +42,23 @@ async def _extract_errors(
         environment: The resolved session environment forwarded to the LLM.
 
     Returns:
-        str: The numbered error list, or the raw output when extraction failed.
+        str: The numbered error list, or the capped raw output when extraction failed.
     """
+    parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
+    if parsed:
+        return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
+
+    capped = raw_output[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else raw_output[-ERRORS_OUTPUT_MAX_CHARS:]
     try:
         findings = await extract_errors(
             errors_output=raw_output, source=source, task_id=task_id, environment=environment
         )
     except LintError:
         print_message("Failed to extract the errors, sending the raw output to the build agent.", style="warning")
-        return raw_output
+        return capped
 
     if not findings:
-        return raw_output
+        return capped
     return "\n".join(f"{i + 1}. {finding}" for i, finding in enumerate(findings))
 
 
@@ -185,7 +199,9 @@ async def run_ci_loop(
     pytest suite runs on every check, so a repair that breaks a previously
     passing test is caught instead of being hidden by last-failed mode. A failed
     check with no captured output is still a failure: the build agent gets a
-    generic prompt instead of an empty task.
+    generic prompt instead of an empty task. Repairs run as the ``build-solo-agent``
+    because a failing check can name any file, test files included, which the
+    feature-only ``build-agent`` is not permitted to edit.
 
     Args:
         target_path: Directory to lint, test and repair.
@@ -233,7 +249,8 @@ async def run_ci_loop(
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_build_agent(
             target_path=target_path,
-            task=errors,
+            task=f"{errors}{FEEDBACK_POLICY}",
+            agent="build-solo-agent",
             session_id=session_id,
             task_title=task_title,
             project_id=project_id,
@@ -241,7 +258,7 @@ async def run_ci_loop(
         )
         if exit_code != 0:
             raise agent_failure_error(
-                agent="build-agent",
+                agent="build-solo-agent",
                 exit_code=exit_code,
                 stdout=stdout,
                 stderr=stderr,

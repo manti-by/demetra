@@ -35,7 +35,7 @@ Demetra is an autonomous coding platform that coordinates multiple AI coding age
 
 The `wiki/` directory is a persistent, compounding knowledge base: one Markdown page per session (debug chase, investigation, code review, or set of changes), cross-linked into a knowledge graph. `wiki/pages/` + `wiki/archive/` are an Open Knowledge Format bundle: each page carries `generated: {by: demetra, at: <ISO 8601 UTC>}` (replacing `date`), a one-sentence `description`, and `status: stable|draft|deprecated` (`deprecated` for archived pages). Cross-links use standard markdown links `[stem](/pages/stem.md)` or `[stem](/archive/stem.md)`, not `[[wikilinks]]`. Conventions and the page template: [wiki/README.md](wiki/README.md); the catalog of all pages: [wiki/INDEX.md](wiki/INDEX.md) (`## Pages` newest-first + `## By topic` clusters auto-maintained by `wiki-consistency`); open discrepancies tracked in [wiki/QUESTIONS.md](wiki/QUESTIONS.md). The one-time validator/migrator runs as `uv run python -m demetra.services.wiki.okf --dry-run`.
 
-- Before planning or building, skim `wiki/INDEX.md` for prior sessions on the same subsystem.
+- Before planning or building, look for prior sessions on the same subsystem with the WI MCP `wiki_search` tool; do not read `wiki/INDEX.md` whole (about 17K tokens).
 - For questions about past incidents, design decisions, or prior investigations, search the wiki first via the WI MCP tools (`wiki_search`, browse the catalog with `wiki_list_pages`, fetch a full page with `wiki_get_page`).
 - After a session, record it as a page using `wiki/TEMPLATE.md` and keep the index and cross-links current (see the installed `wiki-sync` skill and `wiki-consistency`/`wiki-dedup`/`wiki-archive`/`wiki-agents-file` skills).
 

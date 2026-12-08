@@ -3,6 +3,8 @@ import { getSessionHistory, type Session, type SessionHistoryResponse } from '..
 import { MarkdownContent } from './MarkdownContent';
 import { SessionHistory } from './SessionHistory';
 
+const FORBIDDEN_RENDER_TAGS = ['img', 'style', 'video', 'audio', 'source', 'track', 'picture', 'iframe', 'object', 'embed', 'link'];
+
 const EMPTY_TOKEN_TOTALS = { length: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0 };
 interface SessionArtifactsProps {
   taskId: string | null;
@@ -108,6 +110,10 @@ function SessionArtifactsInner(
       historyAbortRef.current = null;
     };
   }, [taskId]);
+
+  useEffect(() => {
+    if (!session?.test_plan) setTestModalOpen(false);
+  }, [session?.test_plan]);
 
   useEffect(() => () => {
     if (copyResetRef.current) clearTimeout(copyResetRef.current);
@@ -278,7 +284,7 @@ function SessionArtifactsInner(
               {!researchIsRendered ? (
                 <pre className="build-plan-text">{session.research_report}</pre>
               ) : (
-                <MarkdownContent content={session.research_report!} className="rendered-content" forbidTags={['img', 'style']} />
+                <MarkdownContent content={session.research_report!} className="rendered-content" forbidTags={FORBIDDEN_RENDER_TAGS} />
               )}
             </div>
             <div className="modal-footer">
@@ -302,7 +308,7 @@ function SessionArtifactsInner(
               {!testIsRendered ? (
                 <pre className="build-plan-text">{session.test_plan}</pre>
               ) : (
-                <MarkdownContent content={session.test_plan!} className="rendered-content" />
+                <MarkdownContent content={session.test_plan!} className="rendered-content" forbidTags={FORBIDDEN_RENDER_TAGS} />
               )}
             </div>
             <div className="modal-footer">

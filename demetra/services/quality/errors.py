@@ -1,0 +1,158 @@
+import re
+from dataclasses import dataclass, field
+
+
+MAX_ERROR_ENTRIES = 30
+MAX_ERROR_DETAIL_CHARS = 300
+
+RUFF_LINE_RE = re.compile(r"^\S+?:\d+:\d+: [A-Z]+\d+ .+$")
+PYTEST_SUMMARY_RE = re.compile(r"^(FAILED|ERROR) (.+?)(?: - (.*))?$")
+PYTEST_BLOCK_HEADER_RE = re.compile(r"^_{3,} (?:ERROR at (?:setup|teardown) of |(ERROR collecting) )?(.+?) _{3,}$")
+PYTEST_LOCATION_RE = re.compile(r"^(\S+\.py):(\d+): ")
+
+
+@dataclass
+class _PytestBlock:
+    """One short-traceback block of a pytest report."""
+
+    name: str
+    is_collection: bool
+    files: list[str] = field(default_factory=list)
+    location: str | None = None
+    details: list[str] = field(default_factory=list)
+    used: bool = False
+
+
+def _limit_entries(entries: list[str]) -> list[str]:
+    """Deduplicate entries in order and cap their count.
+
+    Args:
+        entries: The extracted entries.
+
+    Returns:
+        list[str]: The unique entries, with a trailing note when some were omitted.
+    """
+    unique = list(dict.fromkeys(entries))
+    if len(unique) <= MAX_ERROR_ENTRIES:
+        return unique
+    omitted = len(unique) - MAX_ERROR_ENTRIES
+    return [*unique[:MAX_ERROR_ENTRIES], f"{omitted} more errors omitted; fix these and rerun to see them."]
+
+
+def parse_ruff_errors(output: str) -> list[str]:
+    """Extract the violations from a ruff concise report without an LLM.
+
+    Args:
+        output: The raw ``ruff check --output-format=concise`` output.
+
+    Returns:
+        list[str]: One ``path:line:col: CODE message`` entry per violation, or
+            an empty list when the output holds no recognizable violation.
+    """
+    return _limit_entries(entries=[line.strip() for line in output.splitlines() if RUFF_LINE_RE.match(line.strip())])
+
+
+def _pytest_blocks(lines: list[str]) -> list[_PytestBlock]:
+    """Split a pytest short-traceback report into per-test blocks, in report order.
+
+    Args:
+        lines: The report lines.
+
+    Returns:
+        list[_PytestBlock]: One block per failing test or collection error.
+    """
+    blocks: list[_PytestBlock] = []
+    current: _PytestBlock | None = None
+    for line in lines:
+        header = PYTEST_BLOCK_HEADER_RE.match(line.strip())
+        if header or line.startswith("="):
+            current = _PytestBlock(name=header.group(2), is_collection=bool(header.group(1))) if header else None
+            if current is not None:
+                blocks.append(current)
+            continue
+        if current is None:
+            continue
+        if line.startswith("E "):
+            current.details.append(line[1:].strip())
+        elif found := PYTEST_LOCATION_RE.match(line):
+            current.files.append(found.group(1))
+            current.location = f"{found.group(1)}:{found.group(2)}"
+    return blocks
+
+
+def _normalize_block_name(name: str) -> str:
+    """Turn a block header name into node-id form, leaving parameter ids untouched.
+
+    Pytest joins class and function with a dot in the header and with ``::`` in
+    the node id; only the part before the first ``[`` is a dotted path.
+
+    Args:
+        name: The header name, e.g. ``TestA.test_b[1.5]``.
+
+    Returns:
+        str: The name with ``::`` separators, e.g. ``TestA::test_b[1.5]``.
+    """
+    head, bracket, tail = name.partition("[")
+    return f"{head.replace('.', '::')}{bracket}{tail}"
+
+
+def _match_block(blocks: list[_PytestBlock], test_id: str) -> _PytestBlock | None:
+    """Pick the unused block that belongs to a summary node id.
+
+    Blocks sharing a function name across modules are told apart by the file of
+    their first traceback frame, then by report order.
+
+    Args:
+        blocks: The report's blocks.
+        test_id: The node id from a ``FAILED``/``ERROR`` summary line.
+
+    Returns:
+        _PytestBlock | None: The matching block, marked used, or None.
+    """
+    path = test_id.split("::", 1)[0]
+    candidates = []
+    for block in blocks:
+        if block.used:
+            continue
+        if block.is_collection:
+            matches = test_id == block.name or test_id.endswith(f"/{block.name}")
+        else:
+            name = _normalize_block_name(name=block.name)
+            matches = test_id == name or test_id.endswith(f"::{name}")
+        if matches:
+            candidates.append(block)
+    if not candidates:
+        return None
+    chosen = next((block for block in candidates if block.files and block.files[0] == path), None) or candidates[0]
+    chosen.used = True
+    return chosen
+
+
+def parse_pytest_errors(output: str) -> list[str]:
+    """Extract the failing tests from a pytest report without an LLM.
+
+    Reads the ``FAILED``/``ERROR`` short-summary lines for the test ids and, when
+    the matching short-traceback block is present, adds its failing location and
+    error detail, because the summary line is truncated to the terminal width.
+
+    Args:
+        output: The raw pytest output of a run with ``--tb=short``.
+
+    Returns:
+        list[str]: One entry per failing test, or an empty list when the output
+            holds no recognizable failure.
+    """
+    lines = output.splitlines()
+    blocks = _pytest_blocks(lines=lines)
+    entries: list[str] = []
+    for line in lines:
+        summary = PYTEST_SUMMARY_RE.match(line.strip())
+        if not summary:
+            continue
+        test_id, message = summary.group(2), summary.group(3) or ""
+        block = _match_block(blocks=blocks, test_id=test_id)
+        location = block.location if block is not None else None
+        detail = " ".join(block.details[:3]) if block is not None and block.details else message
+        entry = f"{test_id} - {detail[:MAX_ERROR_DETAIL_CHARS]}" if detail else test_id
+        entries.append(f"{entry} (at {location})" if location else entry)
+    return _limit_entries(entries=entries)

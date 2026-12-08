@@ -32,6 +32,7 @@ from demetra.library.models import (
 )
 from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS, RESEARCH_HEADER_STRING
 from demetra.services.linear.states import LinearState
+from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS
 from demetra.services.runtime.plan_file import plan_file_path
 from demetra.services.vcs.git import (
     git_add_all,
@@ -1572,6 +1573,72 @@ class TestWorkflowBuild:
         assert call_kwargs["fork"] is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("primary_step", "expected_fork"), [("plan", True), ("build", False), (None, True)])
+    async def test_run_build_step_forks_only_a_plan_session(
+        self,
+        faker,
+        primary_step,
+        expected_fork,
+        mock_build_agent,
+        mock_run_review_agents,
+        mock_run_validate_agent,
+        mock_run_lint_and_test,
+        mock_user_input,
+        mock_bump_version,
+    ):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=False,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=Session(
+                task_id="TASK-1",
+                session_id="ses_primary",
+                build_plan="plan",
+                posted_to_linear=False,
+                step="build",
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+        )
+        mock_build_agent.return_value = (0, "", "")
+        mock_run_validate_agent.return_value = None
+        mock_run_review_agents.return_value = None
+        mock_run_lint_and_test.return_value = (False, None)
+        mock_user_input.return_value = ("1", None)
+
+        with patch(
+            "demetra.workflows.build.get_primary_agent_session_step",
+            new_callable=AsyncMock,
+            return_value=primary_step,
+        ):
+            await run_build_step("test build plan", context)
+
+        call_kwargs = mock_build_agent.await_args.kwargs
+        assert call_kwargs["session_id"] == "ses_primary"
+        assert call_kwargs["fork"] is expected_fork
+
+    @pytest.mark.asyncio
     async def test_run_build_step_validate_failures_do_not_exhaust_review_budget(
         self,
         faker,
@@ -2218,6 +2285,35 @@ class TestWorkflowLint:
         assert result == (True, "pytest errors")
 
     @pytest.mark.asyncio
+    async def test_raw_output_fallback_is_capped_to_the_extraction_window(
+        self,
+        faker,
+        mock_is_package_installed,
+        mock_run_ruff_format,
+        mock_run_ruff_checks,
+        mock_run_pytests,
+        mock_extract_errors,
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        limit = ERRORS_OUTPUT_MAX_CHARS
+
+        mock_is_package_installed.return_value = True
+        mock_run_ruff_checks.return_value = (0, "", None)
+        mock_run_pytests.return_value = (1, "h" * limit + "t" * limit, None)
+
+        has_errors, errors = await run_lint_and_test(target_path)
+
+        assert has_errors is True
+        assert errors == "t" * limit
+
+        mock_run_ruff_checks.return_value = (1, "h" * limit + "t" * limit, None)
+        mock_extract_errors.side_effect = LintError("Failed to extract the lint errors")
+
+        has_errors, errors = await run_lint_and_test(target_path)
+
+        assert errors == "h" * limit
+
+    @pytest.mark.asyncio
     async def test_ruff_skipped_when_feature_disabled(
         self,
         faker,
@@ -2398,6 +2494,7 @@ class TestRunCiLoop:
         assert result is True
         mocks["agent"].assert_awaited_once()
         assert "no captured output" in mocks["agent"].await_args.kwargs["task"]
+        assert mocks["agent"].await_args.kwargs["agent"] == "build-solo-agent"
 
     @pytest.mark.asyncio
     async def test_nonzero_agent_exit_raises_build_error(self, mocks):

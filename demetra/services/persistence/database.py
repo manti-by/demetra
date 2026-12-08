@@ -2166,6 +2166,24 @@ async def record_agent_invocation(
     return history
 
 
+async def get_primary_agent_session_step(*, task_id: str) -> str | None:
+    """Return the workflow step that created the task's primary agent session.
+
+    Args:
+        task_id: The Linear task identifier.
+
+    Returns:
+        str | None: The step of the primary session (``plan`` or ``build``), or
+            None when the task has no primary session.
+    """
+    async with get_connection() as connection:
+        result = await connection.execute(
+            select(agent_sessions.c.step).where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.is_primary))
+        )
+        row = result.fetchone()
+    return row.step if row is not None else None
+
+
 async def invalidate_agent_sessions(task_id: str) -> None:
     """Clear the primary marker for a task's agent sessions.
 

@@ -1,5 +1,7 @@
 import time
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from demetra.library.exceptions import AgentFailureError, LinearError, PlanError
 from demetra.library.models import Context
 from demetra.services.agents.opencode import (
@@ -9,6 +11,7 @@ from demetra.services.agents.opencode import (
     opencode_test_plan_agent,
 )
 from demetra.services.persistence.database import (
+    list_messages,
     mark_session_test_plan_posted,
     update_session_step,
     update_session_test_plan,
@@ -38,8 +41,11 @@ async def _run_test_plan_agent(context: Context, task: str) -> str | None:
     """
     attempts = MAX_ATTEMPTS["test_plan"]
     test_plan_file = plan_file_path(project=context.project, task=context.task, kind="test_plan", run_id=context.run_id)
-    task_title = f"{context.task.full_title} - test plan"
     while attempts > 0:
+        attempt_number = MAX_ATTEMPTS["test_plan"] - attempts + 1
+        # A retry resumes the session this run and attempt created, never one an
+        # earlier invocation of the same ticket left behind.
+        task_title = f"{context.task.full_title} - test plan {context.run_id} {attempt_number}"
         print_message("Running TEST PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="test_plan")
         remove_plan_file(path=test_plan_file)
@@ -84,13 +90,60 @@ async def _run_test_plan_agent(context: Context, task: str) -> str | None:
             continue
 
         print_message(f"Test plan:\n{test_plan}")
-        if not await update_session_test_plan(task_id=context.task.id, test_plan=test_plan):
+        try:
+            persisted = await update_session_test_plan(task_id=context.task.id, test_plan=test_plan)
+        except SQLAlchemyError as e:
+            # The old plan was cleared before this run, so an unsaved new plan
+            # leaves the build with none and lets it select the solo agent
+            # instead of aborting the workflow.
+            print_message(f"Failed to persist test plan: {e}, continuing without a test plan.", style="warning")
+            if context.session is not None:
+                context.session.test_plan = None
+            return None
+        if not persisted:
             print_message("Failed to persist test plan: no session matched task_id, continuing.", style="warning")
         if context.session is not None:
             context.session.test_plan = test_plan
         return test_plan
 
     return None
+
+
+async def _test_plan_comment_exists(context: Context, test_plan: str) -> bool:
+    """Return whether the ticket already carries this exact test-plan comment.
+
+    The Linear comment is accepted before the local posted marker is written,
+    so the mirrored comment is the durable record that reconciles a marker
+    write that failed after delivery.
+
+    Args:
+        context: The workflow context.
+        test_plan: The test plan markdown that was posted.
+
+    Returns:
+        bool: True when a comment with the same body is already stored.
+    """
+    try:
+        messages = await list_messages(task_id=context.task.id)
+    except SQLAlchemyError:
+        return False
+    body = test_plan.strip()
+    return any(message.kind == "comment" and message.body.strip() == body for message in messages)
+
+
+async def _mark_test_plan_posted(context: Context) -> None:
+    """Record that the test plan was posted, tolerating a marker write failure.
+
+    Args:
+        context: The workflow context.
+    """
+    try:
+        await mark_session_test_plan_posted(task_id=context.task.id)
+    except SQLAlchemyError as e:
+        print_message(f"Failed to record the posted test plan: {e}, continuing.", style="warning")
+        return
+    if context.session is not None:
+        context.session.test_plan_posted = True
 
 
 async def _post_test_plan(context: Context, test_plan: str) -> None:
@@ -104,16 +157,19 @@ async def _post_test_plan(context: Context, test_plan: str) -> None:
         print_message("Test plan already posted, skipping.", style="info")
         return
 
+    if await _test_plan_comment_exists(context=context, test_plan=test_plan):
+        print_message("Test plan already posted to the ticket, skipping.", style="info")
+        await _mark_test_plan_posted(context=context)
+        return
+
     try:
         posted = await notify_message(context=context, body=test_plan, kind="comment")
-    except LinearError as e:
+    except (LinearError, SQLAlchemyError) as e:
         print_message(f"Failed to post the test plan to the ticket: {e}, continuing.", style="warning")
         return
 
     if posted:
-        await mark_session_test_plan_posted(task_id=context.task.id)
-        if context.session is not None:
-            context.session.test_plan_posted = True
+        await _mark_test_plan_posted(context=context)
         print_message("Test plan posted to the ticket.", style="result")
     else:
         print_message("Failed to post the test plan to the ticket, continuing.", style="warning")

@@ -642,8 +642,16 @@ async def opencode_build_agent(
     )
 
 
+FEEDBACK_POLICY = (
+    "\n\nApply only the items listed above."
+    "\nDo not re-read files you already read in this session, and do not run the full test suite or the linter:"
+    " Demetra reruns both after you finish."
+)
+
 BUILD_FIX_POLICY = (
     "\n\nFix the feature code so the failing tests pass."
+    "\nDo not re-read files you already read in this session, and do not run the full test suite:"
+    " Demetra reruns it after you finish."
     "\nChange feature code only: the tests agent owns the test files and corrects a test that is itself wrong."
 )
 

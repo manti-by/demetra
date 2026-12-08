@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — Implementation of MNT-336: Split plan and build into independent build and test agents (2026-12-08)
 - [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md) — Implementation of MNT-331: Draft state for chats. (2026-12-03)
 - [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — Implementation of MNT-330: Replace per-connection websocket polling with a shared status broadcaster (2026-12-03)
 - [A dark theme for the RQ dashboard, applied by nginx](pages/2026-12-03-rq-dashboard-dark-theme.md) — The dashboard keeps its stock Bootstrap 4 markup; nginx injects `configs/rq-theme.css` into the dashboard HTML with `sub_filter` and serves it from the checkout, so the theme is one CSS file with no dashboard change and no rebuild. (2026-12-03)
@@ -232,6 +233,7 @@ _Newest first._
 - [MNT-329: Protect in-progress env form state from background refreshes](pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md) — 2026-12-02
 - [MNT-330: Replace per-connection websocket polling with a shared status broadcaster](pages/2026-12-02-mnt-330-shared-status-broadcaster.md) — 2026-12-03
 - [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md) — 2026-12-03
+- [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — 2026-12-08
 
 ### Deploy & infrastructure (16 pages)
 

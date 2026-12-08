@@ -78,7 +78,7 @@ Per opencode session (own and inherited turns, from the session store):
 | test-plan (MNT-336) | fresh | ticket plus resolved answers |
 | tests, tests-fix (MNT-336) | fresh on every iteration and every fix attempt | test plan, plus feedback or failing-test output |
 
-Every session also starts with a 12–22K token baseline: opencode's system prompt, tool schemas, the codemode and MCP guidance blocks, and the project `AGENTS.md`.
+Every session also starts with a baseline of roughly 9–22K tokens (medians by agent, month and repository are in finding 7): opencode's system prompt, tool schemas, the codemode and MCP guidance blocks, and the project `AGENTS.md`.
 
 What fills the context after that, by share of tool-output characters:
 
@@ -179,7 +179,7 @@ Two things inflate the output before it gets there:
 - `pyproject.toml:54` sets `log_cli = true`, so every test prints `live log setup` sections with DEBUG lines.
 - `demetra/services/quality/test.py:33` passes only `--quiet --color=no`; there is no `--tb=short` and no logging override.
 
-**Fix:** cap both fallbacks to the same 16K tail that `extract_errors` uses, and run pytest with `-o log_cli=false --tb=short`. Writing the full output to a file and passing its path plus the tail would keep the detail available without putting it in the prompt.
+**Fix:** cap both fallbacks to the window `extract_errors` already reads (head for ruff, tail for pytest), and run pytest with `-o log_cli=false --tb=short`. Write the full output to a file and pass its path plus the capped window, so the complete output stays available to the agent without being put in the prompt.
 
 ## Finding 4 — Reviewers each re-derive the whole diff every round
 
@@ -266,7 +266,7 @@ There is no production data for this branch, so this is a forecast from the code
 
 - The test-plan agent runs fresh after the plan and explores the repo again; expect a plan-sized session (about 2M input tokens).
 - The tests agent starts a fresh session on every build iteration, so at the current 8.2 build runs per ticket it re-explores the repository eight times.
-- The tests-fix agent starts fresh on every fix attempt (`MAX_ATTEMPTS["build_fix"]`, default 3).
+- The tests-fix agent starts a fresh session only when the suite still fails after the feature repair; the fix pass rechecks first and returns without it when the suite passes (`MAX_ATTEMPTS["build_fix"]`, default 3 attempts).
 
 **Fix:** resume one tests session across iterations with the same bound proposed in finding 1, and skip the tests agent on iterations whose feedback touches no test.
 

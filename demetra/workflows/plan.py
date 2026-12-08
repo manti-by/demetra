@@ -16,7 +16,11 @@ from demetra.services.agents.opencode import (
     capture_agent_session,
     opencode_plan_agent,
 )
-from demetra.services.chat.tasks import QUESTION_HEADER, compile_question_answers
+from demetra.services.chat.tasks import (
+    QUESTION_HEADER,
+    compile_all_question_answers,
+    compile_question_answers,
+)
 from demetra.services.llm.openrouter import extract_questions
 from demetra.services.persistence.database import (
     clear_session_build_plan,
@@ -132,15 +136,20 @@ async def run_plan_step(context: Context) -> str | None:
     test_plan_task: str = current_task
     answer_ids: list[str] = []
     if context.is_chat:
-        question_block, answer_ids = compile_question_answers(
-            messages=await list_chat_messages(task_id=context.task.id)
-        )
+        messages = await list_chat_messages(task_id=context.task.id)
+        question_block, answer_ids = compile_question_answers(messages=messages)
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
-            test_plan_task = current_task
+        # The test-plan agent starts a fresh session, so it needs every
+        # question-answer pair, including the answers already added to the
+        # resumed build planner's context.
+        all_answers_block, _ = compile_all_question_answers(messages=messages)
+        if all_answers_block:
+            test_plan_task = f"{test_plan_task}\n\nAnswers to your questions:\n{all_answers_block}"
 
     plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
+    resume_plan_session = bool(answer_ids)
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="plan")
@@ -153,7 +162,7 @@ async def run_plan_step(context: Context) -> str | None:
             task_title=context.task.full_title,
             project_id=context.project.id,
             environment=context.environment,
-            session_id=context.session_id if answer_ids else None,
+            session_id=context.session_id if resume_plan_session else None,
             plan_file=plan_file,
         )
         if exit_code != 0:
@@ -243,6 +252,7 @@ async def run_plan_step(context: Context) -> str | None:
                 "and re-emit the Implementation Plan section."
             )
             test_plan_task = f"{test_plan_task}\n\n{resolved_answers}"
+            resume_plan_session = bool(context.session_id)
             continue
 
         if context.auto_mode:

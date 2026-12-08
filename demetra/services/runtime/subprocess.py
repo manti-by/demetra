@@ -1,5 +1,6 @@
 import asyncio
 import os
+import signal
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -103,6 +104,25 @@ async def pipe_stdin_input(stdin: asyncio.StreamWriter, text: str) -> None:
     await stdin.wait_closed()
 
 
+def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
+    """Kill a subprocess and every process it started.
+
+    ``run_command`` starts each child as a session leader, so killing its
+    process group reaches the shell commands an agent started even after the
+    direct opencode process is gone. The direct process is always killed as a
+    fallback for platforms without process groups.
+
+    Args:
+        process: The running subprocess to terminate.
+    """
+    if isinstance(process.pid, int) and hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    process.kill()
+
+
 async def run_command(
     command: list,
     target_path: Path,
@@ -156,11 +176,13 @@ async def run_command(
         "stderr": asyncio.subprocess.PIPE,
         "limit": SUBPROCESS_READ_LIMIT,
     }
+    if hasattr(os, "setsid"):
+        process_kwargs["start_new_session"] = True
     if input_text is not None:
         process_kwargs["stdin"] = asyncio.subprocess.PIPE
     process = await asyncio.create_subprocess_exec(*command, **process_kwargs)
     if not process.stdout or not process.stderr:
-        process.kill()
+        _kill_process_tree(process)
         raise AttributeError("stdout/stderr is None")
 
     result, error = [], []
@@ -180,18 +202,18 @@ async def run_command(
 
             exit_code = await process.wait()
     except TimeoutError:
-        process.kill()
+        _kill_process_tree(process)
         await process.wait()
         exit_code = -1
         error.append("Command timed out\n")
     except StreamLineLimitError as e:
-        process.kill()
+        _kill_process_tree(process)
         await process.wait()
         await asyncio.gather(*streams, return_exceptions=True)
         exit_code = -1
         error.append(f"{e}\n")
     except asyncio.CancelledError:
-        process.kill()
+        _kill_process_tree(process)
         await process.wait()
         raise
 
