@@ -2107,6 +2107,11 @@ class TestBuildFixPass:
         with patch("demetra.workflows.build.print_message") as m:
             yield m
 
+    @pytest.fixture
+    def mock_pytest_enabled(self):
+        with patch.dict("demetra.workflows.build.FEATURES", {"is_pytest_enabled": True}):
+            yield
+
     def make_context(self, faker) -> Context:
         return Context(
             project=Project(
@@ -2146,7 +2151,12 @@ class TestBuildFixPass:
 
     @pytest.mark.asyncio
     async def test_a_skipped_check_is_not_reported_as_a_pass(
-        self, faker, mock_run_lint_and_test, mock_is_package_installed, mock_print_message
+        self,
+        faker,
+        mock_run_lint_and_test,
+        mock_is_package_installed,
+        mock_print_message,
+        mock_pytest_enabled,
     ):
         context = self.make_context(faker)
         mock_run_lint_and_test.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=False)
@@ -2160,7 +2170,12 @@ class TestBuildFixPass:
 
     @pytest.mark.asyncio
     async def test_a_run_that_exited_zero_is_reported_as_a_pass(
-        self, faker, mock_run_lint_and_test, mock_is_package_installed, mock_print_message
+        self,
+        faker,
+        mock_run_lint_and_test,
+        mock_is_package_installed,
+        mock_print_message,
+        mock_pytest_enabled,
     ):
         context = self.make_context(faker)
         mock_run_lint_and_test.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
