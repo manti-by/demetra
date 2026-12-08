@@ -222,8 +222,9 @@ async def run_feature_and_tests_agents(
         # ``asyncio.wait`` does not cancel the tasks it leaves pending, so a
         # cancelled parent would let an agent run on after the build exits.
         # Cancel and join every task before the cancellation propagates;
-        # run_command kills each agent's process group so the shell commands it
-        # started cannot keep writing to the worktree after the join.
+        # run_command stops each agent's whole process tree, including the
+        # groups of the shell commands OpenCode started detached, and confirms
+        # they exited, so nothing can keep writing to the worktree after the join.
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

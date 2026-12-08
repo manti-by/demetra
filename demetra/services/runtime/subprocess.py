@@ -1,7 +1,10 @@
 import asyncio
 import os
+import shutil
 import signal
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +13,11 @@ from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.utils import live_stream
 from demetra.settings import OS_ENV_PROJECT_OPTINS, SUBPROCESS_READ_LIMIT, SUBPROCESS_TIMEOUT
+
+
+TERMINATION_GRACE_PERIOD = 5.0
+TERMINATION_CONFIRM_TIMEOUT = 5.0
+TERMINATION_POLL_INTERVAL = 0.05
 
 
 def filter_os_env(project_id: str | None = None) -> dict[str, str]:
@@ -104,23 +112,236 @@ async def pipe_stdin_input(stdin: asyncio.StreamWriter, text: str) -> None:
     await stdin.wait_closed()
 
 
-def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
-    """Kill a subprocess and every process it started.
+def _parse_proc_stat(pid: int, stat: str) -> tuple[int, int, int] | None:
+    """Return ``(pid, ppid, pgid)`` parsed from a ``/proc/<pid>/stat`` payload.
 
-    ``run_command`` starts each child as a session leader, so killing its
-    process group reaches the shell commands an agent started even after the
-    direct opencode process is gone. The direct process is always killed as a
-    fallback for platforms without process groups.
+    Args:
+        pid: The process id the payload belongs to.
+        stat: The raw ``stat`` contents.
+
+    Returns:
+        tuple[int, int, int] | None: The record, or None when the payload cannot
+            be parsed.
+    """
+    fields = stat[stat.rfind(")") + 1 :].split()
+    try:
+        return pid, int(fields[1]), int(fields[2])
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_proc_process_table(proc_root: Path) -> list[tuple[int, int, int]]:
+    """Return ``(pid, ppid, pgid)`` for every process exposed under ``/proc``."""
+    records: list[tuple[int, int, int]] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return records
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue
+        record = _parse_proc_stat(pid=int(entry.name), stat=stat)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def _read_ps_process_table() -> list[tuple[int, int, int]]:
+    """Return ``(pid, ppid, pgid)`` for every process reported by ``ps``."""
+    executable = shutil.which("ps")
+    if executable is None:
+        return []
+    try:
+        completed = subprocess.run(
+            [executable, "-A", "-o", "pid=,ppid=,pgid="],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    records: list[tuple[int, int, int]] = []
+    for line in completed.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 3:
+            continue
+        try:
+            records.append((int(fields[0]), int(fields[1]), int(fields[2])))
+        except ValueError:
+            continue
+    return records
+
+
+def read_process_table() -> list[tuple[int, int, int]]:
+    """Return ``(pid, ppid, pgid)`` for every process this user can see.
+
+    ``/proc`` is read when it exists and ``ps`` is used otherwise, so the same
+    cleanup runs inside a Linux container and on macOS.
+
+    Returns:
+        list[tuple[int, int, int]]: One record per visible process.
+    """
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        return _read_proc_process_table(proc_root=proc_root)
+    return _read_ps_process_table()
+
+
+def collect_descendant_processes(root_pid: int) -> tuple[set[int], set[int]]:
+    """Return the pids and process-group ids of every descendant of ``root_pid``.
+
+    The walk has to run before ``root_pid`` is signalled: a killed parent
+    reparents its children, and the ancestry that identifies their process
+    groups is lost from that moment on.
+
+    Args:
+        root_pid: The process whose descendants are collected.
+
+    Returns:
+        tuple[set[int], set[int]]: The descendant pids and their group ids.
+    """
+    if not isinstance(root_pid, int) or root_pid <= 0:
+        return set(), set()
+    children: dict[int, list[int]] = {}
+    groups: dict[int, int] = {}
+    for pid, ppid, pgid in read_process_table():
+        children.setdefault(ppid, []).append(pid)
+        groups[pid] = pgid
+    pids: set[int] = set()
+    pending = list(children.get(root_pid, []))
+    while pending:
+        pid = pending.pop()
+        if pid in pids:
+            continue
+        pids.add(pid)
+        pending.extend(children.get(pid, []))
+    return pids, {groups[pid] for pid in pids if pid in groups}
+
+
+def _signal_process_group(pgid: int, sig: int) -> None:
+    """Send ``sig`` to a process group, ignoring a group that is already gone."""
+    if not hasattr(os, "killpg"):
+        return
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        return
+
+
+def live_process_groups(pids: set[int], pgids: set[int]) -> set[int]:
+    """Return the captured groups that still hold one of the captured pids.
+
+    Args:
+        pids: The pids captured for a process tree.
+        pgids: The group ids captured for the same tree.
+
+    Returns:
+        set[int]: The captured group ids that are still populated.
+    """
+    if not pids or not pgids:
+        return set()
+    return {pgid for pid, _ppid, pgid in read_process_table() if pid in pids} & pgids
+
+
+def signal_process_groups(pids: set[int], pgids: set[int], sig: int) -> None:
+    """Send ``sig`` to every captured group that still holds a captured pid.
+
+    The table is read again so a group id recycled by an unrelated process
+    after the capture is never signalled: a group is only touched while one of
+    the pids captured for it is still alive.
+
+    Args:
+        pids: The pids captured for a process tree.
+        pgids: The group ids captured for the same tree.
+        sig: The signal to deliver.
+    """
+    for pgid in live_process_groups(pids=pids, pgids=pgids):
+        _signal_process_group(pgid=pgid, sig=sig)
+
+
+def _signal_root_process(process: asyncio.subprocess.Process, sig: int) -> None:
+    """Signal the direct subprocess and the process group it leads."""
+    if process.returncode is not None:
+        return
+    if isinstance(process.pid, int) and hasattr(os, "killpg"):
+        _signal_process_group(pgid=process.pid, sig=sig)
+    try:
+        if sig == signal.SIGKILL:
+            process.kill()
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        return
+
+
+async def terminate_process_tree(
+    process: asyncio.subprocess.Process,
+    grace_period: float | None = None,
+) -> None:
+    """Stop a subprocess and every process it started, then confirm they exited.
+
+    The direct process is asked to stop first, so a tool that cleans up its own
+    children on exit can run that cleanup: OpenCode kills the groups of the
+    shell commands it started detached from an exit hook, and that hook is
+    skipped when the process is killed outright. The descendant tree is
+    captured before any signal is sent, because a killed parent reparents its
+    children and the ancestry that identifies their groups is lost. Every
+    captured group is then killed, so commands running outside the direct
+    process's own group cannot survive, and the groups are re-checked until
+    they are gone.
+
+    A cancellation that arrives while the cleanup waits does not skip the kill
+    step: it is remembered, the cleanup still runs to the end, and it is
+    re-raised once every captured process is stopped.
 
     Args:
         process: The running subprocess to terminate.
+        grace_period: Seconds to wait for a graceful exit before killing;
+            defaults to ``TERMINATION_GRACE_PERIOD``.
+
+    Raises:
+        asyncio.CancelledError: When the caller was cancelled during the cleanup.
     """
-    if isinstance(process.pid, int) and hasattr(os, "killpg"):
+    grace = TERMINATION_GRACE_PERIOD if grace_period is None else grace_period
+    cancelled = False
+    descendant_pids, descendant_pgids = collect_descendant_processes(root_pid=process.pid)
+    _signal_root_process(process=process, sig=signal.SIGTERM)
+    try:
+        async with asyncio.timeout(grace):
+            await process.wait()
+    except TimeoutError:
+        pass
+    except asyncio.CancelledError:
+        cancelled = True
+
+    _signal_root_process(process=process, sig=signal.SIGKILL)
+    signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
+    deadline = time.monotonic() + TERMINATION_CONFIRM_TIMEOUT
+    while descendant_pids and time.monotonic() < deadline:
+        groups = live_process_groups(pids=descendant_pids, pgids=descendant_pgids)
+        if not groups:
+            break
+        for pgid in groups:
+            _signal_process_group(pgid=pgid, sig=signal.SIGKILL)
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    process.kill()
+            await asyncio.sleep(TERMINATION_POLL_INTERVAL)
+        except asyncio.CancelledError:
+            cancelled = True
+
+    try:
+        async with asyncio.timeout(TERMINATION_CONFIRM_TIMEOUT):
+            await process.wait()
+    except TimeoutError:
+        pass
+    except asyncio.CancelledError:
+        cancelled = True
+
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def run_command(
@@ -144,7 +365,9 @@ async def run_command(
     that writes without ever emitting a newline cannot exhaust memory. When
     ``input_text`` is given it is piped to the process on stdin, which lets
     callers deliver large payloads (e.g. prompts) without command-line length
-    limits.
+    limits. A timeout, an oversized line or a cancellation stops the whole
+    process tree through :func:`terminate_process_tree`, so commands the child
+    started in their own process group cannot outlive the call.
 
     Args:
         command: The command to run as a list of arguments.
@@ -153,8 +376,8 @@ async def run_command(
         environment: The resolved session environment; its subprocess layers
             (user-shared, project and derived tracing vars) are forwarded.
         input_text: Optional text to pipe to the process on stdin.
-        timeout: Timeout in seconds; on expiry the process is killed and exit
-            code -1 is returned.
+        timeout: Timeout in seconds; on expiry the process tree is stopped and
+            exit code -1 is returned.
         project_id: Optional project id whose OS opt-ins are merged into the
             subprocess environment.
         forward_tracing: Whether to add the platform ``LANGSMITH_API_KEY`` for a
@@ -182,7 +405,7 @@ async def run_command(
         process_kwargs["stdin"] = asyncio.subprocess.PIPE
     process = await asyncio.create_subprocess_exec(*command, **process_kwargs)
     if not process.stdout or not process.stderr:
-        _kill_process_tree(process)
+        await terminate_process_tree(process=process)
         raise AttributeError("stdout/stderr is None")
 
     result, error = [], []
@@ -195,26 +418,23 @@ async def run_command(
             ]
             if input_text is not None:
                 if process.stdin is None:
-                    process.kill()
+                    await terminate_process_tree(process=process)
                     raise AttributeError("stdin is None")
                 streams.append(asyncio.ensure_future(pipe_stdin_input(stdin=process.stdin, text=input_text)))
             await asyncio.gather(*streams)
 
             exit_code = await process.wait()
     except TimeoutError:
-        _kill_process_tree(process)
-        await process.wait()
+        await terminate_process_tree(process=process)
         exit_code = -1
         error.append("Command timed out\n")
     except StreamLineLimitError as e:
-        _kill_process_tree(process)
-        await process.wait()
+        await terminate_process_tree(process=process)
         await asyncio.gather(*streams, return_exceptions=True)
         exit_code = -1
         error.append(f"{e}\n")
     except asyncio.CancelledError:
-        _kill_process_tree(process)
-        await process.wait()
+        await terminate_process_tree(process=process)
         raise
 
     return exit_code, "\n".join(result) if result else "", "\n".join(error) if error else ""
@@ -259,16 +479,18 @@ async def run_command_to_file(
     tmp_path = Path(tmp.name)
     try:
         with tmp_path.open("w+b") as stdout_file:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                cwd=target_path,
-                env=merged_env,
-                stdout=stdout_file,
-                stderr=asyncio.subprocess.PIPE,
-                limit=SUBPROCESS_READ_LIMIT,
-            )
+            process_kwargs: dict[str, Any] = {
+                "cwd": target_path,
+                "env": merged_env,
+                "stdout": stdout_file,
+                "stderr": asyncio.subprocess.PIPE,
+                "limit": SUBPROCESS_READ_LIMIT,
+            }
+            if hasattr(os, "setsid"):
+                process_kwargs["start_new_session"] = True
+            process = await asyncio.create_subprocess_exec(*command, **process_kwargs)
             if not process.stderr:
-                process.kill()
+                await terminate_process_tree(process=process)
                 raise AttributeError("stderr is None")
 
             error: list[str] = []
@@ -277,15 +499,16 @@ async def run_command_to_file(
                     await live_stream(process.stderr, result=error, disable_stdio=disable_stdio)
                     exit_code = await process.wait()
             except TimeoutError:
-                process.kill()
-                await process.wait()
+                await terminate_process_tree(process=process)
                 exit_code = -1
                 error.append("Command timed out\n")
             except StreamLineLimitError as e:
-                process.kill()
-                await process.wait()
+                await terminate_process_tree(process=process)
                 exit_code = -1
                 error.append(f"{e}\n")
+            except asyncio.CancelledError:
+                await terminate_process_tree(process=process)
+                raise
 
         stdout_data = tmp_path.read_bytes().decode(errors="replace")
     finally:

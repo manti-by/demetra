@@ -1,5 +1,7 @@
 import asyncio
 import os
+import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,9 +11,13 @@ from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
     build_subprocess_env,
+    collect_descendant_processes,
     filter_os_env,
+    live_process_groups,
     run_command,
     run_command_to_file,
+    signal_process_groups,
+    terminate_process_tree,
 )
 
 
@@ -28,8 +34,55 @@ def _make_mock_process(
     mock_process.stdout = mock_stdout
     mock_process.stderr = mock_stderr
     mock_process.kill = MagicMock()
+    mock_process.terminate = MagicMock()
+    mock_process.returncode = None
     mock_process.wait = AsyncMock(return_value=exit_code)
     return mock_process
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def _wait_until_gone(pid: int, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid=pid):
+            return True
+        await asyncio.sleep(0.05)
+    return not _pid_alive(pid=pid)
+
+
+async def _read_first_line(process: asyncio.subprocess.Process) -> str:
+    assert process.stdout is not None
+    return (await process.stdout.readline()).decode().strip()
+
+
+DETACHED_CHILD_SCRIPT = (
+    "import subprocess, sys, time\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+    "print(child.pid, flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+STUBBORN_SCRIPT = (
+    "import signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+STUBBORN_DETACHED_CHILD_SCRIPT = (
+    "import signal, subprocess, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+    "print(child.pid, flush=True)\n"
+    "time.sleep(120)\n"
+)
 
 
 class TestSubprocessService:
@@ -44,7 +97,7 @@ class TestSubprocessService:
             yield mock
 
     @pytest.mark.asyncio
-    async def test_run_command_kills_the_process_when_cancelled(self, mock_subprocess_exec):
+    async def test_run_command_asks_the_process_to_stop_when_cancelled(self, mock_subprocess_exec):
         started = asyncio.Event()
 
         async def block_forever(stream, result=None, disable_stdio=False):
@@ -61,8 +114,36 @@ class TestSubprocessService:
             with pytest.raises(asyncio.CancelledError):
                 await task
 
-        mock_process.kill.assert_called_once()
+        mock_process.terminate.assert_called_once()
         mock_process.wait.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_command_kills_a_cancelled_process_that_ignores_sigterm(self, mock_subprocess_exec):
+        started = asyncio.Event()
+
+        async def block_forever(stream, result=None, disable_stdio=False):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def never_exits():
+            await asyncio.Event().wait()
+
+        mock_process = _make_mock_process()
+        mock_process.wait = AsyncMock(side_effect=never_exits)
+        mock_subprocess_exec.return_value = mock_process
+
+        with (
+            patch("demetra.services.runtime.subprocess.live_stream", side_effect=block_forever),
+            patch("demetra.services.runtime.subprocess.TERMINATION_GRACE_PERIOD", 0.01),
+        ):
+            task = asyncio.ensure_future(run_command(["cmd"], Path("/test")))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        mock_process.terminate.assert_called_once()
+        mock_process.kill.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_run_command_pipes_stdin_input(self, mock_subprocess_exec, mock_live_stream):
@@ -123,6 +204,15 @@ class TestSubprocessService:
         assert merged_env["PATH"] == os.environ["PATH"]
 
     @pytest.mark.asyncio
+    async def test_run_command_starts_the_child_in_its_own_session(self, mock_subprocess_exec, mock_live_stream):
+        mock_process = _make_mock_process()
+        mock_subprocess_exec.return_value = mock_process
+
+        await run_command(["cmd"], Path("/test"))
+
+        assert mock_subprocess_exec.call_args.kwargs["start_new_session"] is True
+
+    @pytest.mark.asyncio
     async def test_run_command_handles_timeout(self, mock_subprocess_exec):
         async def timeout_stream(*args, **kwargs):
             raise TimeoutError
@@ -135,7 +225,7 @@ class TestSubprocessService:
 
         assert exit_code == -1
         assert "timed out" in stderr.lower()
-        mock_process.kill.assert_called_once()
+        mock_process.terminate.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_run_command_reaps_the_process_when_a_line_exceeds_the_budget(self, mock_subprocess_exec):
@@ -150,18 +240,19 @@ class TestSubprocessService:
 
         assert exit_code == -1
         assert "budget" in stderr
-        mock_process.kill.assert_called_once()
+        mock_process.terminate.assert_called_once()
         mock_process.wait.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_run_command_raises_on_missing_stdout(self, mock_subprocess_exec):
-        mock_process = MagicMock()
+        mock_process = _make_mock_process()
         mock_process.stdout = None
         mock_process.stderr = None
         mock_subprocess_exec.return_value = mock_process
 
         with pytest.raises(AttributeError, match="stdout/stderr is None"):
             await run_command(["cmd"], Path("/test"))
+        mock_process.terminate.assert_called_once()
 
 
 class TestSubprocessToFile:
@@ -184,10 +275,8 @@ class TestSubprocessToFile:
 
     @pytest.mark.asyncio
     async def test_stdout_is_not_a_pipe(self, mock_subprocess_exec, mock_live_stream, tmp_path):
-        mock_process = MagicMock()
+        mock_process = _make_mock_process()
         mock_process.stderr = MagicMock()
-        mock_process.kill = MagicMock()
-        mock_process.wait = AsyncMock(return_value=0)
         mock_subprocess_exec.return_value = mock_process
 
         await run_command_to_file(["cmd"], tmp_path)
@@ -198,10 +287,8 @@ class TestSubprocessToFile:
 
     @pytest.mark.asyncio
     async def test_forwards_environment_and_cwd(self, mock_subprocess_exec, mock_live_stream, tmp_path):
-        mock_process = MagicMock()
+        mock_process = _make_mock_process()
         mock_process.stderr = MagicMock()
-        mock_process.kill = MagicMock()
-        mock_process.wait = AsyncMock(return_value=0)
         mock_subprocess_exec.return_value = mock_process
 
         await run_command_to_file(
@@ -216,14 +303,22 @@ class TestSubprocessToFile:
         assert call_kwargs["env"]["PWD"] == str(tmp_path)
 
     @pytest.mark.asyncio
+    async def test_starts_the_child_in_its_own_session(self, mock_subprocess_exec, mock_live_stream, tmp_path):
+        mock_process = _make_mock_process()
+        mock_process.stderr = MagicMock()
+        mock_subprocess_exec.return_value = mock_process
+
+        await run_command_to_file(["cmd"], tmp_path)
+
+        assert mock_subprocess_exec.call_args.kwargs["start_new_session"] is True
+
+    @pytest.mark.asyncio
     async def test_returns_timeout_exit_code(self, mock_subprocess_exec, mock_live_stream, tmp_path):
         async def timeout_stream(*args, **kwargs):
             raise TimeoutError
 
-        mock_process = MagicMock()
+        mock_process = _make_mock_process()
         mock_process.stderr = MagicMock()
-        mock_process.kill = MagicMock()
-        mock_process.wait = AsyncMock(return_value=0)
         mock_subprocess_exec.return_value = mock_process
 
         with patch("demetra.services.runtime.subprocess.live_stream", side_effect=timeout_stream):
@@ -231,19 +326,118 @@ class TestSubprocessToFile:
 
         assert exit_code == -1
         assert "timed out" in stderr.lower()
-        mock_process.kill.assert_called_once()
+        mock_process.terminate.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_raises_on_missing_stderr(self, mock_subprocess_exec, mock_live_stream, tmp_path):
-        mock_process = MagicMock()
+        mock_process = _make_mock_process()
         mock_process.stderr = None
-        mock_process.kill = MagicMock()
-        mock_process.wait = AsyncMock(return_value=0)
         mock_subprocess_exec.return_value = mock_process
 
         with pytest.raises(AttributeError, match="stderr is None"):
             await run_command_to_file(["cmd"], tmp_path)
-        mock_process.kill.assert_called_once()
+        mock_process.terminate.assert_called_once()
+
+
+class TestProcessTreeCleanup:
+    """Covers the cleanup that has to reach processes started outside the agent's group."""
+
+    def test_collect_descendant_processes_walks_the_whole_tree(self):
+        table = [
+            (100, 1, 100),
+            (200, 100, 200),
+            (300, 200, 300),
+            (400, 200, 200),
+            (500, 1, 500),
+        ]
+
+        with patch("demetra.services.runtime.subprocess.read_process_table", return_value=table):
+            pids, pgids = collect_descendant_processes(root_pid=100)
+
+        assert pids == {200, 300, 400}
+        assert pgids == {200, 300}
+
+    def test_collect_descendant_processes_ignores_a_non_process_id(self):
+        with patch("demetra.services.runtime.subprocess.read_process_table") as read_table:
+            pids, pgids = collect_descendant_processes(root_pid=MagicMock())
+
+        assert pids == set()
+        assert pgids == set()
+        read_table.assert_not_called()
+
+    def test_signal_process_groups_skips_a_group_without_a_captured_pid(self):
+        table = [(300, 1, 300), (900, 1, 900)]
+
+        with (
+            patch("demetra.services.runtime.subprocess.read_process_table", return_value=table),
+            patch("demetra.services.runtime.subprocess.os.killpg") as killpg,
+        ):
+            signal_process_groups(pids={300, 400}, pgids={300, 400}, sig=9)
+
+        killpg.assert_called_once_with(300, 9)
+
+    def test_live_process_groups_reports_only_populated_groups(self):
+        table = [(300, 1, 300)]
+
+        with patch("demetra.services.runtime.subprocess.read_process_table", return_value=table):
+            groups = live_process_groups(pids={300, 400}, pgids={300, 400})
+
+        assert groups == {300}
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_kills_a_detached_grandchild_group(self):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            DETACHED_CHILD_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        child_pid = int(await _read_first_line(process=process))
+        assert _pid_alive(pid=child_pid)
+
+        await terminate_process_tree(process=process, grace_period=0.1)
+
+        assert await _wait_until_gone(pid=child_pid)
+        assert process.returncode is not None
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_kills_a_process_that_ignores_sigterm(self):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            STUBBORN_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        await _read_first_line(process=process)
+
+        await terminate_process_tree(process=process, grace_period=0.1)
+
+        assert process.returncode is not None
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_stops_everything_before_a_cancellation_propagates(self):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            STUBBORN_DETACHED_CHILD_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        child_pid = int(await _read_first_line(process=process))
+
+        cleanup = asyncio.ensure_future(terminate_process_tree(process=process))
+        await asyncio.sleep(0.1)
+        cleanup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+
+        assert await _wait_until_gone(pid=child_pid)
+        assert process.returncode is not None
 
 
 class TestFilterOsEnv:
