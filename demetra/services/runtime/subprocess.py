@@ -5,6 +5,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -372,43 +373,207 @@ def _stop_root_process(process: asyncio.subprocess.Process) -> None:
         return
 
 
-def _stop_process(pid: int) -> None:
-    """Stop a process so it cannot start further children."""
+@dataclass
+class _ProcessHandle:
+    """Stable reference to a captured process across PID reuse."""
+
+    pid: int
+    identity: str | None = None
+    pidfd: int | None = None
+
+
+def _read_proc_stat_identity(proc_root: Path, pid: int) -> str | None:
+    """Return the immutable ``starttime`` field from ``/proc/<pid>/stat``."""
     try:
-        os.kill(pid, signal.SIGSTOP)
-    except (ProcessLookupError, PermissionError, OSError):
+        stat = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    fields = stat[stat.rfind(")") + 1 :].split()
+    try:
+        return str(int(fields[19]))
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_process_identity(pid: int) -> str | None:
+    """Return a start-time token that distinguishes ``pid`` from a later reuse."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        return _read_proc_stat_identity(proc_root=proc_root, pid=pid)
+    executable = shutil.which("ps")
+    if executable is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [executable, "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    identity = completed.stdout.strip()
+    return identity or None
+
+
+def _capture_process_handle(pid: int) -> _ProcessHandle | None:
+    """Capture a stable reference to ``pid``, pinning a Linux ``pidfd`` when available."""
+    identity = _read_process_identity(pid=pid)
+    if identity is None:
+        return None
+    pidfd_open = getattr(os, "pidfd_open", None)
+    if callable(pidfd_open):
+        try:
+            pidfd = pidfd_open(pid, 0)
+        except OSError:
+            pidfd = None
+        else:
+            if not isinstance(pidfd, int):
+                return _ProcessHandle(pid=pid, identity=identity, pidfd=None)
+            if _read_process_identity(pid=pid) != identity:
+                try:
+                    os.close(pidfd)
+                except OSError:
+                    pass
+                return None
+            return _ProcessHandle(pid=pid, identity=identity, pidfd=pidfd)
+    return _ProcessHandle(pid=pid, identity=identity, pidfd=None)
+
+
+def _capture_process_handles(pids: set[int]) -> dict[int, _ProcessHandle]:
+    """Capture stable process handles for every live ``pid`` in ``pids``."""
+    handles: dict[int, _ProcessHandle] = {}
+    for pid in pids:
+        handle = _capture_process_handle(pid=pid)
+        if handle is not None:
+            handles[pid] = handle
+    return handles
+
+
+def _close_process_handle(handle: _ProcessHandle) -> None:
+    """Close the kernel ``pidfd`` held by ``handle``, if any."""
+    if handle.pidfd is None:
+        return
+    try:
+        os.close(handle.pidfd)
+    except OSError:
         return
 
 
-def _quiesce_process_tree(pids: set[int], pgids: set[int], root_pid: int) -> tuple[set[int], set[int]]:
+def _close_process_handles(handles: dict[int, _ProcessHandle]) -> None:
+    """Close every ``pidfd`` in ``handles`` and clear the mapping."""
+    for handle in handles.values():
+        _close_process_handle(handle=handle)
+    handles.clear()
+
+
+def _handle_is_valid(handle: _ProcessHandle) -> bool:
+    """Return whether ``handle`` still refers to the captured live process."""
+    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+    if handle.pidfd is not None and callable(pidfd_send_signal):
+        try:
+            pidfd_send_signal(handle.pidfd, 0)
+        except ProcessLookupError:
+            return False
+        except (PermissionError, OSError):
+            return handle.identity is not None and _read_process_identity(pid=handle.pid) == handle.identity
+        return True
+    return handle.identity is not None and _read_process_identity(pid=handle.pid) == handle.identity
+
+
+def _stop_captured_process(handle: _ProcessHandle) -> bool:
+    """Send ``SIGSTOP`` to ``handle`` only when it still refers to the captured process."""
+    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+    if handle.pidfd is not None and callable(pidfd_send_signal):
+        try:
+            pidfd_send_signal(handle.pidfd, signal.SIGSTOP)
+        except ProcessLookupError:
+            return False
+        except (PermissionError, OSError):
+            return handle.identity is not None and _read_process_identity(pid=handle.pid) == handle.identity
+        return True
+    if handle.identity is None or _read_process_identity(pid=handle.pid) != handle.identity:
+        return False
+    try:
+        os.kill(handle.pid, signal.SIGSTOP)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
+def _quiesce_process_tree(
+    pids: set[int],
+    pgids: set[int],
+    root_pid: int,
+    handles: dict[int, _ProcessHandle] | None = None,
+) -> tuple[set[int], set[int]]:
     """Stop the tree below the root so that it cannot grow any further.
 
     A stopped process cannot fork, so a tree whose every member is stopped
-    cannot start a new child. The scan is repeated until it finds no member
-    that was not stopped yet, so a child that was created while the tree was
-    being stopped is caught as well.
+    cannot start a new child. Only processes whose captured identity still
+    matches (via a Linux ``pidfd`` when available, or start-time identity
+    otherwise) are signalled, so a descendant PID recycled during the grace
+    period is never stopped.
 
     Args:
         pids: The pids known to belong to the tree.
         pgids: The process-group ids known to belong to the tree.
         root_pid: The pid of the root process.
+        handles: Optional pre-captured handles keyed by pid; newly discovered
+            descendants are added to it so the caller can close their fds.
 
     Returns:
-        tuple[set[int], set[int]]: The pids and the group ids of the stopped
-            tree, including the ones the scan found.
+        tuple[set[int], set[int]]: The verified pids and the group ids of the
+            stopped tree, including the ones the scan found.
     """
-    known = set(pids)
+    owns_handles = handles is None
+    active_handles: dict[int, _ProcessHandle] = {} if handles is None else handles
+    known = set(pids) & set(active_handles)
     groups = set(pgids)
-    for _ in range(TERMINATION_QUIESCE_ROUNDS):
-        for pid in known:
-            _stop_process(pid=pid)
-        fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=root_pid)
-        groups |= fresh_pgids
-        new_pids = fresh_pids - known
-        known |= fresh_pids
-        if not new_pids:
-            break
-    return known, groups
+    try:
+        if not active_handles and pids:
+            fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=root_pid)
+            groups |= fresh_pgids
+            for pid in pids & fresh_pids:
+                captured = _capture_process_handle(pid=pid)
+                if captured is not None:
+                    active_handles[pid] = captured
+                    known.add(pid)
+        for _ in range(TERMINATION_QUIESCE_ROUNDS):
+            verified: set[int] = set()
+            for pid in known:
+                handle = active_handles.get(pid)
+                if handle is not None and _stop_captured_process(handle=handle):
+                    verified.add(pid)
+            known = verified
+            fresh_pids, fresh_pgids = collect_descendant_processes(root_pid=root_pid)
+            groups |= fresh_pgids
+            new_pids: set[int] = set()
+            for pid in fresh_pids - known:
+                handle = active_handles.get(pid)
+                if handle is None or not _handle_is_valid(handle=handle):
+                    if handle is not None:
+                        _close_process_handle(handle=handle)
+                    handle = _capture_process_handle(pid=pid)
+                    if handle is None:
+                        continue
+                    active_handles[pid] = handle
+                known.add(pid)
+                new_pids.add(pid)
+            if not new_pids:
+                break
+            for pid in new_pids:
+                handle = active_handles.get(pid)
+                if handle is not None:
+                    _stop_captured_process(handle=handle)
+        return known, groups
+    finally:
+        if owns_handles:
+            _close_process_handles(handles=active_handles)
 
 
 async def terminate_process_tree(
@@ -456,53 +621,64 @@ async def terminate_process_tree(
     cancelled = False
     root_pgid = _root_process_group(process=process)
     descendant_pids, descendant_pgids = collect_descendant_processes(root_pid=process.pid)
-    _signal_root_process(process=process, sig=signal.SIGTERM, root_pgid=root_pgid)
+    handles = _capture_process_handles(pids=descendant_pids)
     try:
-        async with asyncio.timeout(grace):
-            await process.wait()
-    except TimeoutError:
-        pass
-    except asyncio.CancelledError:
-        cancelled = True
-
-    _stop_root_process(process=process)
-    if process.returncode is None:
-        # The root cannot fork while it is stopped, and neither can the
-        # descendants it already started: the whole tree is quiesced before
-        # the final scan, so a child created during the grace period is found
-        # and stopped too. The scan only runs while the root is alive, because
-        # a reaped root's pid can already belong to another process.
-        descendant_pids, descendant_pgids = _quiesce_process_tree(
-            pids=descendant_pids, pgids=descendant_pgids, root_pid=process.pid
-        )
-
-    _signal_root_process(process=process, sig=signal.SIGKILL, root_pgid=root_pgid)
-    signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
-    deadline = time.monotonic() + TERMINATION_CONFIRM_TIMEOUT
-    while time.monotonic() < deadline:
-        groups = live_process_groups(pids=descendant_pids, pgids=descendant_pgids)
-        if (
-            root_pgid is not None
-            and _root_group_is_signalable(process=process, root_pgid=root_pgid)
-            and _process_group_exists(pgid=root_pgid)
-        ):
-            groups.add(root_pgid)
-        if not groups:
-            break
-        for pgid in groups:
-            _signal_process_group(pgid=pgid, sig=signal.SIGKILL)
+        _signal_root_process(process=process, sig=signal.SIGTERM, root_pgid=root_pgid)
         try:
-            await asyncio.sleep(TERMINATION_POLL_INTERVAL)
+            async with asyncio.timeout(grace):
+                await process.wait()
+        except TimeoutError:
+            pass
         except asyncio.CancelledError:
             cancelled = True
 
-    try:
-        async with asyncio.timeout(TERMINATION_CONFIRM_TIMEOUT):
-            await process.wait()
-    except TimeoutError:
-        pass
-    except asyncio.CancelledError:
-        cancelled = True
+        _stop_root_process(process=process)
+        if process.returncode is None:
+            # The root cannot fork while it is stopped, and neither can the
+            # descendants it already started: the whole tree is quiesced before
+            # the final scan, so a child created during the grace period is found
+            # and stopped too. The scan only runs while the root is alive, because
+            # a reaped root's pid can already belong to another process.
+            descendant_pids, descendant_pgids = _quiesce_process_tree(
+                pids=descendant_pids, pgids=descendant_pgids, root_pid=process.pid, handles=handles
+            )
+        else:
+            descendant_pids = {
+                pid for pid in descendant_pids if pid in handles and _handle_is_valid(handle=handles[pid])
+            }
+
+        _signal_root_process(process=process, sig=signal.SIGKILL, root_pgid=root_pgid)
+        signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
+        deadline = time.monotonic() + TERMINATION_CONFIRM_TIMEOUT
+        while time.monotonic() < deadline:
+            descendant_pids = {
+                pid for pid in descendant_pids if pid in handles and _handle_is_valid(handle=handles[pid])
+            }
+            groups = live_process_groups(pids=descendant_pids, pgids=descendant_pgids)
+            if (
+                root_pgid is not None
+                and _root_group_is_signalable(process=process, root_pgid=root_pgid)
+                and _process_group_exists(pgid=root_pgid)
+            ):
+                groups.add(root_pgid)
+            if not groups:
+                break
+            for pgid in groups:
+                _signal_process_group(pgid=pgid, sig=signal.SIGKILL)
+            try:
+                await asyncio.sleep(TERMINATION_POLL_INTERVAL)
+            except asyncio.CancelledError:
+                cancelled = True
+
+        try:
+            async with asyncio.timeout(TERMINATION_CONFIRM_TIMEOUT):
+                await process.wait()
+        except TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            cancelled = True
+    finally:
+        _close_process_handles(handles=handles)
 
     if cancelled:
         raise asyncio.CancelledError

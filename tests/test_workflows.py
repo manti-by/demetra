@@ -2846,6 +2846,40 @@ class TestWorkflowLint:
         assert result.errors == "h" * limit
 
     @pytest.mark.asyncio
+    async def test_run_lint_and_test_includes_stderr_when_stdout_is_empty(
+        self,
+        faker,
+        mock_is_package_installed,
+        mock_run_ruff_format,
+        mock_run_ruff_checks,
+        mock_run_pytests,
+        mock_extract_errors,
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_is_package_installed.return_value = True
+        mock_run_ruff_checks.return_value = (2, "", "ruff failed: TOML parse error in pyproject.toml")
+
+        result = await run_lint_and_test(target_path)
+
+        assert result == LintTestResult(
+            has_errors=True, errors="ruff failed: TOML parse error in pyproject.toml", ran_pytest=False
+        )
+        mock_extract_errors.assert_awaited_once_with(
+            errors_output="ruff failed: TOML parse error in pyproject.toml",
+            source="ruff",
+            task_id=None,
+            environment=None,
+        )
+
+        mock_extract_errors.reset_mock()
+        mock_run_ruff_checks.return_value = (0, "", "")
+        mock_run_pytests.return_value = (4, "", "ERROR: usage: pytest [options]")
+
+        result = await run_lint_and_test(target_path)
+
+        assert result == LintTestResult(has_errors=True, errors="ERROR: usage: pytest [options]", ran_pytest=True)
+
+    @pytest.mark.asyncio
     async def test_ruff_skipped_when_feature_disabled(
         self,
         faker,

@@ -12,8 +12,10 @@ import pytest
 from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
+    _ProcessHandle,
     _quiesce_process_tree,
     _read_proc_process_table,
+    _stop_captured_process,
     build_subprocess_env,
     collect_descendant_processes,
     filter_os_env,
@@ -640,6 +642,47 @@ class TestProcessTreeCleanup:
         (proc_dir / "stat").write_bytes(b"4242 (bad\xff\xfe) S 100 4242 4242 0 -1\n")
 
         assert _read_proc_process_table(proc_root=tmp_path) == [(4242, 100, 4242)]
+
+    @pytest.mark.asyncio
+    async def test_quiesce_process_tree_does_not_stop_a_recycled_pid(self):
+        bystander = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            STUBBORN_SCRIPT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        await _read_first_line(process=bystander)
+        try:
+            handles = {bystander.pid: _ProcessHandle(pid=bystander.pid, identity="stale-identity", pidfd=None)}
+            with patch(
+                "demetra.services.runtime.subprocess.collect_descendant_processes",
+                return_value=(set(), set()),
+            ):
+                pids, _pgids = _quiesce_process_tree(
+                    pids={bystander.pid}, pgids=set(), root_pid=999999, handles=handles
+                )
+
+            assert bystander.pid not in pids
+            assert not _process_state(pid=bystander.pid).startswith("T")
+        finally:
+            os.kill(bystander.pid, signal.SIGKILL)
+            await bystander.wait()
+
+    def test_stop_captured_process_uses_pidfd_without_signalling_recycled_pid(self):
+        handle = _ProcessHandle(pid=1234, identity="100", pidfd=9)
+        fake_send = MagicMock(side_effect=ProcessLookupError)
+
+        with (
+            patch.object(signal, "pidfd_send_signal", fake_send, create=True),
+            patch("demetra.services.runtime.subprocess.os.kill") as mock_kill,
+        ):
+            stopped = _stop_captured_process(handle=handle)
+
+        assert stopped is False
+        fake_send.assert_called_once_with(9, signal.SIGSTOP)
+        mock_kill.assert_not_called()
 
 
 class TestFilterOsEnv:

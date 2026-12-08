@@ -37,6 +37,7 @@ class LintTestResult(NamedTuple):
 async def _extract_errors(
     raw_output: str,
     *,
+    stderr: str | None = None,
     source: ErrorSource,
     task_id: str | None,
     environment: SessionEnvironment | None,
@@ -45,30 +46,34 @@ async def _extract_errors(
 
     The errors are parsed deterministically first: the pytest parser reads only
     the short-summary section, so the captured output a test printed cannot
-    hide the real failure. The LLM extractor only runs when the output has no
-    recognizable format. The extraction never hides the failures: when the LLM
-    call fails or returns nothing, the raw tool output is passed through, capped
-    to the same window ``extract_errors`` reads (head for ruff, tail for pytest)
-    so an unbounded log never becomes the agent prompt.
+    hide the real failure. The LLM extractor only runs when ``stdout`` holds no
+    recognizable format, combining ``stdout`` and ``stderr`` so tool failures
+    written only to ``stderr`` (such as an invalid configuration) still reach
+    the agent. When the LLM call fails or returns nothing, the combined output
+    is passed through, capped to the same window ``extract_errors`` reads (head
+    for ruff, tail for pytest).
 
     Args:
-        raw_output: The raw ruff or pytest output.
+        raw_output: The raw ruff or pytest stdout.
+        stderr: Optional raw stderr from the same invocation.
         source: The tool that produced the output, ``ruff`` or ``pytest``.
         task_id: Optional task id used to record the LLM call in the session history.
         environment: The resolved session environment forwarded to the LLM.
 
     Returns:
-        str: The numbered error list, or the capped raw output when extraction failed.
+        str: The numbered error list, or the capped output when extraction failed.
     """
     parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
     if parsed:
         return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
 
-    capped = raw_output[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else raw_output[-ERRORS_OUTPUT_MAX_CHARS:]
+    combined = "\n".join(part for part in (raw_output, stderr) if part and part.strip())
+    if not combined:
+        return ""
+
+    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else combined[-ERRORS_OUTPUT_MAX_CHARS:]
     try:
-        findings = await extract_errors(
-            errors_output=raw_output, source=source, task_id=task_id, environment=environment
-        )
+        findings = await extract_errors(errors_output=combined, source=source, task_id=task_id, environment=environment)
     except LintError:
         print_message("Failed to extract the errors, sending the raw output to the build agent.", style="warning")
         return capped
@@ -137,10 +142,18 @@ async def run_lint_and_test(
             await record_session_step(task_id=task_id, step="lint", repeat=True)
 
         await run_ruff_format(target_path=target_path, environment=environment)
-        ruff_exit_code, ruff_result, _ = await run_ruff_checks(target_path=target_path, environment=environment)
+        ruff_exit_code, ruff_result, ruff_stderr = await run_ruff_checks(
+            target_path=target_path, environment=environment
+        )
         if ruff_exit_code:
             print_message("Processing RUFF comments", style="result")
-            errors = await _extract_errors(ruff_result, source="ruff", task_id=task_id, environment=environment)
+            errors = await _extract_errors(
+                raw_output=ruff_result,
+                stderr=ruff_stderr,
+                source="ruff",
+                task_id=task_id,
+                environment=environment,
+            )
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
@@ -158,12 +171,18 @@ async def run_lint_and_test(
             await _mark_step(task_id=task_id, step="test", status=step)
             await record_session_step(task_id=task_id, step="test", repeat=True)
 
-        pytest_exit_code, pytest_result, _ = await run_pytests(
+        pytest_exit_code, pytest_result, pytest_stderr = await run_pytests(
             target_path=target_path, session_id=session_id, environment=environment, full_suite=full_suite
         )
         if pytest_exit_code:
             print_message("Processing PYTEST errors", style="result")
-            errors = await _extract_errors(pytest_result, source="pytest", task_id=task_id, environment=environment)
+            errors = await _extract_errors(
+                raw_output=pytest_result,
+                stderr=pytest_stderr,
+                source="pytest",
+                task_id=task_id,
+                environment=environment,
+            )
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
