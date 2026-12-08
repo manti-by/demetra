@@ -1,8 +1,10 @@
 import asyncio
+import ctypes
 import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -20,6 +22,8 @@ TERMINATION_GRACE_PERIOD = 5.0
 TERMINATION_CONFIRM_TIMEOUT = 5.0
 TERMINATION_POLL_INTERVAL = 0.05
 TERMINATION_QUIESCE_ROUNDS = 3
+TERMINATION_REAP_TIMEOUT = 1.0
+PR_SET_CHILD_SUBREAPER = 36
 
 
 def filter_os_env(project_id: str | None = None) -> dict[str, str]:
@@ -132,8 +136,30 @@ def _parse_proc_stat(pid: int, stat: str) -> tuple[int, int, int] | None:
         return None
 
 
-def _read_proc_process_table(proc_root: Path) -> list[tuple[int, int, int]]:
-    """Return ``(pid, ppid, pgid)`` for every process exposed under ``/proc``."""
+def _parse_proc_stat_identity(stat: str) -> str | None:
+    """Return the immutable ``starttime`` field from a ``/proc/<pid>/stat`` payload."""
+    fields = stat[stat.rfind(")") + 1 :].split()
+    try:
+        return str(int(fields[19]))
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_proc_process_table(proc_root: Path, identities: dict[int, str] | None = None) -> list[tuple[int, int, int]]:
+    """Return ``(pid, ppid, pgid)`` for every process exposed under ``/proc``.
+
+    When ``identities`` is given, each record's start-time identity is written
+    into it from the same ``stat`` payload that produced the record, so a
+    descendant's identity is bound to the snapshot that discovered it rather
+    than to a later re-read.
+
+    Args:
+        proc_root: The proc filesystem root to read.
+        identities: Optional mapping filled with ``{pid: starttime}``.
+
+    Returns:
+        list[tuple[int, int, int]]: One ``(pid, ppid, pgid)`` record per process.
+    """
     records: list[tuple[int, int, int]] = []
     try:
         entries = list(proc_root.iterdir())
@@ -149,6 +175,10 @@ def _read_proc_process_table(proc_root: Path) -> list[tuple[int, int, int]]:
         record = _parse_proc_stat(pid=int(entry.name), stat=stat)
         if record is not None:
             records.append(record)
+            if identities is not None:
+                identity = _parse_proc_stat_identity(stat=stat)
+                if identity is not None:
+                    identities[record[0]] = identity
     return records
 
 
@@ -178,22 +208,26 @@ def _read_ps_process_table() -> list[tuple[int, int, int]]:
     return records
 
 
-def read_process_table() -> list[tuple[int, int, int]]:
+def read_process_table(identities: dict[int, str] | None = None) -> list[tuple[int, int, int]]:
     """Return ``(pid, ppid, pgid)`` for every process this user can see.
 
     ``/proc`` is read when it exists and ``ps`` is used otherwise, so the same
     cleanup runs inside a Linux container and on macOS.
+
+    Args:
+        identities: Optional mapping filled with ``{pid: starttime}`` from the
+            same snapshot, on platforms that expose it.
 
     Returns:
         list[tuple[int, int, int]]: One record per visible process.
     """
     proc_root = Path("/proc")
     if proc_root.is_dir():
-        return _read_proc_process_table(proc_root=proc_root)
+        return _read_proc_process_table(proc_root=proc_root, identities=identities)
     return _read_ps_process_table()
 
 
-def collect_descendant_processes(root_pid: int) -> tuple[set[int], set[int]]:
+def collect_descendant_processes(root_pid: int, identities: dict[int, str] | None = None) -> tuple[set[int], set[int]]:
     """Return the pids and process-group ids of every descendant of ``root_pid``.
 
     The walk has to run before ``root_pid`` is signalled: a killed parent
@@ -202,15 +236,18 @@ def collect_descendant_processes(root_pid: int) -> tuple[set[int], set[int]]:
 
     Args:
         root_pid: The process whose descendants are collected.
+        identities: Optional mapping filled with each descendant's start-time
+            identity as read from the discovery snapshot.
 
     Returns:
         tuple[set[int], set[int]]: The descendant pids and their group ids.
     """
     if not isinstance(root_pid, int) or root_pid <= 0:
         return set(), set()
+    snapshot_identities: dict[int, str] | None = {} if identities is not None else None
     children: dict[int, list[int]] = {}
     groups: dict[int, int] = {}
-    for pid, ppid, pgid in read_process_table():
+    for pid, ppid, pgid in read_process_table(identities=snapshot_identities):
         children.setdefault(ppid, []).append(pid)
         groups[pid] = pgid
     pids: set[int] = set()
@@ -221,6 +258,11 @@ def collect_descendant_processes(root_pid: int) -> tuple[set[int], set[int]]:
             continue
         pids.add(pid)
         pending.extend(children.get(pid, []))
+    if identities is not None and snapshot_identities is not None:
+        for pid in pids:
+            identity = snapshot_identities.get(pid)
+            if identity is not None:
+                identities[pid] = identity
     return pids, {groups[pid] for pid in pids if pid in groups}
 
 
@@ -388,11 +430,7 @@ def _read_proc_stat_identity(proc_root: Path, pid: int) -> str | None:
         stat = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    fields = stat[stat.rfind(")") + 1 :].split()
-    try:
-        return str(int(fields[19]))
-    except (IndexError, ValueError):
-        return None
+    return _parse_proc_stat_identity(stat=stat)
 
 
 def _read_process_identity(pid: int) -> str | None:
@@ -418,10 +456,18 @@ def _read_process_identity(pid: int) -> str | None:
     return identity or None
 
 
-def _capture_process_handle(pid: int) -> _ProcessHandle | None:
-    """Capture a stable reference to ``pid``, pinning a Linux ``pidfd`` when available."""
+def _capture_process_handle(pid: int, expected_identity: str | None = None) -> _ProcessHandle | None:
+    """Capture a stable reference to ``pid``, pinning a Linux ``pidfd`` when available.
+
+    ``expected_identity`` binds the handle to the identity the discovery
+    snapshot recorded for ``pid``: when the pid was recycled between the scan
+    and this call, the new identity does not match and no handle is captured,
+    so an unrelated replacement process is never signalled.
+    """
     identity = _read_process_identity(pid=pid)
     if identity is None:
+        return None
+    if expected_identity is not None and identity != expected_identity:
         return None
     pidfd_open = getattr(os, "pidfd_open", None)
     if callable(pidfd_open):
@@ -442,11 +488,16 @@ def _capture_process_handle(pid: int) -> _ProcessHandle | None:
     return _ProcessHandle(pid=pid, identity=identity, pidfd=None)
 
 
-def _capture_process_handles(pids: set[int]) -> dict[int, _ProcessHandle]:
-    """Capture stable process handles for every live ``pid`` in ``pids``."""
+def _capture_process_handles(pids: set[int], identities: dict[int, str] | None = None) -> dict[int, _ProcessHandle]:
+    """Capture stable process handles for every live ``pid`` in ``pids``.
+
+    ``identities`` carries the start-time identities read during discovery; a
+    pid whose current identity no longer matches is skipped.
+    """
     handles: dict[int, _ProcessHandle] = {}
     for pid in pids:
-        handle = _capture_process_handle(pid=pid)
+        expected_identity = identities.get(pid) if identities is not None else None
+        handle = _capture_process_handle(pid=pid, expected_identity=expected_identity)
         if handle is not None:
             handles[pid] = handle
     return handles
@@ -505,6 +556,30 @@ def _stop_captured_process(handle: _ProcessHandle) -> bool:
     return True
 
 
+def _kill_captured_process(handle: _ProcessHandle) -> None:
+    """Send ``SIGKILL`` directly to ``handle`` only when it still refers to the captured process.
+
+    A descendant that changed its process group during the grace period is no
+    longer reachable through its captured group, so the escalation signals the
+    captured pid itself in addition to the groups.
+    """
+    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+    if handle.pidfd is not None and callable(pidfd_send_signal):
+        try:
+            pidfd_send_signal(handle.pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        except (PermissionError, OSError):
+            return
+        return
+    if handle.identity is None or _read_process_identity(pid=handle.pid) != handle.identity:
+        return
+    try:
+        os.kill(handle.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+
+
 def _quiesce_process_tree(
     pids: set[int],
     pgids: set[int],
@@ -557,6 +632,10 @@ def _quiesce_process_tree(
                 handle = active_handles.get(pid)
                 if handle is None or not _handle_is_valid(handle=handle):
                     if handle is not None:
+                        # Drop the retired handle before closing it: leaving a
+                        # closed pidfd in the map would let the final close close
+                        # an unrelated descriptor once the number is reused.
+                        del active_handles[pid]
                         _close_process_handle(handle=handle)
                     handle = _capture_process_handle(pid=pid)
                     if handle is None:
@@ -574,6 +653,98 @@ def _quiesce_process_tree(
     finally:
         if owns_handles:
             _close_process_handles(handles=active_handles)
+
+
+def _enable_child_subreaper() -> None:
+    """Make this process the reaper of orphaned descendants on Linux.
+
+    Without a subreaper, a killed tree's children are reparented to PID 1. A
+    long-lived worker whose PID 1 does not reap them (a bare container, for
+    example) accumulates them as zombies. Becoming the child subreaper
+    reparents the orphans here, so :func:`_reap_descendants` can reap them.
+    """
+    if sys.platform != "linux":
+        return
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        return
+    try:
+        prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    except (OSError, ValueError):
+        return
+
+
+# Registering the flag when the module loads is what lets the cleanup adopt and
+# reap a tree whose root exited before it was signalled; setting it later would
+# leave those orphans reparented to PID 1.
+_enable_child_subreaper()
+
+
+async def _reap_descendants(pids: set[int], pgids: set[int]) -> None:
+    """Reap killed descendants that reparented to this subreaper.
+
+    A descendant is only reapable while it is this process's child, which is
+    the case once its own parent has died and it reparented to the subreaper.
+    Pids are taken from the captured handles and from the process table for the
+    captured groups, so a child whose root exited before the scan ran is still
+    reaped. Pids that never become ours are left alone after the bounded wait.
+
+    Args:
+        pids: The captured descendant pids to reap.
+        pgids: The captured process groups to reap.
+    """
+    reap_pids = set(pids)
+    if pgids:
+        reap_pids |= {pid for pid, _ppid, pgid in read_process_table() if pgid in pgids}
+    if not reap_pids:
+        return
+    remaining = set(reap_pids)
+    deadline = time.monotonic() + TERMINATION_REAP_TIMEOUT
+    while remaining and time.monotonic() < deadline:
+        reaped_any = False
+        for pid in list(remaining):
+            try:
+                reaped_pid, _status = os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                continue
+            if reaped_pid == pid:
+                remaining.discard(pid)
+                reaped_any = True
+        if not remaining:
+            break
+        if not reaped_any:
+            await asyncio.sleep(TERMINATION_POLL_INTERVAL)
+
+
+def reap_descendant_processes(pids: set[int], pgids: set[int], timeout: float = TERMINATION_REAP_TIMEOUT) -> None:
+    """Reap killed descendants that reparented to this child subreaper.
+
+    Blocking variant of :func:`_reap_descendants`, for the worker's hard-stop
+    path which cannot await. Only pids in the captured set or the captured
+    groups are waited on, so unrelated children are left to their owner.
+
+    Args:
+        pids: The captured descendant pids to reap.
+        pgids: The captured process groups to reap.
+        timeout: Seconds to keep retrying before giving up.
+    """
+    reap_pids = set(pids)
+    if pgids:
+        reap_pids |= {pid for pid, _ppid, pgid in read_process_table() if pgid in pgids}
+    deadline = time.monotonic() + timeout
+    while reap_pids and time.monotonic() < deadline:
+        reaped_any = False
+        for pid in list(reap_pids):
+            try:
+                reaped_pid, _status = os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                continue
+            if reaped_pid == pid:
+                reap_pids.discard(pid)
+                reaped_any = True
+        if reap_pids and not reaped_any:
+            time.sleep(TERMINATION_POLL_INTERVAL)
 
 
 async def terminate_process_tree(
@@ -595,10 +766,12 @@ async def terminate_process_tree(
     A root that ignored SIGTERM can start children while the grace period
     runs, so the root is stopped before the escalation and the tree below it
     is stopped with it: a stopped process cannot fork, so the fresh scan
-    taken after the stop sees every child the tree started. The scan only
-    runs while the root is alive, because a reaped root's pid can already
-    belong to another process. The captured groups are killed and re-checked
-    until they are gone.
+    taken after the stop sees every child the tree started. The fresh scan only
+    runs while the root is alive, and the initial snapshot is discarded once the
+    root has been reaped, because a reaped root's pid can already belong to
+    another process. The captured groups are killed and re-checked until they
+    are gone; captured pids that changed group in the grace period are signalled
+    directly as well.
 
     The cleanup bounds what it can reach: a child that was reparented before
     the first snapshot and left the root's group is not found, and the
@@ -619,9 +792,19 @@ async def terminate_process_tree(
     """
     grace = TERMINATION_GRACE_PERIOD if grace_period is None else grace_period
     cancelled = False
+    _enable_child_subreaper()
     root_pgid = _root_process_group(process=process)
-    descendant_pids, descendant_pgids = collect_descendant_processes(root_pid=process.pid)
-    handles = _capture_process_handles(pids=descendant_pids)
+    discovered_identities: dict[int, str] = {}
+    scanned_pids, scanned_pgids = collect_descendant_processes(root_pid=process.pid, identities=discovered_identities)
+    if process.returncode is None:
+        descendant_pids, descendant_pgids = scanned_pids, scanned_pgids
+    else:
+        # A reaped root's pid can already belong to another process, so a scan
+        # keyed on it would capture that process's children. The scan still runs
+        # (its callers observe one snapshot) but its result is discarded.
+        descendant_pids, descendant_pgids = set(), set()
+        discovered_identities.clear()
+    handles = _capture_process_handles(pids=descendant_pids, identities=discovered_identities)
     try:
         _signal_root_process(process=process, sig=signal.SIGTERM, root_pgid=root_pgid)
         try:
@@ -649,11 +832,19 @@ async def terminate_process_tree(
 
         _signal_root_process(process=process, sig=signal.SIGKILL, root_pgid=root_pgid)
         signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
+        for pid in descendant_pids:
+            handle = handles.get(pid)
+            if handle is not None:
+                _kill_captured_process(handle=handle)
         deadline = time.monotonic() + TERMINATION_CONFIRM_TIMEOUT
         while time.monotonic() < deadline:
             descendant_pids = {
                 pid for pid in descendant_pids if pid in handles and _handle_is_valid(handle=handles[pid])
             }
+            for pid in descendant_pids:
+                handle = handles.get(pid)
+                if handle is not None:
+                    _kill_captured_process(handle=handle)
             groups = live_process_groups(pids=descendant_pids, pgids=descendant_pgids)
             if (
                 root_pgid is not None
@@ -677,6 +868,11 @@ async def terminate_process_tree(
             pass
         except asyncio.CancelledError:
             cancelled = True
+
+        reap_groups = set(descendant_pgids)
+        if root_pgid is not None and _root_group_is_signalable(process=process, root_pgid=root_pgid):
+            reap_groups.add(root_pgid)
+        await _reap_descendants(pids=set(handles), pgids=reap_groups)
     finally:
         _close_process_handles(handles=handles)
 

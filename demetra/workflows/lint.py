@@ -67,7 +67,14 @@ async def _extract_errors(
     if parsed:
         return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
 
-    combined = "\n".join(part for part in (raw_output, stderr) if part and part.strip())
+    combined_stderr = stderr
+    if source == "pytest" and stderr:
+        # Reserve most of the tail window for stdout: pytest's short summary and
+        # INTERNALERROR tracebacks sit at the end of stdout, and an unbounded
+        # stderr appended after them would push them out of the capped output.
+        stderr_budget = max(1, ERRORS_OUTPUT_MAX_CHARS // 4)
+        combined_stderr = stderr[-stderr_budget:]
+    combined = "\n".join(part for part in (raw_output, combined_stderr) if part and part.strip())
     if not combined:
         return ""
 

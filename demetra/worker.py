@@ -6,7 +6,11 @@ from redis import Redis
 from rq import Worker
 from rq.worker.base import SHUTDOWN_SIGNAL
 
-from demetra.services.runtime.subprocess import collect_descendant_processes, signal_process_groups
+from demetra.services.runtime.subprocess import (
+    collect_descendant_processes,
+    reap_descendant_processes,
+    signal_process_groups,
+)
 from demetra.settings import LOGGING, REDIS_URL
 
 
@@ -57,6 +61,7 @@ class ProcessGroupWorker(Worker):
             super().kill_horse(sig)
         finally:
             signal_process_groups(pids=descendant_pids, pgids=descendant_pgids, sig=signal.SIGKILL)
+            reap_descendant_processes(pids=descendant_pids, pgids=descendant_pgids)
 
 
 connection = Redis.from_url(url=REDIS_URL)
