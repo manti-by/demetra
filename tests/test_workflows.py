@@ -2087,6 +2087,60 @@ class TestWorkflowBuild:
         assert mock_build_agent.call_count == 2
         mock_increment.assert_awaited_once_with(task_id=context.task.id)
 
+    @pytest.mark.asyncio
+    async def test_run_build_step_retries_when_lint_fails_without_output(
+        self,
+        faker,
+        mock_build_agent,
+        mock_run_review_agents,
+        mock_run_validate_agent,
+        mock_run_lint_and_test,
+        mock_user_input,
+        mock_bump_version,
+    ):
+        context = Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=None,
+        )
+
+        mock_build_agent.return_value = (0, "", "")
+        mock_run_validate_agent.return_value = None
+        mock_run_review_agents.return_value = None
+        mock_run_lint_and_test.side_effect = [
+            LintTestResult(has_errors=True, errors="", ran_pytest=True),
+            LintTestResult(has_errors=False, errors=None, ran_pytest=True),
+        ]
+        mock_user_input.return_value = ("1", None)
+
+        await run_build_step("test build plan", context)
+
+        assert mock_build_agent.await_count == 2
+        second_task = mock_build_agent.await_args_list[1].kwargs["task"]
+        assert "no captured output" in second_task
+
 
 class TestBuildFixPass:
     """Covers the fix pass that runs the suite after the concurrent build."""

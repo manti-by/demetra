@@ -13,6 +13,7 @@ from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
     _quiesce_process_tree,
+    _read_proc_process_table,
     build_subprocess_env,
     collect_descendant_processes,
     filter_os_env,
@@ -293,6 +294,44 @@ class TestSubprocessService:
         assert "budget" in stderr
         mock_process.terminate.assert_called_once()
         mock_process.wait.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_run_command_bounds_stream_drain_and_closes_pipes_on_line_limit(self, mock_subprocess_exec):
+        mock_process = _make_mock_process()
+        mock_stdin = MagicMock(spec=asyncio.StreamWriter)
+        mock_stdin.drain = AsyncMock()
+        mock_stdin.wait_closed = AsyncMock()
+        mock_process.stdin = mock_stdin
+        pipe_transports = {fd: MagicMock(spec=asyncio.BaseTransport) for fd in (0, 1, 2)}
+        mock_transport = MagicMock(spec=asyncio.SubprocessTransport)
+        mock_transport.get_pipe_transport.side_effect = lambda *, fd: pipe_transports[fd]
+        mock_process._transport = mock_transport
+        mock_subprocess_exec.return_value = mock_process
+
+        async def mixed_streams(stream, result: list[str] | None = None, disable_stdio: bool = False):
+            assert result is not None
+            if stream is mock_process.stdout:
+                result.append("partial stdout")
+                raise StreamLineLimitError("Stream line exceeded the 1000 byte budget")
+            result.append("partial stderr")
+            await asyncio.Event().wait()
+
+        with (
+            patch("demetra.services.runtime.subprocess.live_stream", side_effect=mixed_streams),
+            patch("demetra.services.runtime.subprocess.TERMINATION_CONFIRM_TIMEOUT", 0.02),
+        ):
+            exit_code, stdout, stderr = await run_command(
+                command=["cmd"], target_path=Path("/test"), input_text="payload"
+            )
+
+        assert exit_code == -1
+        assert stdout == "partial stdout"
+        assert "partial stderr" in stderr
+        assert "budget" in stderr
+        mock_stdin.close.assert_called()
+        mock_transport.close.assert_called_once()
+        for pipe_transport in pipe_transports.values():
+            pipe_transport.close.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_run_command_raises_on_missing_stdout(self, mock_subprocess_exec):
@@ -594,6 +633,13 @@ class TestProcessTreeCleanup:
 
         assert mock_scan.call_count > 1
         assert process.returncode is not None
+
+    def test_read_proc_process_table_decodes_invalid_utf8_in_command_name(self, tmp_path):
+        proc_dir = tmp_path / "4242"
+        proc_dir.mkdir()
+        (proc_dir / "stat").write_bytes(b"4242 (bad\xff\xfe) S 100 4242 4242 0 -1\n")
+
+        assert _read_proc_process_table(proc_root=tmp_path) == [(4242, 100, 4242)]
 
 
 class TestFilterOsEnv:

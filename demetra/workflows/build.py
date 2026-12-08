@@ -587,8 +587,11 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
             environment=context.environment,
             full_suite=True,
         )
-        if lint_result.has_errors and lint_result.errors:
-            current_task = lint_result.errors
+        if lint_result.has_errors:
+            current_task = (
+                lint_result.errors
+                or "Lint or tests failed with no captured output; inspect the worktree and fix the failure."
+            )
             rerun_attempts -= 1
             continue
         return

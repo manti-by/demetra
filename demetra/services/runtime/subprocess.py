@@ -142,7 +142,7 @@ def _read_proc_process_table(proc_root: Path) -> list[tuple[int, int, int]]:
         if not entry.name.isdigit():
             continue
         try:
-            stat = (entry / "stat").read_text()
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         record = _parse_proc_stat(pid=int(entry.name), stat=stat)
@@ -508,6 +508,45 @@ async def terminate_process_tree(
         raise asyncio.CancelledError
 
 
+def _close_process_pipes(process: asyncio.subprocess.Process) -> None:
+    """Close the pipe transports of ``process`` so their descriptors are released."""
+    if isinstance(process.stdin, asyncio.StreamWriter):
+        process.stdin.close()
+    transport = getattr(process, "_transport", None)
+    if isinstance(transport, asyncio.SubprocessTransport):
+        for fd in (0, 1, 2):
+            pipe_transport = transport.get_pipe_transport(fd=fd)
+            if pipe_transport is not None:
+                pipe_transport.close()
+        transport.close()
+    for stream in (process.stdout, process.stderr):
+        stream_transport = getattr(stream, "_transport", None)
+        if isinstance(stream_transport, asyncio.BaseTransport):
+            stream_transport.close()
+
+
+async def _drain_stream_tasks(streams: list[asyncio.Task[Any]], process: asyncio.subprocess.Process) -> None:
+    """Bound the drain of ``streams``, cancelling pending tasks and closing pipes."""
+    try:
+        async with asyncio.timeout(delay=TERMINATION_CONFIRM_TIMEOUT):
+            await asyncio.gather(*streams, return_exceptions=True)
+    except TimeoutError:
+        for stream_task in streams:
+            if not stream_task.done():
+                stream_task.cancel()
+        _close_process_pipes(process=process)
+        await asyncio.gather(*streams, return_exceptions=True)
+        return
+    except asyncio.CancelledError:
+        for stream_task in streams:
+            if not stream_task.done():
+                stream_task.cancel()
+        _close_process_pipes(process=process)
+        await asyncio.gather(*streams, return_exceptions=True)
+        raise
+    _close_process_pipes(process=process)
+
+
 async def run_command(
     command: list,
     target_path: Path,
@@ -594,7 +633,7 @@ async def run_command(
         error.append("Command timed out\n")
     except StreamLineLimitError as e:
         await terminate_process_tree(process=process)
-        await asyncio.gather(*streams, return_exceptions=True)
+        await _drain_stream_tasks(streams=streams, process=process)
         exit_code = -1
         error.append(f"{e}\n")
     except asyncio.CancelledError:
