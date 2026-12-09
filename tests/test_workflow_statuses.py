@@ -13,7 +13,7 @@ from demetra.services.persistence.database import (
     update_session_step,
     upsert_pending_session,
 )
-from demetra.workflows.lint import run_ci_loop
+from demetra.workflows.lint import LintTestResult, run_ci_loop
 
 
 class TestStepStorage:
@@ -69,7 +69,7 @@ class TestRunCiLoopStatus:
             patch("demetra.workflows.lint._commit_and_push_ci_fixes", new_callable=AsyncMock),
             patch("demetra.workflows.lint.print_message"),
         ):
-            mock_lint.return_value = (False, None)
+            mock_lint.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
 
             result = await run_ci_loop(
                 target_path=Path("/tmp/worktree"),
@@ -93,7 +93,7 @@ class TestRunCiLoopStatus:
             patch("demetra.workflows.lint._commit_and_push_ci_fixes", new_callable=AsyncMock),
             patch("demetra.workflows.lint.print_message"),
         ):
-            mock_lint.return_value = (False, None)
+            mock_lint.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
 
             await run_ci_loop(
                 target_path=Path("/tmp/worktree"),

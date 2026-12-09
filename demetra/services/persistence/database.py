@@ -820,7 +820,7 @@ async def upsert_pending_session(
                     user_id = COALESCE(EXCLUDED.user_id, sessions.user_id),
                     linear_link = COALESCE(EXCLUDED.linear_link, sessions.linear_link),
                     updated_at = EXCLUDED.updated_at
-                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, created_at, updated_at
+                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, test_plan, test_plan_posted, created_at, updated_at
                 """
             ),
             {
@@ -864,6 +864,8 @@ async def upsert_pending_session(
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1122,6 +1124,8 @@ async def get_session(task_id: str) -> Session | None:
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1159,6 +1163,8 @@ async def get_session_by_pr_link(pr_link: str) -> Session | None:
         pr_link=row.pr_link,
         linear_link=row.linear_link,
         research_report=row.research_report,
+        test_plan=row.test_plan,
+        test_plan_posted=bool(row.test_plan_posted),
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1256,6 +1262,8 @@ async def save_session(
             pr_link=row.pr_link,
             linear_link=row.linear_link,
             research_report=row.research_report,
+            test_plan=row.test_plan,
+            test_plan_posted=bool(row.test_plan_posted),
             created_at=row.created_at.isoformat(),
             updated_at=row.updated_at.isoformat(),
         )
@@ -1393,6 +1401,44 @@ async def update_session_research_report(task_id: str, research_report: str) -> 
         )
         await connection.commit()
         return getattr(result, "rowcount", 0) > 0
+
+
+async def update_session_test_plan(task_id: str, test_plan: str | None) -> bool:
+    """Store or clear a session's test plan.
+
+    Clearing the plan also resets ``test_plan_posted``, so the next generated
+    plan is posted to the ticket instead of being skipped as already posted.
+
+    Args:
+        task_id: The task identifier.
+        test_plan: The test plan markdown to store, or None to clear the plan
+            so the build does not read a plan from an earlier run.
+
+    Returns:
+        bool: True when a session row was updated, False when no session matched.
+    """
+    now = datetime.now(UTC)
+    values: dict[str, object] = {"test_plan": test_plan, "updated_at": now}
+    if test_plan is None:
+        values["test_plan_posted"] = False
+    async with get_connection() as connection:
+        result = await connection.execute(sessions.update().where(sessions.c.task_id == task_id).values(**values))
+        await connection.commit()
+        return getattr(result, "rowcount", 0) > 0
+
+
+async def mark_session_test_plan_posted(task_id: str) -> None:
+    """Mark a session's test plan as posted to the ticket.
+
+    Args:
+        task_id: The task identifier.
+    """
+    now = datetime.now(UTC)
+    async with get_connection() as connection:
+        await connection.execute(
+            sessions.update().where(sessions.c.task_id == task_id).values(test_plan_posted=True, updated_at=now)
+        )
+        await connection.commit()
 
 
 _FEEDBACK_LOOP_STEPS = ("build", "review", "lint", "test")
@@ -2118,6 +2164,67 @@ async def record_agent_invocation(
     )
     await _broadcast_session_state(task_id=task_id)
     return history
+
+
+async def get_primary_agent_session_origin_step(*, task_id: str) -> str | None:
+    """Return the step that created the task's primary agent session.
+
+    ``agent_sessions.step`` names the last invocation recorded for the
+    session, so a feature repair rewrites a build session's step to ``fix``.
+    The first invocation row of the session is stable and names the step that
+    created it, which is what tells a plan session from an already-built one.
+
+    Args:
+        task_id: The Linear task identifier.
+
+    Returns:
+        str | None: The step that created the primary session (``plan`` or
+            ``build``), or None when the task has no primary session or no
+            recorded invocation.
+    """
+    async with get_connection() as connection:
+        primary = await connection.execute(
+            select(agent_sessions.c.id).where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.is_primary))
+        )
+        row = primary.fetchone()
+        if row is None:
+            return None
+        result = await connection.execute(
+            select(session_history.c.step)
+            .where((session_history.c.agent_session_id == row.id) & (session_history.c.task_id == task_id))
+            .order_by(session_history.c.created_at.asc())
+            .limit(1)
+        )
+        origin = result.fetchone()
+    return origin.step if origin is not None else None
+
+
+async def promote_agent_session(*, task_id: str, session_id: str) -> None:
+    """Make an agent session the task's primary session.
+
+    The primary marker names the session the workflow continues from, so it is
+    only set once the run behind the session succeeded: a failed run must not
+    become the session the next run resumes.
+
+    Args:
+        task_id: The Linear task identifier.
+        session_id: The opencode session id to promote.
+    """
+    now = datetime.now(UTC)
+    async with get_transaction() as connection:
+        await connection.execute(
+            update(agent_sessions)
+            .where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.session_id != session_id))
+            .values(is_primary=False, updated_at=now)
+        )
+        await connection.execute(
+            update(agent_sessions)
+            .where((agent_sessions.c.task_id == task_id) & (agent_sessions.c.session_id == session_id))
+            .values(is_primary=True, updated_at=now)
+        )
+        await connection.execute(
+            update(sessions).where(sessions.c.task_id == task_id).values(session_id=session_id, updated_at=now)
+        )
 
 
 async def invalidate_agent_sessions(task_id: str) -> None:

@@ -16,7 +16,11 @@ from demetra.services.agents.opencode import (
     capture_agent_session,
     opencode_plan_agent,
 )
-from demetra.services.chat.tasks import QUESTION_HEADER, compile_question_answers
+from demetra.services.chat.tasks import (
+    QUESTION_HEADER,
+    compile_all_question_answers,
+    compile_question_answers,
+)
 from demetra.services.llm.openrouter import extract_questions
 from demetra.services.persistence.database import (
     clear_session_build_plan,
@@ -32,6 +36,7 @@ from demetra.services.runtime.utils import NO_ISSUE_TOKENS
 from demetra.settings import MAX_ATTEMPTS
 from demetra.workflows.notifications import notify_message, notify_status
 from demetra.workflows.resolve import run_resolve_step
+from demetra.workflows.test_plan import run_test_plan_step
 
 
 AWAITING_INPUT_RECOVERY_BODY = (
@@ -108,6 +113,9 @@ async def run_plan_step(context: Context) -> str | None:
     Iterates the plan agent, reads and saves the build plan file, records
     session token history, and resolves open questions either automatically
     (plan loop / resolve agent), via Linear comments, or through user input.
+    The loop resumes the session of the current iteration: a fresh invocation
+    that cannot be attributed starts fresh again instead of resuming the
+    stored session of an earlier one.
 
     Args:
         context: The workflow context.
@@ -125,29 +133,53 @@ async def run_plan_step(context: Context) -> str | None:
         InfiniteLoopError: When the plan loop attempt budget is exhausted.
     """
     current_task: str = context.task.text
+    # The test-plan agent receives the clarified requirements (ticket plus the
+    # answers resolved during planning) without the plan-revision instructions
+    # the resolve path appends to ``current_task``.
+    test_plan_task: str = current_task
     answer_ids: list[str] = []
     if context.is_chat:
-        question_block, answer_ids = compile_question_answers(
-            messages=await list_chat_messages(task_id=context.task.id)
-        )
+        messages = await list_chat_messages(task_id=context.task.id)
+        question_block, answer_ids = compile_question_answers(messages=messages)
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
+        # The test-plan agent starts a fresh session, so it needs every
+        # question-answer pair, including the answers already added to the
+        # resumed build planner's context.
+        all_answers_block, _ = compile_all_question_answers(messages=messages)
+        if all_answers_block:
+            test_plan_task = f"{test_plan_task}\n\nAnswers to your questions:\n{all_answers_block}"
 
     plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
+    resume_plan_session = bool(answer_ids)
+    # The session of the current invocation, tracked apart from the stored one:
+    # a fresh invocation that cannot be attributed must not resume the stale
+    # session the previous iteration left behind.
+    plan_session_id = context.session_id if resume_plan_session else None
+    fresh_plan_runs = 0
     while plan_attempts > 0:
         print_message("Running PLAN agent", style="heading")
         await update_session_step(task_id=context.task.id, step="plan")
         remove_plan_file(path=plan_file)
 
+        resumed_session_id = plan_session_id if resume_plan_session else None
+        if resumed_session_id is None:
+            # A fresh run gets its own title, so the session it creates is the
+            # only one the title can match: an older session of the same task
+            # is never mistaken for the run that just happened.
+            fresh_plan_runs += 1
+            plan_title = f"{context.task.full_title} - plan a{fresh_plan_runs}"
+        else:
+            plan_title = context.task.full_title
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_plan_agent(
             target_path=context.worktree_path,
             task=current_task,
-            task_title=context.task.full_title,
+            task_title=plan_title,
             project_id=context.project.id,
             environment=context.environment,
-            session_id=context.session_id if answer_ids else None,
+            session_id=resumed_session_id,
             plan_file=plan_file,
         )
         if exit_code != 0:
@@ -162,15 +194,22 @@ async def run_plan_step(context: Context) -> str | None:
         # Each plan run is its own session; capture it (resolving the id from the
         # unique title, which also fixes the plan-loop stale-id bug) and mark it
         # primary so sessions.session_id always points at the live plan session.
+        # A resumed run passes its known id, so no title lookup can pick an
+        # older session instead.
         history = await capture_agent_session(
             task_id=context.task.id,
             step="plan",
             target_path=context.worktree_path,
-            task_title=context.task.full_title,
+            task_title=plan_title,
+            session_id=resumed_session_id,
             is_primary=True,
             environment=context.environment,
             invoked_at=invoked_at,
         )
+        # A captured session is the one this invocation used; a resumed run
+        # keeps its session even when the capture fails, but a fresh run that
+        # cannot be attributed has no session to resume.
+        plan_session_id = (history.session_id if history is not None else None) or resumed_session_id
         if history is not None and history.session_id and context.session is not None:
             context.session.session_id = history.session_id
 
@@ -212,6 +251,7 @@ async def run_plan_step(context: Context) -> str | None:
         questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
+            await run_test_plan_step(context=context, task=test_plan_task)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -229,12 +269,14 @@ async def run_plan_step(context: Context) -> str | None:
             resolve_output = await run_resolve_step(
                 context=context, original_task=context.task.text, questions=questions
             )
+            resolved_answers = f"Resolved Answers:\n{resolve_output}"
             current_task = (
-                f"Original Task:\n{context.task.text}\n\n"
-                f"Resolved Answers:\n{resolve_output}\n\n"
+                f"Original Task:\n{context.task.text}\n\n{resolved_answers}\n\n"
                 "Revisit your plan with these resolved answers, finalize it, "
                 "and re-emit the Implementation Plan section."
             )
+            test_plan_task = f"{test_plan_task}\n\n{resolved_answers}"
+            resume_plan_session = bool(plan_session_id)
             continue
 
         if context.auto_mode:
@@ -257,6 +299,8 @@ async def run_plan_step(context: Context) -> str | None:
 
         elif result == "comment" and comment:
             current_task = comment
+            test_plan_task = f"{test_plan_task}\n\nAdditional requirements:\n{comment}"
             continue
 
+        await run_test_plan_step(context=context, task=test_plan_task)
         return build_plan

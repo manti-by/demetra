@@ -168,6 +168,7 @@ def collect_session_facts(context: Context) -> dict:
         "branch": context.branch_name,
         "worktree_path": context.worktree_path,
         "build_plan": service.truncate(text=context.build_plan or "", limit=service.WIKI["build_plan_cap"]),
+        "test_plan": service.truncate(text=context.test_plan or "", limit=service.WIKI["build_plan_cap"]),
         "session_id": context.session_id,
         "pr_link": context.session.pr_link if context.session is not None else None,
         "task_id": task.id,

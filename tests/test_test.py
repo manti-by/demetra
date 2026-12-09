@@ -36,6 +36,9 @@ class TestTestService:
             "--lf",
             "--quiet",
             "--color=no",
+            "--tb=short",
+            "-o",
+            "log_cli=false",
         ]
 
     @pytest.mark.asyncio
@@ -51,4 +54,7 @@ class TestTestService:
             "pytest",
             "--quiet",
             "--color=no",
+            "--tb=short",
+            "-o",
+            "log_cli=false",
         ]
