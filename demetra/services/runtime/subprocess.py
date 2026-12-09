@@ -23,7 +23,18 @@ TERMINATION_CONFIRM_TIMEOUT = 5.0
 TERMINATION_POLL_INTERVAL = 0.05
 TERMINATION_QUIESCE_ROUNDS = 3
 TERMINATION_REAP_TIMEOUT = 1.0
+DESCENDANT_DISCOVERY_INITIAL_INTERVAL = 0.01
+DESCENDANT_REAP_MAX_INTERVAL = 1.0
 PR_SET_CHILD_SUBREAPER = 36
+
+_SUBREAPER_PID: int | None = None
+_TRACKED_OWNER_PID: int | None = None
+_TRACKED_DESCENDANTS: dict[int, str] = {}
+_TRACKED_PGIDS: set[int] = set()
+_ACTIVE_ROOT_PIDS: set[int] = set()
+_REAPER_TASK: asyncio.Task[None] | None = None
+_REAPER_LOOP: asyncio.AbstractEventLoop | None = None
+_REAPER_WAKE_EVENT: asyncio.Event | None = None
 
 
 def filter_os_env(project_id: str | None = None) -> dict[str, str]:
@@ -182,14 +193,15 @@ def _read_proc_process_table(proc_root: Path, identities: dict[int, str] | None 
     return records
 
 
-def _read_ps_process_table() -> list[tuple[int, int, int]]:
+def _read_ps_process_table(identities: dict[int, str] | None = None) -> list[tuple[int, int, int]]:
     """Return ``(pid, ppid, pgid)`` for every process reported by ``ps``."""
     executable = shutil.which("ps")
     if executable is None:
         return []
+    columns = "pid=,ppid=,pgid=" if identities is None else "pid=,ppid=,pgid=,lstart="
     try:
         completed = subprocess.run(
-            [executable, "-A", "-o", "pid=,ppid=,pgid="],
+            [executable, "-A", "-o", columns],
             capture_output=True,
             text=True,
             check=False,
@@ -198,13 +210,24 @@ def _read_ps_process_table() -> list[tuple[int, int, int]]:
         return []
     records: list[tuple[int, int, int]] = []
     for line in completed.stdout.splitlines():
-        fields = line.split()
-        if len(fields) != 3:
-            continue
+        if identities is None:
+            fields = line.split()
+            if len(fields) != 3:
+                continue
+        else:
+            fields = line.split(None, 3)
+            if len(fields) < 3:
+                continue
         try:
-            records.append((int(fields[0]), int(fields[1]), int(fields[2])))
+            pid = int(fields[0])
+            record = (pid, int(fields[1]), int(fields[2]))
         except ValueError:
             continue
+        records.append(record)
+        if identities is not None and len(fields) == 4:
+            identity = fields[3].strip()
+            if identity:
+                identities[pid] = identity
     return records
 
 
@@ -224,7 +247,7 @@ def read_process_table(identities: dict[int, str] | None = None) -> list[tuple[i
     proc_root = Path("/proc")
     if proc_root.is_dir():
         return _read_proc_process_table(proc_root=proc_root, identities=identities)
-    return _read_ps_process_table()
+    return _read_ps_process_table(identities=identities)
 
 
 def collect_descendant_processes(root_pid: int, identities: dict[int, str] | None = None) -> tuple[set[int], set[int]]:
@@ -655,30 +678,318 @@ def _quiesce_process_tree(
             _close_process_handles(handles=active_handles)
 
 
-def _enable_child_subreaper() -> None:
+@dataclass
+class _CallDescendantTracker:
+    """Per-call state tracking descendants discovered while a subprocess runs."""
+
+    process: asyncio.subprocess.Process
+    root_pid: int
+    root_identity: str | None
+    root_pgid: int | None
+    identities: dict[int, str]
+    pgids: set[int]
+
+
+def _reset_tracking_if_forked() -> None:
+    """Clear inherited worker tracking state when running in a forked child."""
+    global _TRACKED_OWNER_PID, _REAPER_TASK, _REAPER_LOOP, _REAPER_WAKE_EVENT
+    current_pid = os.getpid()
+    if _TRACKED_OWNER_PID != current_pid:
+        _TRACKED_DESCENDANTS.clear()
+        _TRACKED_PGIDS.clear()
+        _ACTIVE_ROOT_PIDS.clear()
+        _REAPER_TASK = None
+        _REAPER_LOOP = None
+        _REAPER_WAKE_EVENT = None
+        _TRACKED_OWNER_PID = current_pid
+
+
+def _enable_child_subreaper() -> bool:
     """Make this process the reaper of orphaned descendants on Linux.
 
-    Without a subreaper, a killed tree's children are reparented to PID 1. A
-    long-lived worker whose PID 1 does not reap them (a bare container, for
-    example) accumulates them as zombies. Becoming the child subreaper
-    reparents the orphans here, so :func:`_reap_descendants` can reap them.
+    Without a subreaper, an orphaned child is reparented to PID 1. A long-lived
+    worker whose PID 1 does not reap orphans accumulates them as zombies.
+    ``PR_SET_CHILD_SUBREAPER`` is cleared across ``fork``, so the active pid is
+    recorded and re-applied in forked work horses before they spawn children.
+
+    Returns:
+        bool: True when this process is configured as a child subreaper.
     """
+    global _SUBREAPER_PID
+    _reset_tracking_if_forked()
     if sys.platform != "linux":
-        return
+        return False
+    current_pid = os.getpid()
+    if _SUBREAPER_PID == current_pid:
+        return True
     try:
         prctl = ctypes.CDLL(None, use_errno=True).prctl
     except (OSError, AttributeError):
-        return
+        return False
+    prctl.argtypes = (
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    )
+    prctl.restype = ctypes.c_int
     try:
-        prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-    except (OSError, ValueError):
-        return
+        result = prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+    if type(result) is not int or result != 0:
+        return False
+    _SUBREAPER_PID = current_pid
+    return True
 
 
-# Registering the flag when the module loads is what lets the cleanup adopt and
-# reap a tree whose root exited before it was signalled; setting it later would
-# leave those orphans reparented to PID 1.
+def _waitpid_nohang(pid: int) -> int:
+    """Poll ``pid`` with ``WNOHANG`` without ever issuing an unrestricted wait."""
+    reaped_pid, _status = os.waitpid(pid, os.WNOHANG)
+    return reaped_pid
+
+
 _enable_child_subreaper()
+
+
+def _start_call_descendant_tracker(process: asyncio.subprocess.Process) -> _CallDescendantTracker | None:
+    """Create a descendant tracker for ``process`` when its pid is trackable."""
+    root_pid = process.pid
+    if not isinstance(root_pid, int) or root_pid <= 0:
+        return None
+    root_identity = _read_process_identity(pid=root_pid)
+    root_pgid = _root_process_group(process=process)
+    pgids = {root_pgid} if root_pgid is not None else set()
+    return _CallDescendantTracker(
+        process=process,
+        root_pid=root_pid,
+        root_identity=root_identity,
+        root_pgid=root_pgid,
+        identities={},
+        pgids=pgids,
+    )
+
+
+def _snapshot_call_descendants(tracker: _CallDescendantTracker) -> None:
+    """Record newly discovered descendants of ``tracker.process`` with their identities."""
+    snapshot_identities: dict[int, str] = {}
+    records = read_process_table(identities=snapshot_identities)
+    children: dict[int, list[int]] = {}
+    groups: dict[int, int] = {}
+    for pid, ppid, pgid in records:
+        children.setdefault(ppid, []).append(pid)
+        groups[pid] = pgid
+
+    pending: list[int] = []
+    if tracker.process.returncode is None:
+        observed_root_identity = snapshot_identities.get(tracker.root_pid)
+        if tracker.root_identity is None or observed_root_identity in (None, tracker.root_identity):
+            pending.extend(children.get(tracker.root_pid, []))
+
+    verified_pids = {
+        pid
+        for pid, recorded_identity in tracker.identities.items()
+        if snapshot_identities.get(pid) == recorded_identity
+    }
+    for verified_pid in verified_pids:
+        pending.extend(children.get(verified_pid, []))
+
+    live_pgids = {groups[pid] for pid in verified_pids if pid in groups} & tracker.pgids
+    if tracker.root_pgid is not None and _root_group_is_signalable(
+        process=tracker.process, root_pgid=tracker.root_pgid
+    ):
+        live_pgids.add(tracker.root_pgid)
+    for pid, _ppid, pgid in records:
+        if pgid in live_pgids and pid != tracker.root_pid:
+            pending.append(pid)
+
+    current_self_pid = os.getpid()
+    visited: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in visited or pid <= 0 or pid in (tracker.root_pid, current_self_pid) or pid in _ACTIVE_ROOT_PIDS:
+            continue
+        visited.add(pid)
+        recorded = tracker.identities.get(pid)
+        observed = snapshot_identities.get(pid)
+        if recorded is not None:
+            if observed is not None and observed != recorded:
+                continue
+        else:
+            identity = observed if observed is not None else _read_process_identity(pid=pid)
+            if identity is None:
+                continue
+            tracker.identities[pid] = identity
+        pending.extend(children.get(pid, []))
+        if pid in groups:
+            tracker.pgids.add(groups[pid])
+
+
+async def _watch_call_descendants(tracker: _CallDescendantTracker) -> None:
+    """Periodically snapshot descendants of ``tracker.process`` while it runs."""
+    interval = DESCENDANT_DISCOVERY_INITIAL_INTERVAL
+    while tracker.process.returncode is None:
+        await asyncio.sleep(interval)
+        if tracker.process.returncode is not None:
+            return
+        _snapshot_call_descendants(tracker=tracker)
+        interval = TERMINATION_POLL_INTERVAL
+
+
+def _sweep_tracked_descendants() -> bool:
+    """Expand and reap tracked descendants whose recorded identities still match.
+
+    Each tracked PID is checked against its recorded start-time identity before
+    ``os.waitpid(pid, os.WNOHANG)`` is called, and unrestricted ``waitpid`` is
+    never used, so exit statuses owned by RQ work horses or ``asyncio`` child
+    watchers are never consumed.
+
+    Returns:
+        bool: True when tracked descendants remain alive or unreaped.
+    """
+    _reset_tracking_if_forked()
+    if not _TRACKED_DESCENDANTS:
+        _TRACKED_PGIDS.clear()
+        return False
+
+    current_self_pid = os.getpid()
+    snapshot_identities: dict[int, str] = {}
+    records = read_process_table(identities=snapshot_identities)
+    children: dict[int, list[int]] = {}
+    groups: dict[int, int] = {}
+    for pid, ppid, pgid in records:
+        children.setdefault(ppid, []).append(pid)
+        groups[pid] = pgid
+
+    verified_seeds = {
+        pid
+        for pid, recorded_identity in _TRACKED_DESCENDANTS.items()
+        if snapshot_identities.get(pid) == recorded_identity
+    }
+    live_pgids = {groups[pid] for pid in verified_seeds if pid in groups} & _TRACKED_PGIDS
+    pending: list[int] = []
+    for seed_pid in verified_seeds:
+        pending.extend(children.get(seed_pid, []))
+    for pid, _ppid, pgid in records:
+        if pgid in live_pgids:
+            pending.append(pid)
+
+    visited: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in visited or pid <= 0 or pid == current_self_pid or pid in _ACTIVE_ROOT_PIDS:
+            continue
+        visited.add(pid)
+        recorded = _TRACKED_DESCENDANTS.get(pid)
+        observed = snapshot_identities.get(pid)
+        if recorded is not None:
+            if observed is not None and observed != recorded:
+                continue
+        else:
+            identity = observed if observed is not None else _read_process_identity(pid=pid)
+            if identity is None:
+                continue
+            _TRACKED_DESCENDANTS[pid] = identity
+        pending.extend(children.get(pid, []))
+        if pid in groups:
+            _TRACKED_PGIDS.add(groups[pid])
+
+    for pid, recorded_identity in list(_TRACKED_DESCENDANTS.items()):
+        if pid <= 0 or pid == current_self_pid or pid in _ACTIVE_ROOT_PIDS:
+            _TRACKED_DESCENDANTS.pop(pid, None)
+            continue
+        observed = snapshot_identities.get(pid)
+        if observed is not None and observed != recorded_identity:
+            _TRACKED_DESCENDANTS.pop(pid, None)
+            continue
+        if _read_process_identity(pid=pid) != recorded_identity:
+            _TRACKED_DESCENDANTS.pop(pid, None)
+            continue
+        try:
+            reaped_pid = _waitpid_nohang(pid=pid)
+        except ChildProcessError:
+            if _read_process_identity(pid=pid) != recorded_identity:
+                _TRACKED_DESCENDANTS.pop(pid, None)
+            continue
+        except OSError:
+            continue
+        if reaped_pid == pid:
+            _TRACKED_DESCENDANTS.pop(pid, None)
+
+    _TRACKED_PGIDS.intersection_update({groups[pid] for pid in _TRACKED_DESCENDANTS if pid in groups})
+    return bool(_TRACKED_DESCENDANTS)
+
+
+async def _reap_tracked_descendants_loop(wake_event: asyncio.Event) -> None:
+    """Sweep ``_TRACKED_DESCENDANTS`` on the running loop until none remain."""
+    interval = TERMINATION_POLL_INTERVAL
+    try:
+        while _TRACKED_DESCENDANTS:
+            wake_event.clear()
+            previous_count = len(_TRACKED_DESCENDANTS)
+            if not _sweep_tracked_descendants():
+                return
+            if len(_TRACKED_DESCENDANTS) < previous_count:
+                interval = TERMINATION_POLL_INTERVAL
+            try:
+                await asyncio.wait_for(wake_event.wait(), timeout=interval)
+            except TimeoutError:
+                interval = min(interval * 2, DESCENDANT_REAP_MAX_INTERVAL)
+            else:
+                interval = TERMINATION_POLL_INTERVAL
+    except asyncio.CancelledError:
+        _sweep_tracked_descendants()
+        raise
+
+
+def _ensure_descendant_reaper_task() -> None:
+    """Ensure a background task is sweeping ``_TRACKED_DESCENDANTS`` on this loop."""
+    global _REAPER_TASK, _REAPER_LOOP, _REAPER_WAKE_EVENT
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if (
+        _REAPER_TASK is not None
+        and not _REAPER_TASK.done()
+        and _REAPER_LOOP is running_loop
+        and _REAPER_WAKE_EVENT is not None
+    ):
+        _REAPER_WAKE_EVENT.set()
+        return
+    wake_event = asyncio.Event()
+    _REAPER_LOOP = running_loop
+    _REAPER_WAKE_EVENT = wake_event
+    _REAPER_TASK = running_loop.create_task(_reap_tracked_descendants_loop(wake_event=wake_event))
+
+
+def _register_tracked_descendants(identities: dict[int, str], pgids: set[int]) -> None:
+    """Register discovered descendants for worker-side identity-checked reaping."""
+    _reset_tracking_if_forked()
+    if _TRACKED_DESCENDANTS:
+        _sweep_tracked_descendants()
+    current_self_pid = os.getpid()
+    added_any = False
+    for pid, identity in identities.items():
+        if not identity or pid <= 0 or pid == current_self_pid or pid in _ACTIVE_ROOT_PIDS:
+            continue
+        existing = _TRACKED_DESCENDANTS.get(pid)
+        if existing is None or existing != identity:
+            _TRACKED_DESCENDANTS[pid] = identity
+            added_any = True
+    if added_any:
+        _TRACKED_PGIDS.update(pgids)
+    if _sweep_tracked_descendants():
+        _ensure_descendant_reaper_task()
+
+
+def _complete_call_descendant_tracking(tracker: _CallDescendantTracker | None) -> None:
+    """Snapshot final descendants of a completed call and schedule reaping."""
+    if tracker is None:
+        return
+    _snapshot_call_descendants(tracker=tracker)
+    _register_tracked_descendants(identities=tracker.identities, pgids=tracker.pgids)
 
 
 async def _reap_descendants(pids: set[int], pgids: set[int]) -> None:
@@ -792,7 +1103,7 @@ async def terminate_process_tree(
     """
     grace = TERMINATION_GRACE_PERIOD if grace_period is None else grace_period
     cancelled = False
-    _enable_child_subreaper()
+    subreaper_enabled = _enable_child_subreaper()
     root_pgid = _root_process_group(process=process)
     discovered_identities: dict[int, str] = {}
     scanned_pids, scanned_pgids = collect_descendant_processes(root_pid=process.pid, identities=discovered_identities)
@@ -869,10 +1180,11 @@ async def terminate_process_tree(
         except asyncio.CancelledError:
             cancelled = True
 
-        reap_groups = set(descendant_pgids)
-        if root_pgid is not None and _root_group_is_signalable(process=process, root_pgid=root_pgid):
-            reap_groups.add(root_pgid)
-        await _reap_descendants(pids=set(handles), pgids=reap_groups)
+        if subreaper_enabled:
+            reap_groups = set(descendant_pgids)
+            if root_pgid is not None and _root_group_is_signalable(process=process, root_pgid=root_pgid):
+                reap_groups.add(root_pgid)
+            await _reap_descendants(pids=set(handles), pgids=reap_groups)
     finally:
         _close_process_handles(handles=handles)
 
@@ -978,39 +1290,59 @@ async def run_command(
         process_kwargs["start_new_session"] = True
     if input_text is not None:
         process_kwargs["stdin"] = asyncio.subprocess.PIPE
+    subreaper_enabled = _enable_child_subreaper()
     process = await asyncio.create_subprocess_exec(*command, **process_kwargs)
-    if not process.stdout or not process.stderr:
-        await terminate_process_tree(process=process)
-        raise AttributeError("stdout/stderr is None")
-
-    result, error = [], []
-    streams: list[asyncio.Task] = []
+    root_pid = process.pid if isinstance(process.pid, int) and process.pid > 0 else None
+    if root_pid is not None:
+        _ACTIVE_ROOT_PIDS.add(root_pid)
     try:
-        async with asyncio.timeout(timeout):
-            streams = [
-                asyncio.ensure_future(live_stream(process.stdout, result=result, disable_stdio=disable_stdio)),
-                asyncio.ensure_future(live_stream(process.stderr, result=error, disable_stdio=disable_stdio)),
-            ]
-            if input_text is not None:
-                if process.stdin is None:
-                    await terminate_process_tree(process=process)
-                    raise AttributeError("stdin is None")
-                streams.append(asyncio.ensure_future(pipe_stdin_input(stdin=process.stdin, text=input_text)))
-            await asyncio.gather(*streams)
+        if not process.stdout or not process.stderr:
+            await terminate_process_tree(process=process)
+            raise AttributeError("stdout/stderr is None")
 
-            exit_code = await process.wait()
-    except TimeoutError:
-        await terminate_process_tree(process=process)
-        exit_code = -1
-        error.append("Command timed out\n")
-    except StreamLineLimitError as e:
-        await terminate_process_tree(process=process)
-        await _drain_stream_tasks(streams=streams, process=process)
-        exit_code = -1
-        error.append(f"{e}\n")
-    except asyncio.CancelledError:
-        await terminate_process_tree(process=process)
-        raise
+        result, error = [], []
+        streams: list[asyncio.Task] = []
+        tracker = _start_call_descendant_tracker(process=process) if subreaper_enabled else None
+        try:
+            async with asyncio.timeout(timeout):
+                streams = [
+                    asyncio.ensure_future(live_stream(process.stdout, result=result, disable_stdio=disable_stdio)),
+                    asyncio.ensure_future(live_stream(process.stderr, result=error, disable_stdio=disable_stdio)),
+                ]
+                if input_text is not None:
+                    if process.stdin is None:
+                        await terminate_process_tree(process=process)
+                        raise AttributeError("stdin is None")
+                    streams.append(asyncio.ensure_future(pipe_stdin_input(stdin=process.stdin, text=input_text)))
+                watcher_task = (
+                    asyncio.ensure_future(_watch_call_descendants(tracker=tracker)) if tracker is not None else None
+                )
+                try:
+                    await asyncio.gather(*streams)
+                finally:
+                    if watcher_task is not None:
+                        watcher_task.cancel()
+                        await asyncio.gather(watcher_task, return_exceptions=True)
+
+                if tracker is not None:
+                    _snapshot_call_descendants(tracker=tracker)
+                exit_code = await process.wait()
+                _complete_call_descendant_tracking(tracker=tracker)
+        except TimeoutError:
+            await terminate_process_tree(process=process)
+            exit_code = -1
+            error.append("Command timed out\n")
+        except StreamLineLimitError as e:
+            await terminate_process_tree(process=process)
+            await _drain_stream_tasks(streams=streams, process=process)
+            exit_code = -1
+            error.append(f"{e}\n")
+        except asyncio.CancelledError:
+            await terminate_process_tree(process=process)
+            raise
+    finally:
+        if root_pid is not None:
+            _ACTIVE_ROOT_PIDS.discard(root_pid)
 
     return exit_code, "\n".join(result) if result else "", "\n".join(error) if error else ""
 
@@ -1063,27 +1395,49 @@ async def run_command_to_file(
             }
             if hasattr(os, "setsid"):
                 process_kwargs["start_new_session"] = True
+            subreaper_enabled = _enable_child_subreaper()
             process = await asyncio.create_subprocess_exec(*command, **process_kwargs)
-            if not process.stderr:
-                await terminate_process_tree(process=process)
-                raise AttributeError("stderr is None")
-
-            error: list[str] = []
+            root_pid = process.pid if isinstance(process.pid, int) and process.pid > 0 else None
+            if root_pid is not None:
+                _ACTIVE_ROOT_PIDS.add(root_pid)
             try:
-                async with asyncio.timeout(timeout):
-                    await live_stream(process.stderr, result=error, disable_stdio=disable_stdio)
-                    exit_code = await process.wait()
-            except TimeoutError:
-                await terminate_process_tree(process=process)
-                exit_code = -1
-                error.append("Command timed out\n")
-            except StreamLineLimitError as e:
-                await terminate_process_tree(process=process)
-                exit_code = -1
-                error.append(f"{e}\n")
-            except asyncio.CancelledError:
-                await terminate_process_tree(process=process)
-                raise
+                if not process.stderr:
+                    await terminate_process_tree(process=process)
+                    raise AttributeError("stderr is None")
+
+                error: list[str] = []
+                tracker = _start_call_descendant_tracker(process=process) if subreaper_enabled else None
+                try:
+                    async with asyncio.timeout(timeout):
+                        watcher_task = (
+                            asyncio.ensure_future(_watch_call_descendants(tracker=tracker))
+                            if tracker is not None
+                            else None
+                        )
+                        try:
+                            await live_stream(process.stderr, result=error, disable_stdio=disable_stdio)
+                        finally:
+                            if watcher_task is not None:
+                                watcher_task.cancel()
+                                await asyncio.gather(watcher_task, return_exceptions=True)
+                        if tracker is not None:
+                            _snapshot_call_descendants(tracker=tracker)
+                        exit_code = await process.wait()
+                        _complete_call_descendant_tracking(tracker=tracker)
+                except TimeoutError:
+                    await terminate_process_tree(process=process)
+                    exit_code = -1
+                    error.append("Command timed out\n")
+                except StreamLineLimitError as e:
+                    await terminate_process_tree(process=process)
+                    exit_code = -1
+                    error.append(f"{e}\n")
+                except asyncio.CancelledError:
+                    await terminate_process_tree(process=process)
+                    raise
+            finally:
+                if root_pid is not None:
+                    _ACTIVE_ROOT_PIDS.discard(root_pid)
 
         stdout_data = tmp_path.read_bytes().decode(errors="replace")
     finally:

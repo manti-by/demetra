@@ -9,13 +9,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import demetra.services.runtime.subprocess as subprocess_module
 from demetra.library.exceptions import StreamLineLimitError
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import (
+    _enable_child_subreaper,
     _ProcessHandle,
     _quiesce_process_tree,
     _read_proc_process_table,
     _stop_captured_process,
+    _sweep_tracked_descendants,
     build_subprocess_env,
     collect_descendant_processes,
     filter_os_env,
@@ -683,6 +686,233 @@ class TestProcessTreeCleanup:
         assert stopped is False
         fake_send.assert_called_once_with(9, signal.SIGSTOP)
         mock_kill.assert_not_called()
+
+
+class TestSubreaperDescendantReaping:
+    """Covers worker-side tracking and identity-checked reaping of orphaned descendants."""
+
+    @pytest.fixture(autouse=True)
+    async def isolate_tracking_state(self):
+        original_subreaper_pid = subprocess_module._SUBREAPER_PID
+        original_owner_pid = subprocess_module._TRACKED_OWNER_PID
+        original_descendants = dict(subprocess_module._TRACKED_DESCENDANTS)
+        original_pgids = set(subprocess_module._TRACKED_PGIDS)
+        subprocess_module._TRACKED_DESCENDANTS.clear()
+        subprocess_module._TRACKED_PGIDS.clear()
+        yield
+        task = subprocess_module._REAPER_TASK
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        subprocess_module._REAPER_TASK = None
+        subprocess_module._REAPER_LOOP = None
+        subprocess_module._REAPER_WAKE_EVENT = None
+        subprocess_module._TRACKED_DESCENDANTS.clear()
+        subprocess_module._TRACKED_DESCENDANTS.update(original_descendants)
+        subprocess_module._TRACKED_PGIDS.clear()
+        subprocess_module._TRACKED_PGIDS.update(original_pgids)
+        subprocess_module._SUBREAPER_PID = original_subreaper_pid
+        subprocess_module._TRACKED_OWNER_PID = original_owner_pid
+
+    def test_enable_child_subreaper_accounts_for_platform_and_prctl_result(self, monkeypatch):
+        monkeypatch.setattr(subprocess_module, "_SUBREAPER_PID", None)
+        monkeypatch.setattr(subprocess_module.sys, "platform", "darwin")
+        assert _enable_child_subreaper() is False
+
+        monkeypatch.setattr(subprocess_module.sys, "platform", "linux")
+        failing_libc = MagicMock()
+        failing_libc.prctl.return_value = -1
+        with patch("demetra.services.runtime.subprocess.ctypes.CDLL", return_value=failing_libc):
+            assert _enable_child_subreaper() is False
+            assert subprocess_module._SUBREAPER_PID is None
+
+        succeeding_libc = MagicMock()
+        succeeding_libc.prctl.return_value = 0
+        with patch("demetra.services.runtime.subprocess.ctypes.CDLL", return_value=succeeding_libc):
+            assert _enable_child_subreaper() is True
+            assert subprocess_module._SUBREAPER_PID == os.getpid()
+            assert _enable_child_subreaper() is True
+            assert succeeding_libc.prctl.call_count == 1
+
+            with patch("demetra.services.runtime.subprocess.os.getpid", return_value=os.getpid() + 1000):
+                assert _enable_child_subreaper() is True
+                assert succeeding_libc.prctl.call_count == 2
+
+    def test_sweep_waits_only_for_matching_identities_and_never_uses_unrestricted_wait(self):
+        subprocess_module._TRACKED_OWNER_PID = os.getpid()
+        subprocess_module._TRACKED_DESCENDANTS.update(
+            {
+                4100: "orig-4100",
+                4200: "orig-4200",
+                4300: "orig-4300",
+            }
+        )
+        current_identities = {
+            4100: "reused-by-rq-horse",
+            4300: "orig-4300",
+        }
+
+        def fake_identity(pid: int) -> str | None:
+            return current_identities.get(pid)
+
+        with (
+            patch("demetra.services.runtime.subprocess.read_process_table", return_value=[]),
+            patch("demetra.services.runtime.subprocess._read_process_identity", side_effect=fake_identity),
+            patch("demetra.services.runtime.subprocess.os.waitpid", return_value=(4300, 0)) as mock_waitpid,
+        ):
+            still_pending = _sweep_tracked_descendants()
+
+        assert still_pending is False
+        mock_waitpid.assert_called_once_with(4300, os.WNOHANG)
+        assert subprocess_module._TRACKED_DESCENDANTS == {}
+
+    def test_sweep_retains_descendant_with_living_parent_until_reparented(self):
+        subprocess_module._TRACKED_OWNER_PID = os.getpid()
+        subprocess_module._TRACKED_DESCENDANTS[5100] = "id-5100"
+
+        with (
+            patch("demetra.services.runtime.subprocess.read_process_table", return_value=[]),
+            patch("demetra.services.runtime.subprocess._read_process_identity", return_value="id-5100"),
+            patch("demetra.services.runtime.subprocess.os.waitpid", side_effect=ChildProcessError) as first_wait,
+        ):
+            assert _sweep_tracked_descendants() is True
+            first_wait.assert_called_once_with(5100, os.WNOHANG)
+
+        assert subprocess_module._TRACKED_DESCENDANTS == {5100: "id-5100"}
+
+        with (
+            patch("demetra.services.runtime.subprocess.read_process_table", return_value=[]),
+            patch("demetra.services.runtime.subprocess._read_process_identity", return_value="id-5100"),
+            patch("demetra.services.runtime.subprocess.os.waitpid", return_value=(5100, 0)) as second_wait,
+        ):
+            assert _sweep_tracked_descendants() is False
+            second_wait.assert_called_once_with(5100, os.WNOHANG)
+
+        assert subprocess_module._TRACKED_DESCENDANTS == {}
+
+    @pytest.mark.asyncio
+    async def test_run_command_skips_descendant_tracking_when_subreaper_is_unavailable(self, tmp_path):
+        with (
+            patch("demetra.services.runtime.subprocess._enable_child_subreaper", return_value=False),
+            patch("demetra.services.runtime.subprocess._start_call_descendant_tracker") as mock_start_tracker,
+        ):
+            exit_code, stdout, _stderr = await run_command(
+                command=[sys.executable, "-c", "print('ok')"],
+                target_path=tmp_path,
+                disable_stdio=True,
+            )
+
+        assert exit_code == 0
+        assert stdout.strip() == "ok"
+        mock_start_tracker.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_run_command_tracks_and_reaps_descendant_after_successful_exit(self, tmp_path):
+        reap_polls: list[int] = []
+        ready_to_reap = False
+
+        def controlled_waitpid_nohang(pid: int) -> int:
+            reap_polls.append(pid)
+            assert pid > 0
+            if ready_to_reap:
+                return pid
+            return 0
+
+        bystander = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(0.15)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        spawn_detached_script = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen("
+            "[sys.executable, '-c', 'import time; time.sleep(2.0)'], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+            "start_new_session=True"
+            ")\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(0.15)\n"
+        )
+        target_descendant_pid: int | None = None
+        try:
+            with (
+                patch("demetra.services.runtime.subprocess._enable_child_subreaper", return_value=True),
+                patch("demetra.services.runtime.subprocess._waitpid_nohang", side_effect=controlled_waitpid_nohang),
+            ):
+                exit_code, stdout, _stderr = await run_command(
+                    command=[sys.executable, "-c", spawn_detached_script],
+                    target_path=tmp_path,
+                    disable_stdio=True,
+                )
+                assert exit_code == 0
+                target_descendant_pid = int(stdout.strip())
+                assert target_descendant_pid in subprocess_module._TRACKED_DESCENDANTS
+                assert bystander.pid not in subprocess_module._TRACKED_DESCENDANTS
+
+                ready_to_reap = True
+                deadline = time.monotonic() + 1.0
+                while target_descendant_pid in subprocess_module._TRACKED_DESCENDANTS and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+
+                assert target_descendant_pid not in subprocess_module._TRACKED_DESCENDANTS
+                assert target_descendant_pid in reap_polls
+                assert bystander.pid not in reap_polls
+                assert await bystander.wait() == 0
+        finally:
+            if target_descendant_pid is not None and _pid_alive(pid=target_descendant_pid):
+                try:
+                    os.kill(target_descendant_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if sys.platform == "linux":
+                    try:
+                        os.waitpid(target_descendant_pid, 0)
+                    except ChildProcessError:
+                        pass
+            if bystander.returncode is None:
+                bystander.kill()
+                await bystander.wait()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="PR_SET_CHILD_SUBREAPER is Linux-only")
+    @pytest.mark.asyncio
+    async def test_linux_subreaper_reaps_real_orphaned_descendant_after_run_command(self, tmp_path):
+        spawn_detached_script = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen("
+            "[sys.executable, '-c', 'import time; time.sleep(0.25)'], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+            "start_new_session=True"
+            ")\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(0.1)\n"
+        )
+        exit_code, stdout, _stderr = await run_command(
+            command=[sys.executable, "-c", spawn_detached_script],
+            target_path=tmp_path,
+            disable_stdio=True,
+        )
+
+        assert exit_code == 0
+        descendant_pid = int(stdout.strip())
+        assert await _wait_until_gone(pid=descendant_pid, timeout=2.0)
+        assert descendant_pid not in subprocess_module._TRACKED_DESCENDANTS
+
+    @pytest.mark.asyncio
+    async def test_terminate_process_tree_preserves_reap_descendants_when_subreaper_enabled(self):
+        mock_process = _make_mock_process()
+        mock_process.pid = 999999
+        mock_process.returncode = 0
+
+        with (
+            patch("demetra.services.runtime.subprocess._enable_child_subreaper", return_value=True),
+            patch("demetra.services.runtime.subprocess.collect_descendant_processes", return_value=(set(), set())),
+            patch("demetra.services.runtime.subprocess._reap_descendants", new_callable=AsyncMock) as mock_reap,
+        ):
+            await terminate_process_tree(process=mock_process, grace_period=0.01)
+
+        mock_reap.assert_awaited_once()
 
 
 class TestFilterOsEnv:
