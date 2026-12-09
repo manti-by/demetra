@@ -18,7 +18,7 @@ class TestCodeRabbitService:
         with patch(
             "demetra.services.agents.coderabbit.run_command",
             new_callable=AsyncMock,
-            return_value=("output", "", ""),
+            return_value=(0, "", ""),
         ):
             yield
 
@@ -30,6 +30,7 @@ class TestCodeRabbitService:
         )
 
         assert result is not None
+        assert result[0] == 0
 
 
 class TestEncryptionService:

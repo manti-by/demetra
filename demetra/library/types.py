@@ -53,6 +53,20 @@ class PathConfig(TypedDict):
     path: Path
 
 
+class CodeRabbitConfig(PathConfig):
+    api_key: str | None
+    region: str
+
+
+class CodeRabbitFinding(TypedDict):
+    severity: str
+    file_name: str
+    start_line: int | None
+    end_line: int | None
+    title: str
+    instructions: str
+
+
 class OpenCodeConfig(PathConfig):
     plan_model: str
     resolve_model: str

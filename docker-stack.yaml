@@ -32,6 +32,10 @@ x-demetra-env: &demetra-env
 
 x-demetra-base: &demetra-base
   image: "${DEMETRA_IMAGE:-mantiby/demetra:latest}"
+  # Every app container reads .env.docker here. Set IS_CODERABBIT_ENABLED and
+  # CODERABBIT_API_KEY in that file for the CodeRabbit reviewer to run in
+  # production; CODERABBIT_PATH must stay /usr/local/bin/coderabbit (the path
+  # baked into the image).
   env_file: .env.docker
   dns:
     - 1.1.1.1

@@ -7,6 +7,11 @@ x-demetra-env: &demetra-env
   LANGSMITH_ENDPOINT: "${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}"
   LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
   LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-Demetra}"
+  IS_CODERABBIT_ENABLED: "${IS_CODERABBIT_ENABLED:-false}"
+  CODERABBIT_REVIEW_EVERY_ROUND: "${CODERABBIT_REVIEW_EVERY_ROUND:-false}"
+  CODERABBIT_API_KEY: "${CODERABBIT_API_KEY:-}"
+  CODERABBIT_REGION: "${CODERABBIT_REGION:-us}"
+  CODERABBIT_PATH: "${CODERABBIT_PATH:-/usr/local/bin/coderabbit}"
 
 x-demetra-base: &demetra-base
   image: mantiby/demetra:latest
