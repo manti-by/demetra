@@ -195,7 +195,7 @@ async def run_comments_workflow(
             worktree_path=worktree_path,
             session=session,
         )
-        await run_build_step(build_plan=summary, context=context)
+        await run_build_step(build_plan=summary, context=context, feedback=summary)
 
         has_staged = await git_add_all(target_path=worktree_path, environment=environment, project_id=project.id)
         if not has_staged and not await git_has_unpushed_commits(

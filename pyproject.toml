@@ -75,7 +75,11 @@ exclude_dirs = [
 # interpolate table names, which PostgreSQL cannot take as bind parameters;
 # those names are validated against a regex and the information_schema
 # allow-list, then quoted (demetra/tools/database.py).
-skips = ["B101", "B308", "B608", "B703"]
+# B404/B603 are skipped because the process-table read in
+# demetra/services/runtime/subprocess.py runs one fixed `ps` argument list
+# resolved through shutil.which, with no shell and no caller input; the same
+# pair is already ignored for ruff (S603).
+skips = ["B101", "B308", "B404", "B603", "B608", "B703"]
 
 [tool.curlylint.rules]
 indent = 2

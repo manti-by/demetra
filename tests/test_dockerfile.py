@@ -33,22 +33,5 @@ class TestDockerfileDeployerImage:
         assert "COPY demetra/ /opt/demetra/src/demetra/" in dockerfile
         assert "chmod -R go-w /opt/demetra/src" in dockerfile
 
-
-class TestDockerfileCodeRabbitCLI:
-    def test_version_arg_defaults_live_in_the_global_arg_scope(self):
-        global_args = _dockerfile().split("FROM ", 1)[0]
-
-        assert "ARG CODERABBIT_VERSION=" in global_args
-
-    def test_installs_the_cli_headlessly(self):
-        dockerfile = _dockerfile()
-
-        assert "https://cli.coderabbit.ai/install.sh" in dockerfile
-        assert "CODERABBIT_INSTALL_DIR=/usr/local/bin" in dockerfile
-        assert "CI=1" in dockerfile
-
-    def test_copies_the_binary_into_the_runtime_image(self):
-        assert "COPY --from=builder /usr/local/bin/coderabbit /usr/local/bin/coderabbit" in _dockerfile()
-
-    def test_asserts_the_installed_cli_version(self):
-        assert 'coderabbit --version | grep -qF "${CODERABBIT_VERSION}"' in _dockerfile()
+    def test_packages_the_version_manifest_next_to_the_code(self):
+        assert "COPY pyproject.toml /opt/demetra/src/pyproject.toml" in _dockerfile()

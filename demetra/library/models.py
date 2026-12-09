@@ -13,6 +13,7 @@ from demetra.library.types import FeedbackLoops, OpenRouterConfig, WaitlistStatu
 
 
 StepType = Literal[
+    "draft",
     "initial",
     "plan",
     "research",
@@ -30,6 +31,9 @@ StepType = Literal[
     "awaiting_input",
     "researched",
     "merged",
+    "test_plan",
+    "tests",
+    "fix",
 ]
 
 
@@ -191,6 +195,13 @@ class CreateChat:
 
 
 @dataclass
+class UpdateChat:
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+
+
+@dataclass
 class CreateChatMessage:
     body: str
 
@@ -336,6 +347,8 @@ class Session:
     pr_link: str | None = None
     linear_link: str | None = None
     research_report: str | None = None
+    test_plan: str | None = None
+    test_plan_posted: bool = False
 
 
 @dataclass(frozen=True)
@@ -433,6 +446,36 @@ class DeployState:
             last_error=payload.get("last_error"),
             pending_recreate=bool(payload.get("pending_recreate")),
         )
+
+
+@dataclass
+class DeployStatus:
+    """Rollout progress of the worker service.
+
+    ``updated`` counts the workers already running the target revision and
+    ``busy`` counts those still running the previous one. ``target_revision``
+    is the commit the rollout is converging on, and ``state`` is the Swarm
+    update state (``completed``, ``paused``, ``none`` ...).
+    """
+
+    updated: int = 0
+    busy: int = 0
+    total: int = 0
+    target_revision: str | None = None
+    state: str | None = None
+
+    @property
+    def is_idle(self) -> bool:
+        """Return whether every worker runs the target revision."""
+        return self.busy == 0
+
+
+@dataclass
+class AppInfo:
+    """The app version and the current worker rollout status."""
+
+    version: str
+    deploy: DeployStatus = field(default_factory=DeployStatus)
 
 
 def empty_feedback_loops() -> FeedbackLoops:
@@ -662,14 +705,22 @@ def settings_default(key: str) -> str | None:
 
     if key.startswith("OPENCODE_") and key.endswith("_MODEL"):
         agent = key[len("OPENCODE_") : -len("_MODEL")].lower()
-        opencode_models = {
-            "plan": OPENCODE["plan_model"],
-            "build": OPENCODE["build_model"],
-            "resolve": OPENCODE["resolve_model"],
-            "validate": OPENCODE["validate_model"],
-            "research": OPENCODE["research_model"],
-        }
-        return opencode_models.get(agent)
+        match agent:
+            case "plan":
+                return OPENCODE["plan_model"]
+            case "build":
+                return OPENCODE["build_model"]
+            case "resolve":
+                return OPENCODE["resolve_model"]
+            case "validate":
+                return OPENCODE["validate_model"]
+            case "research":
+                return OPENCODE["research_model"]
+            case "test_plan":
+                return OPENCODE.get("test_plan_model")
+            case "tests":
+                return OPENCODE.get("tests_model")
+        return None
 
     if key.startswith("LINEAR_STATE_") and key.endswith("_ID"):
         state = key[len("LINEAR_STATE_") : -len("_ID")].lower()
@@ -797,6 +848,24 @@ class SessionEnvironment:
             str: The resolved model.
         """
         return self.get("OPENCODE_RESEARCH_MODEL")
+
+    @property
+    def opencode_test_plan_model(self) -> str:
+        """Return the OpenCode model used by the test-plan agent.
+
+        Returns:
+            str: The resolved model.
+        """
+        return self.get("OPENCODE_TEST_PLAN_MODEL")
+
+    @property
+    def opencode_tests_model(self) -> str:
+        """Return the OpenCode model used by the tests agent.
+
+        Returns:
+            str: The resolved model.
+        """
+        return self.get("OPENCODE_TESTS_MODEL")
 
     @property
     def review_models(self) -> list[str]:
@@ -998,6 +1067,16 @@ class Context:
                 no session.
         """
         return self.session.build_plan if self.session is not None else None
+
+    @property
+    def test_plan(self) -> str | None:
+        """Return the test plan when a session is present.
+
+        Returns:
+            str | None: The session test plan, or None when the context has
+                no session.
+        """
+        return self.session.test_plan if self.session is not None else None
 
 
 @dataclass

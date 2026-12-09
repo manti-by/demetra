@@ -30,6 +30,7 @@ from demetra.services.persistence.database import (
     chat_task_id,
     claim_session_for_rerun,
     claim_session_for_resume,
+    claim_session_for_run,
     clear_session_build_plan,
     create_chat,
     create_project,
@@ -49,6 +50,7 @@ from demetra.services.persistence.database import (
     post_chat_answer,
     post_chat_message,
     save_session,
+    update_chat,
     update_session_step,
 )
 from demetra.settings import DATABASE
@@ -363,7 +365,7 @@ class TestChatSessionsListing:
 
         assert state is not None
         assert state.is_chat is True
-        assert state.step == "initial"
+        assert state.step == "draft"
 
 
 class TestBuildChatTask:
@@ -510,7 +512,7 @@ class TestNotificationGate:
 
 class TestChatAPI:
     @pytest.mark.asyncio
-    async def test_create_returns_201_and_enqueues(self, authenticated_client: TestClient, project: dict):
+    async def test_create_returns_201_in_draft_without_enqueue(self, authenticated_client: TestClient, project: dict):
         with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
             response = authenticated_client.post(
                 "/api/v1/chats",
@@ -527,8 +529,10 @@ class TestChatAPI:
         assert payload["id"] == f"CH-{payload['chat_id']}"
         assert payload["project_name"] == project["name"]
         assert payload["tags"] == ["Backend"]
-        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=payload["id"])
-        assert await get_session(task_id=payload["id"]) is not None
+        mock_enqueue.assert_not_called()
+        session = await get_session(task_id=payload["id"])
+        assert session is not None
+        assert session.step == "draft"
 
     @pytest.mark.asyncio
     async def test_create_rejects_empty_title(self, authenticated_client: TestClient, project: dict):
@@ -572,7 +576,7 @@ class TestChatAPI:
         assert payload["chat"]["project_name"] == project["name"]
         assert [message["body"] for message in payload["messages"]] == ["hello"]
         assert payload["session"]["is_chat"] is True
-        assert payload["session"]["step"] == "initial"
+        assert payload["session"]["step"] == "draft"
         assert payload["session"]["feedback_loops"] == {"review": 0, "test": 0}
 
     @pytest.mark.asyncio
@@ -680,19 +684,6 @@ class TestChatAPI:
         assert await list_chats(user_id=TEST_USER_ID) == []
 
     @pytest.mark.asyncio
-    async def test_create_enqueue_failure_marks_session_failed(self, authenticated_client: TestClient, project: dict):
-        with patch("demetra.api.chats.enqueue_workflow", side_effect=RuntimeError("broker down")):
-            response = authenticated_client.post(
-                "/api/v1/chats",
-                json={"title": "Title", "description": "desc", "project_id": project["id"], "tags": []},
-            )
-
-        assert response.status_code == 503
-        created = await list_chats(user_id=TEST_USER_ID)
-        assert len(created) == 1
-        assert (await _session_for(task_id=created[0].id)).step == "failed"
-
-    @pytest.mark.asyncio
     async def test_message_resumes_awaiting_input_session(
         self, authenticated_client: TestClient, chat: Chat, project: dict
     ):
@@ -794,6 +785,153 @@ class TestChatAPI:
         )
 
         assert response.status_code == 400
+
+
+class TestDraftChatState:
+    @pytest.mark.asyncio
+    async def test_created_chat_starts_in_draft(self, chat: Chat):
+        assert (await _session_for(task_id=chat.id)).step == "draft"
+
+    @pytest.mark.asyncio
+    async def test_claim_session_for_run_moves_draft_to_initial(self, chat: Chat):
+        assert await claim_session_for_run(task_id=chat.id) is True
+        assert (await _session_for(task_id=chat.id)).step == "initial"
+
+    @pytest.mark.asyncio
+    async def test_claim_session_for_run_is_exclusive(self, chat: Chat):
+        assert await claim_session_for_run(task_id=chat.id) is True
+        assert await claim_session_for_run(task_id=chat.id) is False
+
+    @pytest.mark.asyncio
+    async def test_claim_session_for_run_rejects_non_draft(self, chat: Chat):
+        await update_session_step(task_id=chat.id, step="build")
+
+        assert await claim_session_for_run(task_id=chat.id) is False
+        assert (await _session_for(task_id=chat.id)).step == "build"
+
+    @pytest.mark.asyncio
+    async def test_update_chat_persists_fields_and_session_name(self, chat: Chat):
+        updated = await update_chat(
+            task_id=chat.id,
+            user_id=TEST_USER_ID,
+            title="Edited title",
+            description="Edited description",
+            tags=["Frontend"],
+        )
+
+        assert updated is not None
+        assert updated.title == "Edited title"
+        assert updated.description == "Edited description"
+        assert updated.tags == ["Frontend"]
+        assert (await _session_for(task_id=chat.id)).name == f"{chat.id}: Edited title"
+
+    @pytest.mark.asyncio
+    async def test_update_chat_is_user_scoped(self, chat: Chat):
+        assert await update_chat(task_id=chat.id, user_id="someone-else", title="Edited") is None
+        assert (await _chat_by_task_id(task_id=chat.id)).title == chat.title
+
+    @pytest.mark.asyncio
+    async def test_patch_updates_draft_chat(self, authenticated_client: TestClient, chat: Chat, project: dict):
+        response = authenticated_client.patch(
+            f"/api/v1/chats/{chat.id}",
+            json={"title": "Edited title", "description": "Edited description", "tags": ["Frontend"]},
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["title"] == "Edited title"
+        assert payload["description"] == "Edited description"
+        assert payload["tags"] == ["Frontend"]
+        assert payload["project_name"] == project["name"]
+        assert (await _chat_by_task_id(task_id=chat.id)).title == "Edited title"
+
+    @pytest.mark.asyncio
+    async def test_patch_rejects_non_draft(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_step(task_id=chat.id, step="build")
+
+        response = authenticated_client.patch(f"/api/v1/chats/{chat.id}", json={"title": "Edited title"})
+
+        assert response.status_code == 409
+        assert (await _chat_by_task_id(task_id=chat.id)).title == chat.title
+
+    @pytest.mark.asyncio
+    async def test_patch_is_user_scoped(self, cross_user_client: TestClient, chat: Chat):
+        response = cross_user_client.patch(f"/api/v1/chats/{chat.id}", json={"title": "Edited title"})
+
+        assert response.status_code == 404
+        assert (await _chat_by_task_id(task_id=chat.id)).title == chat.title
+
+    @pytest.mark.asyncio
+    async def test_patch_rejects_empty_title(self, authenticated_client: TestClient, chat: Chat):
+        response = authenticated_client.patch(f"/api/v1/chats/{chat.id}", json={"title": "   "})
+
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_run_claims_draft_and_enqueues(self, authenticated_client: TestClient, chat: Chat, project: dict):
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/run")
+
+        assert response.status_code == 200
+        assert response.json() == {"started": True}
+        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=chat.id)
+        assert (await _session_for(task_id=chat.id)).step == "initial"
+
+    @pytest.mark.asyncio
+    async def test_run_rejects_non_draft(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_step(task_id=chat.id, step="build")
+
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/run")
+
+        assert response.status_code == 409
+        mock_enqueue.assert_not_called()
+        assert (await _session_for(task_id=chat.id)).step == "build"
+
+    @pytest.mark.asyncio
+    async def test_run_rejects_unready_project(self, authenticated_client: TestClient, chat: Chat, project: dict):
+        with (
+            patch(
+                "demetra.api.chats.get_project_by_id",
+                new_callable=AsyncMock,
+                return_value={**project, "state": "provisioning"},
+            ),
+            patch("demetra.api.chats.enqueue_workflow") as mock_enqueue,
+        ):
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/run")
+
+        assert response.status_code == 400
+        mock_enqueue.assert_not_called()
+        assert (await _session_for(task_id=chat.id)).step == "draft"
+
+    @pytest.mark.asyncio
+    async def test_run_rejects_ambiguous_project_name(
+        self, authenticated_client: TestClient, chat: Chat, project: dict
+    ):
+        await _create_project(name=project["name"])
+
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/run")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "Project name is ambiguous"
+        mock_enqueue.assert_not_called()
+        assert (await _session_for(task_id=chat.id)).step == "draft"
+
+    @pytest.mark.asyncio
+    async def test_run_enqueue_failure_marks_session_failed(self, authenticated_client: TestClient, chat: Chat):
+        with patch("demetra.api.chats.enqueue_workflow", side_effect=RuntimeError("broker down")):
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/run")
+
+        assert response.status_code == 503
+        assert (await _session_for(task_id=chat.id)).step == "failed"
+
+    @pytest.mark.asyncio
+    async def test_sessions_step_filter_accepts_draft(self, authenticated_client: TestClient, chat: Chat):
+        response = authenticated_client.get("/api/v1/sessions", params={"step": "draft"})
+
+        assert response.status_code == 200
+        assert chat.id in {row["task_id"] for row in response.json()}
 
 
 class TestChatSessionDeletion:

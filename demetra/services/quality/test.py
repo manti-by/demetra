@@ -30,7 +30,7 @@ async def run_pytests(
     command = [str(UV["path"]), "run", "--active", "pytest"]
     if not full_suite:
         command.append("--lf")
-    command.extend(["--quiet", "--color=no"])
+    command.extend(["--quiet", "--color=no", "--tb=short", "-o", "log_cli=false"])
     return await run_command(
         command=command,
         target_path=target_path,

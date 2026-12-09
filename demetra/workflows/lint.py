@@ -1,11 +1,18 @@
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from demetra.library.exceptions import BuildError, LintError
 from demetra.library.models import SessionEnvironment
-from demetra.services.agents.opencode import agent_failure_error, capture_agent_session, opencode_build_agent
-from demetra.services.llm.openrouter import ErrorSource, extract_errors
+from demetra.services.agents.opencode import (
+    FEEDBACK_POLICY,
+    agent_failure_error,
+    capture_agent_session,
+    opencode_build_agent,
+)
+from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS, ErrorSource, extract_errors
 from demetra.services.persistence.database import record_session_step, update_session_step
+from demetra.services.quality.errors import parse_pytest_errors, parse_ruff_errors
 from demetra.services.quality.lint import run_ruff_checks, run_ruff_format
 from demetra.services.quality.test import run_pytests
 from demetra.services.runtime.tui import print_message
@@ -14,37 +21,72 @@ from demetra.services.vcs.git import git_add_all, git_commit, git_force_push
 from demetra.settings import FEATURES, MAX_ATTEMPTS
 
 
+class LintTestResult(NamedTuple):
+    """The outcome of the optional ruff and pytest checks.
+
+    ``has_errors`` alone cannot tell a passing check from a skipped one: both
+    report no errors. The steps that ran are named next to it, so a caller
+    never reports a pass for a check that never ran.
+    """
+
+    has_errors: bool
+    errors: str | None
+    ran_pytest: bool
+
+
 async def _extract_errors(
     raw_output: str,
     *,
+    stderr: str | None = None,
     source: ErrorSource,
     task_id: str | None,
     environment: SessionEnvironment | None,
 ) -> str:
-    """Return the cleaned errors for the build agent, or the raw output.
+    """Return the cleaned errors for the build agent, or the capped raw output.
 
-    The extraction never hides the failures: when the LLM call fails or
-    returns nothing, the raw tool output is passed through unchanged.
+    The errors are parsed deterministically first: the pytest parser reads only
+    the short-summary section, so the captured output a test printed cannot
+    hide the real failure. The LLM extractor only runs when ``stdout`` holds no
+    recognizable format, combining ``stdout`` and ``stderr`` so tool failures
+    written only to ``stderr`` (such as an invalid configuration) still reach
+    the agent. When the LLM call fails or returns nothing, the combined output
+    is passed through, capped to the same window ``extract_errors`` reads (head
+    for ruff, tail for pytest).
 
     Args:
-        raw_output: The raw ruff or pytest output.
+        raw_output: The raw ruff or pytest stdout.
+        stderr: Optional raw stderr from the same invocation.
         source: The tool that produced the output, ``ruff`` or ``pytest``.
         task_id: Optional task id used to record the LLM call in the session history.
         environment: The resolved session environment forwarded to the LLM.
 
     Returns:
-        str: The numbered error list, or the raw output when extraction failed.
+        str: The numbered error list, or the capped output when extraction failed.
     """
+    parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
+    if parsed:
+        return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
+
+    combined_stderr = stderr
+    if source == "pytest" and stderr:
+        # Reserve most of the tail window for stdout: pytest's short summary and
+        # INTERNALERROR tracebacks sit at the end of stdout, and an unbounded
+        # stderr appended after them would push them out of the capped output.
+        stderr_budget = max(1, ERRORS_OUTPUT_MAX_CHARS // 4)
+        combined_stderr = stderr[-stderr_budget:]
+    combined = "\n".join(part for part in (raw_output, combined_stderr) if part and part.strip())
+    if not combined:
+        return ""
+
+    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else combined[-ERRORS_OUTPUT_MAX_CHARS:]
     try:
-        findings = await extract_errors(
-            errors_output=raw_output, source=source, task_id=task_id, environment=environment
-        )
+        findings = await extract_errors(errors_output=combined, source=source, task_id=task_id, environment=environment)
     except LintError:
         print_message("Failed to extract the errors, sending the raw output to the build agent.", style="warning")
-        return raw_output
+        return capped
 
     if not findings:
-        return raw_output
+        return capped
     return "\n".join(f"{i + 1}. {finding}" for i, finding in enumerate(findings))
 
 
@@ -71,12 +113,14 @@ async def run_lint_and_test(
     environment: SessionEnvironment | None = None,
     full_suite: bool = False,
     step: str | None = None,
-) -> tuple[bool, str | None]:
+    include_lint: bool = True,
+) -> LintTestResult:
     """Run the optional ruff and pytest steps over a project directory.
 
     Ruff and pytest only run when the package is installed and the matching
     feature flag is enabled. The first failing step returns its extracted
-    errors as feedback for the build agent.
+    errors as feedback for the build agent. A step that is skipped is
+    reported as not run, so a caller cannot mistake it for a pass.
 
     Args:
         target_path: Directory to lint and test.
@@ -88,13 +132,15 @@ async def run_lint_and_test(
         full_suite: Run the whole pytest suite instead of only the last failures.
         step: Optional session status to report instead of ``lint`` or ``test``,
             used by the merge and rebase workflows.
+        include_lint: Run the ruff step before pytest; False runs only pytest.
 
     Returns:
-        tuple[bool, str | None]: Whether a step failed, and the failure
-            output when one did.
+        LintTestResult: Whether a step failed, the failure output when one did
+            and whether pytest actually ran.
     """
     if (
-        await is_package_installed(target_path=target_path, package_name="ruff", environment=environment)
+        include_lint
+        and await is_package_installed(target_path=target_path, package_name="ruff", environment=environment)
         and FEATURES["is_ruff_enabled"]
     ):
         print_message("Running RUFF linter", style="heading")
@@ -103,38 +149,55 @@ async def run_lint_and_test(
             await record_session_step(task_id=task_id, step="lint", repeat=True)
 
         await run_ruff_format(target_path=target_path, environment=environment)
-        ruff_exit_code, ruff_result, _ = await run_ruff_checks(target_path=target_path, environment=environment)
+        ruff_exit_code, ruff_result, ruff_stderr = await run_ruff_checks(
+            target_path=target_path, environment=environment
+        )
         if ruff_exit_code:
             print_message("Processing RUFF comments", style="result")
-            errors = await _extract_errors(ruff_result, source="ruff", task_id=task_id, environment=environment)
+            errors = await _extract_errors(
+                raw_output=ruff_result,
+                stderr=ruff_stderr,
+                source="ruff",
+                task_id=task_id,
+                environment=environment,
+            )
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
-            return True, errors
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
+
+    ran_pytest = False
 
     if (
         await is_package_installed(target_path=target_path, package_name="pytest", environment=environment)
         and FEATURES["is_pytest_enabled"]
     ):
         print_message("Running PYTESTs", style="heading")
+        ran_pytest = True
         if task_id:
             await _mark_step(task_id=task_id, step="test", status=step)
             await record_session_step(task_id=task_id, step="test", repeat=True)
 
-        pytest_exit_code, pytest_result, _ = await run_pytests(
+        pytest_exit_code, pytest_result, pytest_stderr = await run_pytests(
             target_path=target_path, session_id=session_id, environment=environment, full_suite=full_suite
         )
         if pytest_exit_code:
             print_message("Processing PYTEST errors", style="result")
-            errors = await _extract_errors(pytest_result, source="pytest", task_id=task_id, environment=environment)
+            errors = await _extract_errors(
+                raw_output=pytest_result,
+                stderr=pytest_stderr,
+                source="pytest",
+                task_id=task_id,
+                environment=environment,
+            )
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
-            return True, errors
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=True)
 
     if task_id:
         await _mark_step(task_id=task_id, step="lint", status=step)
-    return False, None
+    return LintTestResult(has_errors=False, errors=None, ran_pytest=ran_pytest)
 
 
 async def _commit_and_push_ci_fixes(
@@ -182,7 +245,9 @@ async def run_ci_loop(
     pytest suite runs on every check, so a repair that breaks a previously
     passing test is caught instead of being hidden by last-failed mode. A failed
     check with no captured output is still a failure: the build agent gets a
-    generic prompt instead of an empty task.
+    generic prompt instead of an empty task. Repairs run as the ``build-solo-agent``
+    because a failing check can name any file, test files included, which the
+    feature-only ``build-agent`` is not permitted to edit.
 
     Args:
         target_path: Directory to lint, test and repair.
@@ -200,7 +265,7 @@ async def run_ci_loop(
     await _mark_step(task_id=task_id, step="build", status=step)
 
     for attempt in range(MAX_ATTEMPTS["ci"] + 1):
-        has_errors, errors = await run_lint_and_test(
+        result = await run_lint_and_test(
             target_path=target_path,
             session_id=session_id,
             task_id=task_id,
@@ -208,7 +273,7 @@ async def run_ci_loop(
             full_suite=True,
             step=step,
         )
-        if not has_errors:
+        if not result.has_errors:
             await _mark_step(task_id=task_id, step="build", status=step)
             await _commit_and_push_ci_fixes(
                 target_path=target_path,
@@ -218,6 +283,7 @@ async def run_ci_loop(
                 project_id=project_id,
             )
             return True
+        errors = result.errors
         if not errors:
             errors = "Lint or tests failed with no captured output; inspect the worktree and rerun the checks."
         if attempt == MAX_ATTEMPTS["ci"]:
@@ -230,7 +296,8 @@ async def run_ci_loop(
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_build_agent(
             target_path=target_path,
-            task=errors,
+            task=f"{errors}{FEEDBACK_POLICY}",
+            agent="build-solo-agent",
             session_id=session_id,
             task_title=task_title,
             project_id=project_id,
@@ -238,7 +305,7 @@ async def run_ci_loop(
         )
         if exit_code != 0:
             raise agent_failure_error(
-                agent="build-agent",
+                agent="build-solo-agent",
                 exit_code=exit_code,
                 stdout=stdout,
                 stderr=stderr,

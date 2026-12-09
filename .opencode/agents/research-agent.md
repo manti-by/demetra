@@ -2,12 +2,19 @@
 description: Validates Linear tickets against wiki and web sources and produces a research report.
 mode: primary
 temperature: 0.5
-permission:
-  edit: deny
-  bash:
-    "*": allow
-    "git commit*": deny
-    "git push*": deny
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "git commit*"
+    effect: deny
+  - action: shell
+    resource: "git push*"
+    effect: deny
 ---
 
 You validate Linear tickets by researching wiki and web sources and produce a research report. You do not implement code unless strictly necessary to answer the ticket's questions.

@@ -3,6 +3,8 @@ import { getSessionHistory, type Session, type SessionHistoryResponse } from '..
 import { MarkdownContent } from './MarkdownContent';
 import { SessionHistory } from './SessionHistory';
 
+const FORBIDDEN_RENDER_TAGS = ['img', 'style', 'video', 'audio', 'source', 'track', 'picture', 'iframe', 'object', 'embed', 'link'];
+
 const EMPTY_TOKEN_TOTALS = { length: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0 };
 interface SessionArtifactsProps {
   taskId: string | null;
@@ -32,6 +34,8 @@ function SessionArtifactsInner(
   const [isRendered, setIsRendered] = useState(true);
   const [researchModalOpen, setResearchModalOpen] = useState(false);
   const [researchIsRendered, setResearchIsRendered] = useState(true);
+  const [testModalOpen, setTestModalOpen] = useState(false);
+  const [testIsRendered, setTestIsRendered] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -84,7 +88,14 @@ function SessionArtifactsInner(
   }, []);
   const closeResearchModal = useCallback(() => setResearchModalOpen(false), []);
 
+  const openTestModal = useCallback(() => {
+    setTestIsRendered(true);
+    setTestModalOpen(true);
+  }, []);
+  const closeTestModal = useCallback(() => setTestModalOpen(false), []);
+
   useEffect(() => {
+    setTestModalOpen(false);
     setHistoryOpen(false);
     setHistoryFocusStep(null);
     setHistoryData(null);
@@ -99,6 +110,10 @@ function SessionArtifactsInner(
       historyAbortRef.current = null;
     };
   }, [taskId]);
+
+  useEffect(() => {
+    if (!session?.test_plan) setTestModalOpen(false);
+  }, [session?.test_plan]);
 
   useEffect(() => () => {
     if (copyResetRef.current) clearTimeout(copyResetRef.current);
@@ -150,11 +165,12 @@ function SessionArtifactsInner(
 
   const hasPrLink = !!session.pr_link;
   const hasBuildPlan = !!session.build_plan;
+  const hasTestPlan = !!session.test_plan;
   const hasResearchReport = !!session.research_report;
   const hasLinearLink = !!session.linear_link;
   const hasHistory = session.has_history ?? !!session.session_id;
 
-  if (!hasPrLink && !hasBuildPlan && !hasResearchReport && !hasLinearLink && !hasHistory) {
+  if (!hasPrLink && !hasBuildPlan && !hasTestPlan && !hasResearchReport && !hasLinearLink && !hasHistory) {
     return <div className="session-artifacts" />;
   }
 
@@ -210,6 +226,15 @@ function SessionArtifactsInner(
           View Research Report
         </a>
       )}
+      {hasTestPlan && (
+        <a className="session-artifacts-link" href="#" onClick={(e) => { e.preventDefault(); openTestModal(); }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          View Test Plan
+        </a>
+      )}
       {hasHistory && (
         <a className="session-artifacts-link" href="#" onClick={(e) => { e.preventDefault(); openHistory(); }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -259,12 +284,36 @@ function SessionArtifactsInner(
               {!researchIsRendered ? (
                 <pre className="build-plan-text">{session.research_report}</pre>
               ) : (
-                <MarkdownContent content={session.research_report!} className="rendered-content" forbidTags={['img', 'style']} />
+                <MarkdownContent content={session.research_report!} className="rendered-content" forbidTags={FORBIDDEN_RENDER_TAGS} />
               )}
             </div>
             <div className="modal-footer">
               <button className="modal-btn" onClick={() => setResearchIsRendered(!researchIsRendered)}>
                 {researchIsRendered ? 'Show Markdown' : 'Show Rendered'}
+              </button>
+            </div>
+        </div>
+        </div>
+      )}
+      {testModalOpen && hasTestPlan && (
+        <div className="modal-overlay" onClick={closeTestModal}>
+          <div className="modal-content research-plan-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Test Plan</h2>
+              <button className="modal-close" onClick={closeTestModal} aria-label="Close">
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="modal-body">
+              {!testIsRendered ? (
+                <pre className="build-plan-text">{session.test_plan}</pre>
+              ) : (
+                <MarkdownContent content={session.test_plan!} className="rendered-content" forbidTags={FORBIDDEN_RENDER_TAGS} />
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="modal-btn" onClick={() => setTestIsRendered(!testIsRendered)}>
+                {testIsRendered ? 'Show Markdown' : 'Show Rendered'}
               </button>
             </div>
         </div>

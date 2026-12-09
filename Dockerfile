@@ -91,6 +91,7 @@ RUN mkdir -p /srv/demetra/src/ /var/log/demetra/ /tmp/demetra \
     && chown -R demetra:demetra /srv/demetra/src/ /var/log/demetra/ /tmp/demetra/
 
 COPY demetra/ /opt/demetra/src/demetra/
+COPY pyproject.toml /opt/demetra/src/pyproject.toml
 RUN chmod -R go-w /opt/demetra/src
 
 COPY configs/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

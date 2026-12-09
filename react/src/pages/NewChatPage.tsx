@@ -173,7 +173,7 @@ export function NewChatPage() {
 
           <div className="form-actions">
             <button type="button" className="btn-primary" onClick={handleSubmit} disabled={submitting || projects.length === 0}>
-              {submitting ? "Starting..." : "Start chat"}
+              {submitting ? "Creating..." : "Create draft"}
             </button>
           </div>
         </div>

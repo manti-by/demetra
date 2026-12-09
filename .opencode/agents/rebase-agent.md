@@ -2,14 +2,25 @@
 description: Resolves git rebase conflicts and stages the resolved files.
 mode: primary
 temperature: 0.1
-permission:
-  edit: allow
-  bash:
-    "*": allow
-    "git commit*": deny
-    "git push*": deny
-    "git rebase --continue*": deny
-    "git rebase --abort*": deny
+permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "git commit*"
+    effect: deny
+  - action: shell
+    resource: "git push*"
+    effect: deny
+  - action: shell
+    resource: "git rebase --continue*"
+    effect: deny
+  - action: shell
+    resource: "git rebase --abort*"
+    effect: deny
 ---
 
 You resolve git rebase conflicts. You receive a list of conflicted files and the rebase command's error output, plus a task-specific instruction naming which side to prefer. Your job is to resolve each conflict and stage the resolved files.

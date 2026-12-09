@@ -355,6 +355,7 @@ const hello = "world";`}</pre>
             </div>
           </div>
           <div className="sg-row sg-wrap" style={{ marginTop: 12 }}>
+            <span className="session-step draft">draft</span>
             <span className="session-step initial">initial</span>
             <span className="session-step plan">plan</span>
             <span className="session-step build">build</span>

@@ -32,6 +32,10 @@ export interface FlowNode {
   tone: FlowTone;
   terminal?: boolean;
   finalSteps?: string[];
+  // History step for a done node whose current step is past it: Plan keeps
+  // "plan" instead of the later test_plan alias, and Build keeps "build" when
+  // no test-failure retry produced a "fix" record.
+  doneStep?: string;
 }
 
 export interface FlowFeedback {
@@ -55,14 +59,16 @@ export const RESEARCH_FLOW: FlowNode[] = [
 ];
 
 export const BUILD_FLOW: FlowNode[] = [
+  { key: "draft", label: "Draft", steps: ["draft"], tone: "warning" },
   { key: "linear", label: "Linear", steps: ["initial"], tone: "warning" },
   {
     key: "plan",
     label: "Plan",
-    steps: ["plan", "awaiting_input"],
+    steps: ["plan", "awaiting_input", "test_plan"],
     tone: "warning",
+    doneStep: "plan",
   },
-  { key: "build", label: "Build", steps: ["build"], tone: "accent" },
+  { key: "build", label: "Build", steps: ["build", "tests", "fix"], tone: "accent", doneStep: "build" },
   { key: "validate", label: "Validate", steps: ["validate"], tone: "accent" },
   { key: "review", label: "Review", steps: ["review"], tone: "accent" },
   { key: "lint", label: "Lint", steps: ["lint"], tone: "accent" },
@@ -139,7 +145,8 @@ export function historyStepForNode(
   if (candidates.length === 0) return null;
   if (state === "done") {
     const index = candidates.indexOf(currentStep ?? "");
-    return index === -1 ? candidates[candidates.length - 1] : candidates[index];
+    if (index !== -1) return candidates[index];
+    return node.doneStep ?? candidates[candidates.length - 1];
   }
   if (state === "active") {
     const index = candidates.indexOf(currentStep ?? "");
