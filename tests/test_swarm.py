@@ -20,6 +20,7 @@ from demetra.services.daemons.swarm import (
     deployer_stack_config_command,
     deployer_stack_deploy_command,
     deployer_update_command,
+    get_service_image_revision,
     get_service_update_state,
     image_tag,
     inspect_revisions_command,
@@ -386,6 +387,19 @@ class TestListRevisions:
             assert await list_revisions(checkout_path=CHECKOUT, service=API_SERVICE) == [NO_LABEL_VALUE]
 
     @pytest.mark.asyncio
+    async def test_drops_blank_lines_between_the_revisions(self):
+        with (
+            patch(
+                "demetra.services.daemons.swarm.list_running_containers",
+                new_callable=AsyncMock,
+                return_value=["c1", "c2"],
+            ),
+            patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run,
+        ):
+            mock_run.return_value = (True, f"{SHA}\n\n{SHA}")
+            assert await list_revisions(checkout_path=CHECKOUT, service=API_SERVICE) == [SHA, SHA]
+
+    @pytest.mark.asyncio
     async def test_reports_no_containers_without_querying_them(self):
         with (
             patch(
@@ -435,6 +449,32 @@ class TestGetServiceUpdateState:
         with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = (False, "")
             assert await get_service_update_state(checkout_path=CHECKOUT, service=API_SERVICE) is None
+
+
+class TestGetServiceImageRevision:
+    @pytest.mark.asyncio
+    async def test_reads_the_commit_tag_of_the_desired_image(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (True, f"mantiby/demetra:{SHA}")
+            assert await get_service_image_revision(checkout_path=CHECKOUT, service=API_SERVICE) == SHA
+
+    @pytest.mark.asyncio
+    async def test_reads_the_tag_of_a_digest_pinned_image(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (True, f"mantiby/demetra:{SHA}@sha256:{'a' * 64}")
+            assert await get_service_image_revision(checkout_path=CHECKOUT, service=API_SERVICE) == SHA
+
+    @pytest.mark.asyncio
+    async def test_ignores_an_image_without_a_commit_tag(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (True, "mantiby/demetra:latest")
+            assert await get_service_image_revision(checkout_path=CHECKOUT, service=API_SERVICE) is None
+
+    @pytest.mark.asyncio
+    async def test_returns_none_on_error(self):
+        with patch("demetra.services.daemons.swarm.run_swarm_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = (False, "")
+            assert await get_service_image_revision(checkout_path=CHECKOUT, service=API_SERVICE) is None
 
 
 class TestWaitForRevision:
@@ -639,12 +679,19 @@ class TestProductionStackFile:
         # attachable.
         assert network["attachable"] is True
 
-    def test_postgres_is_not_published_to_the_host(self):
+    def test_postgres_is_published_for_host_admin_access(self):
         postgres = _stack()["services"]["postgres"]
 
         # Swarm publishes through the ingress mesh on every host interface, so
-        # a published database port would expose it beyond the stack network.
-        assert "ports" not in postgres
+        # the published port reaches the host the stack runs on.
+        assert postgres["ports"] == ["54321:5432"]
+
+    def test_postgres_keeps_its_data_in_a_named_volume(self):
+        postgres = _stack()["services"]["postgres"]
+
+        # The published port only exposes the database; the data lives in the
+        # named volume, so a stack rollout keeps it.
+        assert postgres["volumes"] == ["postgres_data:/var/lib/postgresql"]
 
     def test_the_watcher_replaces_the_separate_listener_service(self):
         services = _stack()["services"]

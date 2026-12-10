@@ -33,24 +33,6 @@ BUILD_IMAGE := docker build --platform linux/amd64 --tag $(DEPLOY_IMAGE) --tag m
 run-demetra:
 	uv run main.py --project-name demetra --no-auto
 
-run-demetra-auto:
-	uv run main.py --project-name demetra --auto --plan-loop
-
-run-odin:
-	uv run main.py --project-name odin --no-auto
-
-run-odin-auto:
-	uv run main.py --project-name odin --auto --plan-loop
-
-run-coruscant:
-	uv run main.py --project-name coruscant --no-auto
-
-run-coruscant-auto:
-	uv run main.py --project-name coruscant --auto --plan-loop
-
-run-mgallery-auto:
-	uv run main.py --project-name mgallery --auto --plan-loop
-
 
 # Patch deploy, the same sequence the deploy daemon runs. Migrations run before
 # the stack update: they are the expand half of an expand/contract change, so

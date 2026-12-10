@@ -20,6 +20,7 @@ the running tasks untouched.
 import asyncio
 import logging
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -54,6 +55,7 @@ DEFAULT_UPDATE_PARALLELISM = "1"
 DEFAULT_UPDATE_ORDER = "start-first"
 WORKER_STOP_GRACE_MARGIN = 60
 NO_LABEL_VALUE = "<no value>"
+REVISION_TAG_PATTERN = re.compile(r"[0-9a-f]{40}")
 UPDATE_STATE_NONE = "none"
 UPDATE_STATE_COMPLETED = "completed"
 FAILED_UPDATE_STATES: frozenset[str] = frozenset(
@@ -485,6 +487,25 @@ def service_update_state_command(service: str, *, stack_name: str = STACK_NAME) 
     )
 
 
+def service_image_command(service: str, *, stack_name: str = STACK_NAME) -> list[str]:
+    """Build the command that reads a Swarm service's desired image.
+
+    Args:
+        service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
+
+    Returns:
+        list[str]: The ``docker service inspect`` command.
+    """
+    return docker_command(
+        "service",
+        "inspect",
+        "--format",
+        "{{.Spec.TaskTemplate.ContainerSpec.Image}}",
+        service_label(service=service, stack_name=stack_name),
+    )
+
+
 async def run_swarm_command(
     checkout_path: Path,
     command: list[str],
@@ -673,7 +694,9 @@ async def list_revisions(checkout_path: Path, service: str, *, stack_name: str =
     """Read the image revision labels of a service's running containers.
 
     An empty or missing label is normalised to ``<no value>`` so a container
-    built without a revision never looks like a successful deploy.
+    built without a revision never looks like a successful deploy. Blank lines
+    are dropped: they are not containers, and counting them as unlabelled ones
+    would inflate the rollout counts.
 
     Args:
         checkout_path: The host checkout that holds the stack file and env.
@@ -694,7 +717,7 @@ async def list_revisions(checkout_path: Path, service: str, *, stack_name: str =
     )
     if not succeeded:
         return None
-    return [revision or NO_LABEL_VALUE for revision in output.splitlines()]
+    return [revision.strip() or NO_LABEL_VALUE for revision in output.splitlines() if revision.strip()]
 
 
 def count_revisions(revisions: list[str], target_revision: str | None) -> dict[str, int]:
@@ -755,6 +778,35 @@ async def get_service_update_state(checkout_path: Path, service: str, *, stack_n
         command=service_update_state_command(service=service, stack_name=stack_name),
     )
     return output or None if succeeded else None
+
+
+async def get_service_image_revision(checkout_path: Path, service: str, *, stack_name: str = STACK_NAME) -> str | None:
+    """Read the revision a Swarm service converges on from its desired image.
+
+    Swarm updates the service spec before it rolls the tasks, so the image in
+    the spec names the revision the rollout targets even while the previous
+    tasks are still running. The deploy builds a per-commit image tag, so the
+    tag is the revision the service is converging on; an image that is not
+    tagged with a commit (``:latest`` or a digest) has no revision to report.
+
+    Args:
+        checkout_path: The host checkout that holds the stack file and env.
+        service: The service name as written in the stack file.
+        stack_name: The Swarm stack namespace owning the service.
+
+    Returns:
+        str | None: The revision the service converges on, or None when the
+            image carries no commit tag.
+    """
+    succeeded, output = await run_swarm_command(
+        checkout_path=checkout_path,
+        command=service_image_command(service=service, stack_name=stack_name),
+    )
+    if not succeeded:
+        return None
+    reference = output.strip().split("@", 1)[0]
+    tag = reference.rsplit(":", 1)[-1]
+    return tag if REVISION_TAG_PATTERN.fullmatch(tag) else None
 
 
 async def wait_for_revision(

@@ -98,10 +98,8 @@ services:
     # POSTGRES_DB/POSTGRES_USER/POSTGRES_PASSWORD next to DB_NAME/DB_USER/
     # DB_PASSWORD. Keep each POSTGRES_* value equal to its DB_* counterpart.
     env_file: .env.docker
-    # No published port: the routing mesh would expose the database on every
-    # host interface, and nothing outside the stack needs it. The migration
-    # one-shot and the deployer reach it over `demetra_default`; use
-    # `docker exec` for manual access.
+    ports:
+      - "54321:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:

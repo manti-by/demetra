@@ -33,6 +33,7 @@ from demetra.services.daemons.swarm import (
     count_service_revisions,
     deploy_stack,
     deployer_update_command,
+    get_service_image_revision,
     get_service_update_state,
     image_tag,
     list_revisions,
@@ -491,19 +492,26 @@ async def publish_worker_deploy_status(
 
     The counts split the running workers into those already on the target
     revision and those still draining the previous one. The target is the
-    revision being rolled out when the caller knows it, otherwise the last
-    deployed one, and otherwise whatever the workers currently agree on. A
-    Docker query that fails publishes an empty status instead of raising, so a
-    Docker hiccup never aborts a deploy cycle.
+    revision being rolled out when the caller knows it, otherwise the revision
+    the worker service converges on (the image Swarm is rolling out), and
+    otherwise the revision the workers currently agree on. The service spec is
+    the source of truth because it names the rollout target even when the stack
+    was rolled by another path than this daemon, which leaves the persisted
+    state behind. A Docker query that fails publishes an empty status instead
+    of raising, so a Docker hiccup never aborts a deploy cycle.
 
     Args:
         checkout_path: The host checkout the daemon deploys.
         state: The persisted deploy state, used for the last deployed revision.
         target_revision: The revision being rolled out, when the caller knows it.
     """
-    resolved = target_revision or state.last_deployed_sha
+    resolved = target_revision
+    if resolved is None:
+        resolved = await get_service_image_revision(checkout_path=checkout_path, service=WORKER_SERVICE)
     if resolved is None:
         resolved = await get_running_worker_revision(checkout_path=checkout_path)
+    if resolved is None:
+        resolved = state.last_deployed_sha
     counts = await count_service_revisions(
         checkout_path=checkout_path, service=WORKER_SERVICE, target_revision=resolved
     )

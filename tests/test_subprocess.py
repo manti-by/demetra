@@ -350,6 +350,38 @@ class TestSubprocessService:
         mock_process.terminate.assert_called_once()
 
 
+class TestCapturedOutput:
+    """The captured streams reproduce the child's output verbatim.
+
+    The reader yields newline-terminated lines, so the captured stdout must
+    not gain a blank line between them: a caller that parses the output line
+    by line would count the blank lines as entries.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_captured_stdout_has_no_blank_lines_between_the_lines(self, tmp_path):
+        exit_code, stdout, _ = await run_command(
+            command=["sh", "-c", "printf 'one\\ntwo\\nthree\\n'"],
+            target_path=tmp_path,
+            disable_stdio=True,
+        )
+
+        assert exit_code == 0
+        assert stdout == "one\ntwo\nthree\n"
+        assert stdout.splitlines() == ["one", "two", "three"]
+
+    @pytest.mark.asyncio
+    async def test_the_captured_stderr_has_no_blank_lines_between_the_lines(self, tmp_path):
+        exit_code, _, stderr = await run_command(
+            command=["sh", "-c", "printf 'one\\ntwo\\n' >&2"],
+            target_path=tmp_path,
+            disable_stdio=True,
+        )
+
+        assert exit_code == 0
+        assert stderr.splitlines() == ["one", "two"]
+
+
 class TestSubprocessToFile:
     """Regression tests for `run_command_to_file`.
 

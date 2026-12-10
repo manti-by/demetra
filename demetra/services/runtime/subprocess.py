@@ -1252,9 +1252,9 @@ async def run_command(
     that writes without ever emitting a newline cannot exhaust memory. When
     ``input_text`` is given it is piped to the process on stdin, which lets
     callers deliver large payloads (e.g. prompts) without command-line length
-    limits. A timeout, an oversized line or a cancellation stops the whole
-    process tree through :func:`terminate_process_tree`, so commands the child
-    started in their own process group cannot outlive the call.
+    limits. The captured streams reproduce the child's output verbatim: the
+    reader yields newline-terminated lines, so the lines are concatenated
+    without an added separator and no blank line appears between them.
 
     Args:
         command: The command to run as a list of arguments.
@@ -1344,7 +1344,7 @@ async def run_command(
         if root_pid is not None:
             _ACTIVE_ROOT_PIDS.discard(root_pid)
 
-    return exit_code, "\n".join(result) if result else "", "\n".join(error) if error else ""
+    return exit_code, "".join(result) if result else "", "".join(error) if error else ""
 
 
 async def run_command_to_file(
@@ -1443,4 +1443,4 @@ async def run_command_to_file(
     finally:
         tmp_path.unlink(missing_ok=True)
 
-    return exit_code, stdout_data, "\n".join(error) if error else ""
+    return exit_code, stdout_data, "".join(error) if error else ""
