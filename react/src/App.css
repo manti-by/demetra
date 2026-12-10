@@ -2380,12 +2380,6 @@ textarea:focus:not(:focus-visible) {
   flex: 1;
 }
 
-.chat-composer-input {
-  width: 100%;
-  resize: vertical;
-  font-family: var(--font-ui);
-}
-
 .chat-description-text {
   margin: 0;
   white-space: pre-wrap;
@@ -2612,13 +2606,6 @@ textarea:focus:not(:focus-visible) {
 .chat-answer-list .chat-message {
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
-}
-
-.chat-composer {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.5rem;
 }
 
 .chat-empty {

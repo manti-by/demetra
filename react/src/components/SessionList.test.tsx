@@ -441,7 +441,7 @@ describe('SessionList', () => {
     expect(screen.getByText('No matching sessions')).toBeInTheDocument();
   });
 
-  describe('active and backlog blocks', () => {
+  describe('session sections', () => {
     const makeBlockSession = (
       taskId: string,
       name: string,
@@ -466,13 +466,17 @@ describe('SessionList', () => {
         />,
       );
 
-    it('groups sessions into active and backlog sections', () => {
+    it('groups sessions into active, completed, merged and backlog sections', () => {
       const { container } = renderList([
         makeBlockSession('task-done', 'completed session', 'completed'),
         makeBlockSession('task-failed', 'failed session', 'failed'),
         makeBlockSession('task-research', 'research session', 'researched', {
           created_at: daysAgo(30),
           updated_at: daysAgo(30),
+        }),
+        makeBlockSession('task-merged', 'merged session', 'merged', {
+          created_at: daysAgo(3),
+          updated_at: daysAgo(3),
         }),
         makeBlockSession('task-build', 'active session', 'build', {
           created_at: daysAgo(2),
@@ -491,6 +495,9 @@ describe('SessionList', () => {
         'session-section-header',
         'session-item',
         'session-item',
+        'session-section-header',
+        'session-item',
+        'session-section-header',
         'session-item',
         'session-item',
       ]);
@@ -501,29 +508,69 @@ describe('SessionList', () => {
       ).toEqual([
         'active session',
         'completed session',
-        'failed session',
         'research session',
+        'merged session',
+        'failed session',
         'stale session',
       ]);
       expect(screen.getByText('Active')).toBeInTheDocument();
+      expect(screen.getByText('Completed')).toBeInTheDocument();
+      expect(screen.getByText('Merged')).toBeInTheDocument();
       expect(screen.getByText('Backlog')).toBeInTheDocument();
-      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
       expect(
         Array.from(list.querySelectorAll('.session-section-count')).map(
           (node) => node.textContent,
         ),
-      ).toEqual(['1', '4']);
+      ).toEqual(['1', '2', '1', '2']);
     });
 
-    it('keeps a merged session in the backlog', () => {
-      renderList([makeBlockSession('task-merged', 'merged session', 'merged')]);
+    it('keeps a completed run out of the merged and backlog sections at any age', () => {
+      const { container } = renderList([
+        makeBlockSession('task-done', 'completed session', 'completed'),
+        makeBlockSession('task-old', 'old completed session', 'completed', {
+          created_at: daysAgo(90),
+          updated_at: daysAgo(90),
+        }),
+      ]);
 
-      expect(screen.getByText('No active sessions')).toBeInTheDocument();
+      expect(screen.getByText('Completed')).toBeInTheDocument();
+      expect(screen.queryByText('Merged')).not.toBeInTheDocument();
+      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
+      expect(
+        Array.from(container.querySelectorAll('.session-section-count')).map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(['0', '2']);
+    });
+
+    it('moves a merged session older than two weeks to the backlog', () => {
+      const { container } = renderList([
+        makeBlockSession('task-merged', 'fresh merged session', 'merged', {
+          created_at: daysAgo(3),
+          updated_at: daysAgo(3),
+        }),
+        makeBlockSession('task-old-merged', 'old merged session', 'merged', {
+          created_at: daysAgo(30),
+          updated_at: daysAgo(30),
+        }),
+      ]);
+
+      expect(screen.getByText('Merged')).toBeInTheDocument();
       expect(screen.getByText('Backlog')).toBeInTheDocument();
-      expect(screen.getByText('merged session')).toBeInTheDocument();
+      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
+      expect(
+        Array.from(container.querySelectorAll('.session-title')).map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(['fresh merged session', 'old merged session']);
+      expect(
+        Array.from(container.querySelectorAll('.session-section-count')).map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(['0', '1', '1']);
     });
 
-    it('omits the backlog section when only the active block has sessions', () => {
+    it('omits the finished sections when only the active block has sessions', () => {
       const { container } = renderList([
         makeBlockSession('task-1', 'odin', 'build'),
       ]);
@@ -531,6 +578,7 @@ describe('SessionList', () => {
       expect(container.querySelectorAll('.session-section-header')).toHaveLength(1);
       expect(screen.getByText('Active')).toBeInTheDocument();
       expect(screen.queryByText('Completed')).not.toBeInTheDocument();
+      expect(screen.queryByText('Merged')).not.toBeInTheDocument();
       expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
       expect(screen.getByText('odin')).toBeInTheDocument();
     });
@@ -548,6 +596,7 @@ describe('SessionList', () => {
         'session-item',
       ]);
       expect(screen.getByText('No active sessions')).toBeInTheDocument();
+      expect(screen.getByText('Completed')).toBeInTheDocument();
       expect(screen.getByText('completed session')).toBeInTheDocument();
     });
 
@@ -584,7 +633,7 @@ describe('SessionList', () => {
       expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
     });
 
-    it('splits the filtered sessions, so a search that hides every backlog session drops the header', () => {
+    it('splits the filtered sessions, so a search that hides every completed session drops the header', () => {
       renderList([
         makeBlockSession('task-active', 'odin', 'build', {
           updated_at: daysAgo(1),
@@ -592,13 +641,13 @@ describe('SessionList', () => {
         makeBlockSession('task-done', 'amon-ra', 'completed'),
       ]);
 
-      expect(screen.getByText('Backlog')).toBeInTheDocument();
+      expect(screen.getByText('Completed')).toBeInTheDocument();
 
       fireEvent.change(screen.getByPlaceholderText('Search sessions...'), {
         target: { value: 'odin' },
       });
 
-      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
+      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
       expect(screen.getByText('odin')).toBeInTheDocument();
       expect(screen.queryByText('amon-ra')).not.toBeInTheDocument();
     });

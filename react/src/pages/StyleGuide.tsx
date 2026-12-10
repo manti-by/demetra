@@ -307,13 +307,14 @@ const hello = "world";`}</pre>
       <section className="sg-section">
         <h2 className="sg-section-title">Sessions & Projects</h2>
         <p className="sg-section-desc">
-          The list is split into two blocks separated by <code>session-section-header</code> rules:
+          The list is split into four blocks separated by <code>session-section-header</code> rules:
           <strong> Active</strong> (in progress, including <code>awaiting_input</code>, updated within
-          the last two weeks or running now) and <strong>Backlog</strong> (finished work —{' '}
-          <code>completed</code>, <code>merged</code> or <code>researched</code> — plus{' '}
-          <code>failed</code> and stale in-progress sessions). The active block always renders and
-          shows <code>session-section-empty</code> when it has no sessions; the backlog renders only
-          when non-empty. A session whose workflow job is running carries <code>live</code>, which
+          the last two weeks or running now), <strong>Completed</strong> (<code>completed</code> or{' '}
+          <code>researched</code>, any age), <strong>Merged</strong> (<code>merged</code> within the
+          last two weeks) and <strong>Backlog</strong> (<code>failed</code>, stale in-progress sessions
+          and merged sessions older than two weeks). The active block always renders and shows{' '}
+          <code>session-section-empty</code> when it has no sessions; the other blocks render only when
+          non-empty. A session whose workflow job is running carries <code>live</code>, which
           blinks its step badge and adds a <code>Live — running</code> tooltip.
         </p>
         <div className="sg-card">
@@ -337,8 +338,8 @@ const hello = "world";`}</pre>
               <div className="session-title">initial session</div>
             </div>
             <div className="session-section-header">
-              <span>Backlog</span>
-              <span className="session-section-count">3</span>
+              <span>Completed</span>
+              <span className="session-section-count">2</span>
             </div>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step completed">completed</span></div><span className="session-time">1d ago</span></div>
@@ -349,9 +350,26 @@ const hello = "world";`}</pre>
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step researched">researched</span></div><span className="session-time">3d ago</span></div>
               <div className="session-title">research session</div>
             </div>
+            <div className="session-section-header">
+              <span>Merged</span>
+              <span className="session-section-count">1</span>
+            </div>
+            <div className="session-item">
+              <div className="session-item-header"><div className="session-item-badges"><span className="session-type chat">C</span><span className="session-step merged">merged</span></div><span className="session-time">2d ago</span></div>
+              <div className="session-title">chat run — pull request merged</div>
+              <div className="session-item-meta"><span className="session-project">demetra</span></div>
+            </div>
+            <div className="session-section-header">
+              <span>Backlog</span>
+              <span className="session-section-count">2</span>
+            </div>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step failed">failed</span></div><span className="session-time">Just now</span></div>
               <div className="session-title">init</div>
+            </div>
+            <div className="session-item">
+              <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step merged">merged</span></div><span className="session-time">30d ago</span></div>
+              <div className="session-title">merged long ago — aged out of Merged</div>
             </div>
           </div>
           <div className="sg-row sg-wrap" style={{ marginTop: 12 }}>
@@ -421,6 +439,22 @@ const hello = "world";`}</pre>
               <SessionStateFlow step={variant.step} isResearch />
             </div>
           ))}
+        </div>
+
+        <h3 className="sg-h3">Chat workflows</h3>
+        <p className="sg-section-desc">
+          A chat workflow has no Linear ticket, so its <code>initial</code> step is the setup run and the
+          entry node reads <strong>Setup</strong> instead of <strong>Linear</strong>, in both chains.
+        </p>
+        <div className="sg-flow-grid">
+          <div className="sg-flow-cell">
+            <span className="sg-flow-caption">chat — initial → Setup node</span>
+            <SessionStateFlow step="initial" isChat />
+          </div>
+          <div className="sg-flow-cell">
+            <span className="sg-flow-caption">chat — research → Setup node</span>
+            <SessionStateFlow step="research" isResearch isChat />
+          </div>
         </div>
 
         <h3 className="sg-h3">Feedback loop states</h3>

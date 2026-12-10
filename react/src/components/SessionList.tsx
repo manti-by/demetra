@@ -8,12 +8,12 @@ const LIVE_POLL_INTERVAL = 5000;
 
 const ACTIVE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const COMPLETED_STEPS = new Set(["completed", "researched", "merged"]);
+const COMPLETED_STEPS = new Set(["completed", "researched"]);
 
 const isCompletedStep = (step: string | null | undefined): boolean =>
   COMPLETED_STEPS.has(step ?? "");
 
-type SessionSection = "active" | "backlog";
+type SessionSection = "active" | "completed" | "merged" | "backlog";
 
 interface SessionListProps {
   onSelectSession: (taskId: string) => void;
@@ -48,10 +48,10 @@ const sectionOf = (
   now: number,
   liveTaskIds: Set<string>,
 ): SessionSection => {
-  // Finished work — completed, merged and researched runs — sits in the
-  // backlog with the failures and the stale in-progress sessions, so the
-  // active block holds only the runs that are still moving.
-  if (isCompletedStep(session.step)) return "backlog";
+  if (session.step === "merged") {
+    return isStaleSession(session, now) ? "backlog" : "merged";
+  }
+  if (isCompletedStep(session.step)) return "completed";
   if (session.step === "failed") return "backlog";
   if (!liveTaskIds.has(session.task_id) && isStaleSession(session, now)) {
     return "backlog";
@@ -223,20 +223,27 @@ export function SessionList({
     });
   }, [sessions, query, activeTag]);
 
-  const { activeSessions, backlogSessions } = useMemo(() => {
-    const now = Date.now();
-    const active: Session[] = [];
-    const backlog: Session[] = [];
-    for (const session of filteredSessions) {
-      const section = sectionOf(session, now, liveTaskIds);
-      if (section === "backlog") backlog.push(session);
-      else active.push(session);
-    }
-    return {
-      activeSessions: active,
-      backlogSessions: backlog,
-    };
-  }, [filteredSessions, liveTaskIds]);
+  const { activeSessions, completedSessions, mergedSessions, backlogSessions } =
+    useMemo(() => {
+      const now = Date.now();
+      const active: Session[] = [];
+      const completed: Session[] = [];
+      const merged: Session[] = [];
+      const backlog: Session[] = [];
+      for (const session of filteredSessions) {
+        const section = sectionOf(session, now, liveTaskIds);
+        if (section === "completed") completed.push(session);
+        else if (section === "merged") merged.push(session);
+        else if (section === "backlog") backlog.push(session);
+        else active.push(session);
+      }
+      return {
+        activeSessions: active,
+        completedSessions: completed,
+        mergedSessions: merged,
+        backlogSessions: backlog,
+      };
+    }, [filteredSessions, liveTaskIds]);
 
   const renderSection = (
     title: string,
@@ -309,6 +316,9 @@ export function SessionList({
         ) : (
           <>
             {renderSection("Active", activeSessions, "No active sessions")}
+            {completedSessions.length > 0 &&
+              renderSection("Completed", completedSessions)}
+            {mergedSessions.length > 0 && renderSection("Merged", mergedSessions)}
             {backlogSessions.length > 0 &&
               renderSection("Backlog", backlogSessions)}
           </>

@@ -3,6 +3,21 @@ set -e
 
 export HOME=/home/demetra
 
+# The image stages the OpenCode agent definitions and skills in /opt because
+# /home/demetra is a persistent volume that shadows anything baked into it.
+# Copy them into the config on every start so the volume never serves a stale
+# revision.
+for kind in agents skills; do
+    source_dir=/opt/demetra/opencode/$kind
+    target_dir=/home/demetra/.config/opencode/$kind
+    [ -d "$source_dir" ] || continue
+    mkdir -p "$target_dir"
+    cp -a "$source_dir"/. "$target_dir"/
+    if [ "$(id -u)" = "0" ]; then
+        chown -R demetra:demetra "$target_dir"
+    fi
+done
+
 providers_config=/home/demetra/.config/opencode/providers.json
 opencode_config=/home/demetra/.config/opencode/opencode.json
 if [ -f "$providers_config" ]; then
