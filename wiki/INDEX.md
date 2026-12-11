@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [CH-23: Artifact labels](pages/2026-12-11-ch-23-artifact-labels.md) — Removed the redundant "View" prefix from all session artifact link labels in the UI by updating the JSX in SessionArtifacts.tsx and corresponding test assertions, with all tests passing successfully. (2026-12-11)
 - [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — The session successfully split the monolithic plan→build workflow into independent build and test agents by adding a test-plan agent, running feature-code and tests agents concurrently with enforced edit ownership, and implementing a fix pass for test failures while maintaining existing workflow structure. (2026-12-08)
 - [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md) — The session successfully integrated CodeRabbit as a review agent in Demetra by adding its CLI to the Docker image, configuring authentication, updating the agent service, and wiring it into the review workflow to combine findings with OpenCode results. (2026-12-07)
 - [MNT-338: App version and deploy status on FE](pages/2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md) — The session implemented a feature to display the app version and worker deploy status in the browser's bottom-right corner, leveraging data from `pyproject.toml`, Redis, and real-time updates via websockets, with all tests passing successfully. (2026-12-04)
@@ -176,6 +177,7 @@ _Newest first._
 - [Favicon Set for the React App](pages/2026-08-03-favicon-set-and-react-html.md)
 - [Warp Theme Review Fixes, Infrastructure Updates, and Green Accent Palette](pages/2026-07-22-warp-theme-review-fixes-and-ops.md)
 - [React Frontend Layout, Template Updates, and Warp Theme CSS Refinements](pages/2026-07-22-react-frontend-template-warp.md)
+- [CH-23: Artifact labels](pages/2026-12-11-ch-23-artifact-labels.md) — 2026-12-11
 
 ### Session history, tokens & costs (15 pages)
 
