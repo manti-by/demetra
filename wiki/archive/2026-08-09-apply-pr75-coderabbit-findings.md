@@ -3,7 +3,7 @@ title: 'Apply CodeRabbit findings — PR #75 password reset, Request fetch, env_
 generated: {by: demetra, at: '2026-08-09T00:00:00Z'}
 description: 'Records applying five CodeRabbit findings on PR #75 — versioned JWTs via `password_version` to close the post-reset token race, a `Request`-aware `authFetch` origin guard, negative-default `env_get_int` rejection and a wiki doc fix — with migration `a4b5c6d7e8f9` and 739 tests passing.'
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [auth, api, database, runtime, wiki, react]
 branch: code-review
@@ -13,6 +13,8 @@ related: [2026-08-09-apply-code-review-findings.md, 2026-08-03-auth-hardening-an
 ---
 
 # Apply CodeRabbit findings — PR #75 password reset, Request fetch, env_get_int
+
+> **Archived on 2026-12-11.** Useful info merged into [Split auth/linear services into subpackages + review-failure handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -80,7 +82,7 @@ Working tree uncommitted on `code-review`; orchestrator handles commit/PR.
 
 ## References
 
-- Related: [2026-08-09-apply-code-review-findings](/pages/2026-08-09-apply-code-review-findings.md), [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md)
+- Related: [2026-08-09-apply-code-review-findings](/archive/2026-08-09-apply-code-review-findings.md), [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md)
 - External: [manti-by/demetra#75](https://github.com/manti-by/demetra/pull/75)
 
 > **Consistency note (2026-11-11, Consistency Agent):** The “working tree uncommitted on `code-review`” note was never closed — the findings landed via PR #75. The migration `a4b5c6d7e8f9` (`users.password_version`, `jwt_tokens.password_version`, both `server_default="1"`) is present, and the `env_get_int` negative-default rejection now lives at `demetra/services/runtime/utils.py:231`.

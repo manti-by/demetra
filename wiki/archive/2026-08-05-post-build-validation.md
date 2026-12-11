@@ -3,7 +3,7 @@ title: Post-build validation — plan-coverage validate-agent between build and 
 generated: {by: demetra, at: '2026-08-05T00:00:00Z'}
 description: 'Records adding a read-only validate-agent between build and review that compares the staged diff against the build plan and feeds uncovered steps back to build (MNT-146), plus the stdin-piping fix for 4095-char prompt truncation, merged as PR #72 in version 1.16.0.'
 type: implementation
-status: stable
+status: deprecated
 session_id: mnt-146-post-build-validation
 services: [opencode, workflows, subprocess, settings]
 branch: mnt-146-post-build-validation
@@ -13,6 +13,8 @@ related: [2026-02-23-add-multiagent-code-review.md, 2026-06-04-review-summarizat
 ---
 
 # Post-build validation — plan-coverage validate-agent between build and review
+
+> **Archived on 2026-12-11.** Useful info merged into [OpenCode agent system prompts — permission hardening, injection guards, and merge/rebase semantics](/pages/2026-09-14-opencode-agent-prompts-hardening.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

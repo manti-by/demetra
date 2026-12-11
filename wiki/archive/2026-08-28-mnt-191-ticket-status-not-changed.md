@@ -3,7 +3,7 @@ title: Ticket status isn't changed when watcher picks it up
 generated: {by: demetra, at: '2026-08-28T00:00:00Z'}
 description: MNT-191 fixed TODO tickets staying un-moved after watcher pickup because the `in_progress` update lived only in `main.py` after setup, so setup failures re-picked them each poll; `process_tasks` now moves the ticket to In Progress on acceptance with `main.py` kept as a safety net, and 920 tests passed.
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [watcher, linear, daemons]
 branch: opencode/feature/mnt-191-ticket-status-not-changed
@@ -13,6 +13,8 @@ related: [2026-08-05-pr-creation-failure-handler.md, 2026-07-21-rich-markuperror
 ---
 
 # Ticket status isn't changed when watcher picks it up
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-302: Workflow status fixes](/pages/2026-12-03-mnt-302-workflow-status-fixes.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -70,7 +72,7 @@ None.
 
 ## References
 
-- Related: [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md), [2026-07-21-rich-markuperror-and-run-attempts](/pages/2026-07-21-rich-markuperror-and-run-attempts.md), [2026-08-28-awaiting-input-workflow-continues-to-review](/pages/2026-08-28-awaiting-input-workflow-continues-to-review.md)
+- Related: [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md), [2026-07-21-rich-markuperror-and-run-attempts](/pages/2026-07-21-rich-markuperror-and-run-attempts.md), [2026-08-28-awaiting-input-workflow-continues-to-review](/pages/2026-08-28-awaiting-input-workflow-continues-to-review.md)
 - External: Linear ticket MNT-191
 
 > **Status update (2026-09-16, MNT-205):** `get_linear_config_value` was

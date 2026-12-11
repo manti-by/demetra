@@ -65,7 +65,7 @@ Post-merge cleanup for MNT-142 Warp theme plus infra updates: applied review fee
 
 ## Test Results
 
-`test_project.py` 4 passed (note: `test_major_version_epic` later replaced by `test_major_version_preserved` per [2026-08-21-mnt-176-bump-version-error](/pages/2026-08-21-mnt-176-bump-version-error.md)). Full suite 500+ passed; ruff/ty clean.
+`test_project.py` 4 passed (note: `test_major_version_epic` later replaced by `test_major_version_preserved` per [2026-08-21-mnt-176-bump-version-error](/archive/2026-08-21-mnt-176-bump-version-error.md)). Full suite 500+ passed; ruff/ty clean.
 
 > **Consistency note (2026-08-24):** `demetra/services/project.py` → `demetra/services/runtime/project.py`.
 

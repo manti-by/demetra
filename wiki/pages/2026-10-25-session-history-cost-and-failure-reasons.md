@@ -141,9 +141,9 @@ StyleGuide before `tsc` recognized the widened `SessionTokenTotals`.
   threads into.
 - Related: [2026-10-16-mnt-245-empty-session-history](/pages/2026-10-16-mnt-245-empty-session-history.md) — the empty-card symptom
   that motivated terminal failure rows carrying more than a header.
-- Related: [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md) — the Linear-comment
+- Related: [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md) — the Linear-comment
   failure path whose reasons now also land in history rows.
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md) — the `total` block this
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) — the `total` block this
   page extends with `cost`; its "fallback to row.length for all-NULL rows"
   clause was already dropped by MNT-251.
 - See also: [2026-10-25-session-history-per-invocation-rows](/pages/2026-10-25-session-history-per-invocation-rows.md), [2026-10-25-session-history-mcp-tool-usage](/pages/2026-10-25-session-history-mcp-tool-usage.md), and [2026-11-24-mnt-321-external-providers-prices](/pages/2026-11-24-mnt-321-external-providers-prices.md) — sibling session-history extensions and external-provider cost pricing.

@@ -55,7 +55,7 @@ The "empty card" symptom was structural, not a data-loss accident: those steps w
 - Related: [2026-10-16-mnt-251-session-attribution-accounting](/pages/2026-10-16-mnt-251-session-attribution-accounting.md) — the implementation
 - Related: [2026-10-16-opencode-v2-session-token-accounting](/pages/2026-10-16-opencode-v2-session-token-accounting.md) — the v2 ground truth that corrected the inflation claim
 - Related: [2026-09-30-mnt-228-intermediate-history-states](/pages/2026-09-30-mnt-228-intermediate-history-states.md) — the step-row writer this supersedes
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md) — the total this re-points at `kind='invocation'`
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) — the total this re-points at `kind='invocation'`
 - Related: [2026-07-23-session-history-modal](/pages/2026-07-23-session-history-modal.md) — the endpoint and the follow-up this closes
 - Related: [2026-10-16-mnt-234-isolate-session-context](/pages/2026-10-16-mnt-234-isolate-session-context.md) — sibling MNT-251 investigation from the same day, covering the session-attribution side
 - External: https://linear.app/mnt/issue/MNT-245

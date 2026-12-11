@@ -3,7 +3,7 @@ title: 'MNT-147 Wiki processes PR #70 — branch check and CI failure root cause
 generated: {by: demetra, at: '2026-08-07T00:00:00Z'}
 description: 'Records that PR #70''s unstable CI (MNT-147) stemmed from `env_get_list` returning an empty list instead of its default when the env var was unset, yielding no review agents, and that the fix plus a master merge made it MERGEABLE and landed as `cbd5b0e`.'
 type: code-review
-status: stable
+status: deprecated
 session_id: opencode
 services: [wiki, settings, utils, workflows]
 branch: mnt-147-wiki-processes
@@ -13,6 +13,8 @@ related: [2026-08-03-wiki-mcp-tools.md, 2026-08-05-post-build-validation.md, 202
 ---
 
 # MNT-147 Wiki processes PR #70 — branch check and CI failure root cause
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-205 — Revise merged environment: context.environment resolver](/pages/2026-09-16-mnt-205-revise-merged-environment.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -87,6 +89,6 @@ Impacted (`demetra/settings.py`):
 
 ## References
 
-- Related: [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md), [2026-08-05-post-build-validation](/pages/2026-08-05-post-build-validation.md), [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md)
-- See also: [2026-08-19-wiki-should-use-llm-rename](/pages/2026-08-19-wiki-should-use-llm-rename.md) — later wiki-service naming work (`budget_exceeded` → `should_use_llm`).
+- Related: [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md), [2026-08-05-post-build-validation](/archive/2026-08-05-post-build-validation.md), [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md)
+- See also: [2026-08-19-wiki-should-use-llm-rename](/archive/2026-08-19-wiki-should-use-llm-rename.md) — later wiki-service naming work (`budget_exceeded` → `should_use_llm`).
 - External: https://github.com/manti-by/demetra/pull/70, [MNT-147](https://linear.app/mnt/issue/MNT-147)

@@ -47,7 +47,7 @@ The implementation was tested, and the results show that the tool usage stats ar
 - External: https://linear.app/mnt/issue/MNT-258/tool-usage-stats
 - Related: [2026-10-16-mnt-251-session-attribution-accounting](/pages/2026-10-16-mnt-251-session-attribution-accounting.md)
 - Related: [2026-10-16-opencode-v2-session-token-accounting](/pages/2026-10-16-opencode-v2-session-token-accounting.md)
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md)
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md)
 - Related: [2026-07-23-session-history-modal](/pages/2026-07-23-session-history-modal.md)
 - Related: [2026-09-30-mnt-228-intermediate-history-states](/pages/2026-09-30-mnt-228-intermediate-history-states.md)
 

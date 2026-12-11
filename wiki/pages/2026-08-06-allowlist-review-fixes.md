@@ -5,11 +5,11 @@ description: 'Records applying all actionable CodeRabbit findings on the MNT-155
 type: implementation
 status: stable
 session_id: '-'
-services: [main, auth, database, settings, tests]
+services: [main, auth, database, settings, tests, api, persistence, library]
 branch: mnt-155-add-allow-list-for-registration-and-github-login
-tickets: [MNT-155]
-tags: [allowlist, code-review, coderabbit, security, auth, tests]
-related: [2026-08-20-fix-allowlist-tests.md, 2026-08-03-auth-hardening-and-deps-bump.md, 2026-08-19-split-auth-linear-services-and-review-failure-handling.md, 2026-08-09-apply-code-review-findings.md]
+tickets: [MNT-155, MNT-173, MNT-188]
+tags: [allowlist, code-review, coderabbit, security, auth, tests, settings, feature-flag, wiki, feature, backend, frontend]
+related: [2026-08-20-fix-allowlist-tests.md, 2026-08-03-auth-hardening-and-deps-bump.md, 2026-08-19-split-auth-linear-services-and-review-failure-handling.md, 2026-08-09-apply-code-review-findings.md, 2026-08-28-mnt-188-waitlist.md]
 ---
 
 # Allowlist CodeRabbit Review Fixes and CI Test Fix
@@ -76,7 +76,15 @@ sqlalchemy.exc.IntegrityError: violates check constraint "ck_users_has_auth"
 
 ## Consistency note (2026-08-23)
 
-MNT-173 (PR #86) superseded Step 2 naming: gate now reads `IS_ALLOWLIST_ENABLED` default **on** (fail-closed); module moved to `demetra/services/auth/allowlist.py`. See [2026-08-20-fix-allowlist-tests](/pages/2026-08-20-fix-allowlist-tests.md).
+MNT-173 (PR #86) superseded Step 2 naming: gate now reads `IS_ALLOWLIST_ENABLED` default **on** (fail-closed); module moved to `demetra/services/auth/allowlist.py`. See [2026-08-20-fix-allowlist-tests](/archive/2026-08-20-fix-allowlist-tests.md).
+
+## Source — [Fix allowlist tests after MNT-173 default-on refactor](/archive/2026-08-20-fix-allowlist-tests.md)
+
+The allowlist gate is default-on and fail-closed: `IS_ALLOWLIST_ENABLED = env_get_bool("IS_ALLOWLIST_ENABLED", True)` (MNT-173, PR #86) — the previous default-off meant the gate never enforced. Tests must patch `demetra.services.auth.allowlist.IS_ALLOWLIST_ENABLED` (the name imported into the allowlist namespace), not `demetra.settings.IS_ALLOWLIST_ENABLED`; the `allowlist_disabled` fixture opts flows out of the gate. Originally decided in [Fix allowlist tests after MNT-173 default-on refactor](/archive/2026-08-20-fix-allowlist-tests.md) on 2026-08-20.
+
+## Source — [MNT-188: Waitlist](/archive/2026-08-28-mnt-188-waitlist.md)
+
+Waitlist flow (MNT-188): blocked users join via `waitlist_entries` (`entry_type`, normalized `value`, `status` pending/approved/rejected/joined, unique `(entry_type, value)`) and receive HTTP 202 (`waitlisted_response`); admins approve via CLI, which promotes the entry to the allowlist and notifies. The join side effect is wrapped by `mark_waitlist_joined_safe` so it can never fail the signup caller, and the signup endpoint is rate-limited per IP. Originally decided in [MNT-188: Waitlist](/archive/2026-08-28-mnt-188-waitlist.md) on 2026-08-28.
 
 ## Follow-ups
 
@@ -87,7 +95,7 @@ MNT-173 (PR #86) superseded Step 2 naming: gate now reads `IS_ALLOWLIST_ENABLED`
 
 ## References
 
-- Related: [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-09-apply-code-review-findings](/pages/2026-08-09-apply-code-review-findings.md), [2026-08-20-fix-allowlist-tests](/pages/2026-08-20-fix-allowlist-tests.md)
+- Related: [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-09-apply-code-review-findings](/archive/2026-08-09-apply-code-review-findings.md), [2026-08-20-fix-allowlist-tests](/archive/2026-08-20-fix-allowlist-tests.md)
 - External: PR #71 https://github.com/manti-by/demetra/pull/71
 
-> **Consistency note (2026-11-11, Consistency Agent):** The patch targets quoted above are dead paths: `demetra/services/allowlist.py` no longer exists and the symbol is `IS_ALLOWLIST_ENABLED` (not `ALLOWLIST_ENABLED`). Current target is `demetra.services.auth.allowlist.IS_ALLOWLIST_ENABLED` (`demetra/services/auth/allowlist.py:22` imports it; the gates are at `:77` and `:108`) — see [2026-08-20-fix-allowlist-tests](/pages/2026-08-20-fix-allowlist-tests.md).
+> **Consistency note (2026-11-11, Consistency Agent):** The patch targets quoted above are dead paths: `demetra/services/allowlist.py` no longer exists and the symbol is `IS_ALLOWLIST_ENABLED` (not `ALLOWLIST_ENABLED`). Current target is `demetra.services.auth.allowlist.IS_ALLOWLIST_ENABLED` (`demetra/services/auth/allowlist.py:22` imports it; the gates are at `:77` and `:108`) — see [2026-08-20-fix-allowlist-tests](/archive/2026-08-20-fix-allowlist-tests.md).

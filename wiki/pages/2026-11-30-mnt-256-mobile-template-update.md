@@ -1,5 +1,5 @@
 ---
-title: MNT-256 — Mobile template update: sessions as the main screen and settings as a list
+title: 'MNT-256 — Mobile template update: sessions as the main screen and settings as a list'
 generated: {by: demetra, at: '2026-11-30T00:00:00Z'}
 description: 'MNT-256 made the session list the mobile main screen with a detail log view and menu navigation, converted settings to a list, removed the global palette, rebuilt the flow diagram vertically, wired flow nodes to session history, stopped session polls from wiping an in-progress env form and addressed PR #177 review findings; 221 React tests, tsc and the production build pass.'
 type: implementation
@@ -266,4 +266,7 @@ Gates: `npx tsc --noEmit`, `npx vitest run` (17 files, 221 tests) and
 - Related: [2026-11-15-session-list-three-sections](/pages/2026-11-15-session-list-three-sections.md)
 - Related: [2026-11-04-chat-session-list-and-rerun](/pages/2026-11-04-chat-session-list-and-rerun.md)
 - Related: [2026-10-12-session-state-flow-feedback-loops](/pages/2026-10-12-session-state-flow-feedback-loops.md)
+- Related: [2026-07-22-react-frontend-template-warp](/pages/2026-07-22-react-frontend-template-warp.md)
 - External: [MNT-256](https://linear.app/mnt/issue/MNT-256/update-mobile-template), [MNT-329](https://linear.app/mnt/issue/MNT-329), [MNT-330](https://linear.app/mnt/issue/MNT-330)
+
+> **Consistency note (2026-12-11, Consistency Agent):** the frontmatter `title` was unquoted YAML containing `: ` ("Mobile template update: sessions…"), which made the whole frontmatter block unparseable ("mapping values are not allowed here") and failed OKF validation; it is now single-quoted. The `2026-07-22-react-frontend-template-warp` entry already in `related:` but missing from the body now has its References link above, keeping the two representations in sync.

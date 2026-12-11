@@ -3,7 +3,7 @@ title: MNT-192 Add edit button for env settings
 generated: {by: demetra, at: '2026-08-31T00:00:00Z'}
 description: MNT-192 added pencil edit buttons to every env row in `EnvSettings` and `SharedEnvSettings` with inline edit, rename via delete-plus-re-add, a duplicate-key guard, sorting and blank-value preservation of encrypted secrets; review fixes closed two data-loss paths where renaming blanked the secret or unchecking Encrypted overwrote it.
 type: implementation
-status: stable
+status: deprecated
 session_id: mnt-192
 services: [api, persistence, react]
 branch: feature/mnt-192-add-edit-button-for-env-settings
@@ -13,6 +13,8 @@ related: [2026-08-10-process-environment-3-layers-encryption-uv-venv.md, 2026-09
 ---
 
 # MNT-192 Add edit button for env settings
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-329: Protect in-progress env form state from background refreshes](/pages/2026-12-02-mnt-329-protect-in-progress-env-form-state.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

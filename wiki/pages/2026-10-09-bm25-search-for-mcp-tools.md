@@ -235,7 +235,7 @@ the tool). `docstring_search` keeps BM25F. See
 - Shared engine — `demetra/tools/search.py`
 - Wiki tool — `demetra/tools/wiki.py`
 - Docstring tool — `demetra/tools/docstrings.py`
-- Related: [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md)
+- Related: [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md)
 - Related: [2026-09-08-docstring-mcp-search](/pages/2026-09-08-docstring-mcp-search.md)
 - External: Robertson & Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond* (2009); Lucene `BM25Similarity` docs
 

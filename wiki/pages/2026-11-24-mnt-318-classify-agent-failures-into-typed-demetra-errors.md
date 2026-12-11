@@ -5,11 +5,11 @@ description: Implemented a classifier for OpenCode agent failures that maps them
 type: implementation
 status: stable
 session_id: ses_df2caf592ffeXFuVo9jwwBksJS
-services: [.env.docker, library, agents/opencode, settings, templates, workflows, main, pyproject, test_entrypoints, test_failure, test_opencode, test_workflows, uv, INDEX]
+services: [.env.docker, library, agents/opencode, settings, templates, workflows, main, pyproject, test_entrypoints, test_failure, test_opencode, test_workflows, uv, INDEX, linear, github]
 branch: mnt-318-classify-agent-failures-into-typed-demetra-errors
-tickets: [MNT-318]
-tags: [wiki, feature]
-related: [2026-11-03-mnt-276-econnreset-retry-for-agents.md, 2026-08-19-build-agent-server-error-handler.md, 2026-11-06-mnt-298-research-econnreset-root-cause.md]
+tickets: [MNT-318, MNT-23, MNT-31]
+tags: [wiki, feature, pr, pull-request, error-handling, awaiting-input, linear, status, workflow, github, gh]
+related: [2026-11-03-mnt-276-econnreset-retry-for-agents.md, 2026-08-19-build-agent-server-error-handler.md, 2026-11-06-mnt-298-research-econnreset-root-cause.md, 2026-08-05-pr-creation-failure-handler.md]
 ---
 
 # MNT-318: Classify agent failures into typed Demetra errors
@@ -143,6 +143,10 @@ raise agent_failure_error(
 - Verified all error types are properly classified and rendered
 - Confirmed sensitive information is redacted
 - Validated workflow state transitions
+
+## Source — [PR creation failure moves ticket to Awaiting Input](/archive/2026-08-05-pr-creation-failure-handler.md)
+
+A `gh pr create` failure after a successful push must never revert the ticket to TODO with the pushed branch dangling: the dedicated `PullRequestError` handler (now `process_pr_failure` in `demetra/workflows/failure.py`) posts a Linear comment with branch, compare URL and the `gh` error, moves the ticket to Awaiting Input and records step `awaiting_input`, with `should_update_linear_status=False` so cleanup cannot undo it. Comment bodies come from the `pr_creation_failed` template and the state is resolved via `context.environment.linear_state("awaiting_input")`. Originally decided in [PR creation failure moves ticket to Awaiting Input](/archive/2026-08-05-pr-creation-failure-handler.md) on 2026-08-05.
 
 ## Follow-ups
 

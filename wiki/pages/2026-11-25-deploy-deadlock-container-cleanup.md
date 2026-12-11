@@ -9,7 +9,7 @@ services: [docker-compose, deployer, deploy_lock, settings, Dockerfile]
 branch: master
 tickets: []
 tags: [deploy, docker, deadlock, infrastructure]
-related: [2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-11-12-scale-workers-without-recreate.md, 2026-11-25-mnt-323-worker-generation-swap.md]
+related: [2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-11-12-scale-workers-without-recreate.md, 2026-11-25-mnt-323-worker-generation-swap.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # Deploy deadlock from an interrupted recreate and a misconfigured deployer
@@ -177,3 +177,5 @@ changes can be rolled out by the daemon.
 - Related: [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md)
 
 > **Consistency note (2026-11-27, Consistency Agent):** Aligned `generated.at` from `2026-11-24T21:50:00Z` (00:50 local on 2026-11-25) to `2026-11-25T00:00:00Z` to match the filename date. The single `worker` service and `--scale worker=4` command in Resolution #3 were superseded later on 2026-11-25 by [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md), which split workers into `worker-blue` / `worker-green` swapped via `make worker-swap`.
+
+> **Consistency note (2026-12-11, Consistency Agent):** that blue/green swap was itself replaced on 2026-12-02 by a single-node Docker Swarm stack with a native rolling update — see [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md). Production deploys no longer run `docker compose up --force-recreate` at all (`docker-stack.yaml`, deployed via `docker stack config | docker stack deploy`); `docker-compose.yaml` remains the local-development path only.

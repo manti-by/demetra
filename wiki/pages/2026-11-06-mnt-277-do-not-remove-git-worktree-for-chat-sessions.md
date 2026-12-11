@@ -81,6 +81,6 @@ All 1210 tests passed, including new test cases verifying the worktree preservat
 
 - External: https://linear.app/mnt/issue/MNT-277/do-not-remove-git-worktree-for-sessions
 - Related: [2026-11-04-chat-session-list-and-rerun](/pages/2026-11-04-chat-session-list-and-rerun.md)
-- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md)
+- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md)
 - Related: [MNT-326: Drop worktree and a session delete](/pages/2026-11-27-mnt-326-drop-worktree-and-session-delete.md)
 - Superseded by [2026-11-19-ch-15-worktree-management](/pages/2026-11-19-ch-15-worktree-management.md) — the chat/Linear split and `GIT_DISABLE_WORKTREE_REMOVAL` were replaced by the single `WORKTREE_CLEANUP` flag.

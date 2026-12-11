@@ -5,11 +5,11 @@ description: The session implemented five workflow status fixes for the `StepTyp
 type: implementation
 status: stable
 session_id: ses_dc3a6b141ffepD8pm88WRsIOoE
-services: [AGENTS, README, api, library, daemons/registry, daemons/status, daemons/watcher, persistence/database, persistence/status_bus, vcs/github, settings, workflows, web, pyproject, App, LogConsole.test, LogConsole, SessionList.test, SessionList, SessionStateFlow.test, SessionStateFlow, StyleGuide, sk, test_api, test_api_auth, test_api_coverage, test_daemon_registry, test_database, test_entrypoints, test_github, test_merge_workflow, test_models, test_rebase_workflow, test_review_fixes_workflow, test_status_bus, test_status_listener, test_workflow_statuses, uv, .sessions, HOWTO, INDEX, 2026-12-02-mnt-330-shared-status-broadcaster, 2026-12-03-mnt-302-workflow-status-fixes]
+services: [AGENTS, README, api, library, daemons/registry, daemons/status, daemons/watcher, persistence/database, persistence/status_bus, vcs/github, settings, workflows, web, pyproject, App, LogConsole.test, LogConsole, SessionList.test, SessionList, SessionStateFlow.test, SessionStateFlow, StyleGuide, sk, test_api, test_api_auth, test_api_coverage, test_daemon_registry, test_database, test_entrypoints, test_github, test_merge_workflow, test_models, test_rebase_workflow, test_review_fixes_workflow, test_status_bus, test_status_listener, test_workflow_statuses, uv, .sessions, HOWTO, INDEX, 2026-12-02-mnt-330-shared-status-broadcaster, 2026-12-03-mnt-302-workflow-status-fixes, watcher, linear, daemons]
 branch: mnt-302-workflow-status-fixes
-tickets: [MNT-302]
-tags: [wiki, backend, frontend, bug]
-related: [2026-12-01-mnt-316-universal-watcher.md, 2026-11-15-session-list-three-sections.md, 2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md, 2026-11-26-mnt-322-run-ci-after-merge.md]
+tickets: [MNT-302, MNT-191]
+tags: [wiki, backend, frontend, bug, watcher, linear, status, in-progress, todo, workflow, queue]
+related: [2026-12-01-mnt-316-universal-watcher.md, 2026-11-15-session-list-three-sections.md, 2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md, 2026-11-26-mnt-322-run-ci-after-merge.md, 2026-08-28-mnt-191-ticket-status-not-changed.md]
 ---
 
 # MNT-302: Workflow status fixes
@@ -140,6 +140,10 @@ Key test files added:
 - `tests/test_workflow_statuses.py`
 - `tests/test_status_listener.py`
 - React component tests
+
+## Source — [Ticket status isn't changed when watcher picks it up](/archive/2026-08-28-mnt-191-ticket-status-not-changed.md)
+
+Watcher pickup moves the ticket itself: `process_tasks` resolves `in_progress` and updates the Linear ticket on acceptance (re-applied on every poll since MNT-183, so a ticket reverting to TODO while pending is re-moved and transient update failures self-heal), while the `main.py` update remains only as a safety net for manual CLI runs. Restricting the move to after `setup_workflow` meant setup failures left the ticket in TODO to be re-picked every poll (MNT-191). The state is now resolved through the watcher's `resolve_linear_state` helper over `SessionEnvironment`. Originally decided in [Ticket status isn't changed when watcher picks it up](/archive/2026-08-28-mnt-191-ticket-status-not-changed.md) on 2026-08-28.
 
 ## Follow-ups
 

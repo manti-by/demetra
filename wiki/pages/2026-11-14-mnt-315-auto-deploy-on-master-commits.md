@@ -9,7 +9,7 @@ services: [.env.docker, AGENTS, Dockerfile, Makefile, README, deployer.py, libra
 branch: mnt-315-auto-deploy-on-master-commits
 tickets: [MNT-315, MNT-316]
 tags: [wiki, infrastructure, feature]
-related: [2026-08-10-docker-compose-deploy.md, 2026-09-28-compose-langsmith-host-env.md, 2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-25-mnt-323-worker-generation-swap.md]
+related: [2026-08-10-docker-compose-deploy.md, 2026-09-28-compose-langsmith-host-env.md, 2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-25-mnt-323-worker-generation-swap.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # MNT-315: Auto deploy on master commits

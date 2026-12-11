@@ -5,11 +5,11 @@ description: This records removing the legacy env dict threaded through roughly 
 type: implementation
 status: stable
 session_id: '-'
-services: [subprocess, vcs, agents, quality, wiki, workflows]
+services: [subprocess, vcs, agents, quality, wiki, workflows, opencode, main]
 branch: '-'
-tickets: []
-tags: [environment, subprocess, session-environment, langsmith, refactor]
-related: [2026-09-16-mnt-205-revise-merged-environment.md, 2026-08-10-process-environment-3-layers-encryption-uv-venv.md, 2026-09-28-compose-langsmith-host-env.md, 2026-08-18-categorize-settings-env-vars-by-layer.md, 2026-11-18-ch-14-langsmitherror.md, 2026-10-12-review-models-env-resolution.md]
+tickets: [MNT-79, MNT-105]
+tags: [environment, subprocess, session-environment, langsmith, refactor, plan-loop, resolve-agent, opencode, task-delivery, arg-max, shlex, questions, auto, cwd, worktree, context, bug]
+related: [2026-09-16-mnt-205-revise-merged-environment.md, 2026-08-10-process-environment-3-layers-encryption-uv-venv.md, 2026-09-28-compose-langsmith-host-env.md, 2026-08-18-categorize-settings-env-vars-by-layer.md, 2026-11-18-ch-14-langsmitherror.md, 2026-10-12-review-models-env-resolution.md, 2026-08-04-fix-resolve-agent-truncated-context.md]
 ---
 
 # Unify subprocess env on SessionEnvironment
@@ -246,6 +246,10 @@ Coverage changes:
   `context.environment.subprocess_env` rather than a pre-merged `project.environment`.
 
 ---
+
+## Source — [Plan loop resolve agent received truncated context](/archive/2026-08-04-fix-resolve-agent-truncated-context.md)
+
+Agent task delivery must never silently truncate: `run_opencode_agent` once applied `shlex.quote(task)[:4095]`, which sliced the numbered questions off the tail of every plan-loop resolve prompt and wasted each iteration (MNT-105). `opencode run --file` is an attachment flag, not a message channel — without a positional message every agent fails with "You must provide a message" — so prompts are delivered via stdin (`run_command(input_text=task)`, PR #72) and the real ceilings are `ARG_MAX` (~1 MB macOS / ~2 MB Linux) and `MAX_ARG_STRLEN` (128 KB). Originally decided in [Plan loop resolve agent received truncated context](/archive/2026-08-04-fix-resolve-agent-truncated-context.md) on 2026-08-04.
 
 ## Follow-ups
 

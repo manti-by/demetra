@@ -5,11 +5,11 @@ description: MNT-205 introduced a single SessionEnvironment resolver exposed as 
 type: implementation
 status: stable
 session_id: ses_f55832b3effeWJy0LClcVV2V83
-services: [library, workflows, settings]
+services: [library, workflows, settings, wiki, utils]
 branch: mnt-205-revise-merged-environment
-tickets: [MNT-205]
-tags: [wiki, backend, feature]
-related: [2026-08-10-process-environment-3-layers-encryption-uv-venv.md, 2026-08-18-categorize-settings-env-vars-by-layer.md]
+tickets: [MNT-205, MNT-147, MNT-155]
+tags: [wiki, backend, feature, code-review, env, ci, regression]
+related: [2026-08-10-process-environment-3-layers-encryption-uv-venv.md, 2026-08-18-categorize-settings-env-vars-by-layer.md, 2026-08-07-mnt-147-wiki-processes-pr70-review.md]
 ---
 
 # MNT-205 — Revise merged environment: context.environment resolver
@@ -41,6 +41,10 @@ The implementation plan involves standardizing the methods for resolving agent m
 - OpenCode session id: `ses_f55832b3effeWJy0LClcVV2V83`
 
 ---
+
+## Source — [MNT-147 Wiki processes PR #70 — branch check and CI failure root cause](/archive/2026-08-07-mnt-147-wiki-processes-pr70-review.md)
+
+`env_get_list` must return its default when the env var is unset: `os.environ.get(name, "").split(",")` yields `[]`, silently discarding the default — this emptied `OPENCODE_REVIEW_MODELS` in CI (no review agents, empty summarizer output) and would have blocked all CORS origins (MNT-147). The fix returns the default when the variable is absent. Originally decided in [MNT-147 Wiki processes PR #70 — branch check and CI failure root cause](/archive/2026-08-07-mnt-147-wiki-processes-pr70-review.md) on 2026-08-07.
 
 ## Follow-ups
 

@@ -9,7 +9,7 @@ services: [deploy, configs, runtime, daemons]
 branch: feature/mnt-164-docker-compose
 tickets: [MNT-164, MNT-40, MNT-119]
 tags: [docker, compose, deploy, makefile, watcher, process-manager, daemon, systemd, nginx]
-related: [2026-03-02-process-manager.md, 2026-08-18-compose-anchors-refactor.md, 2026-07-07-project-deploy-script.md, 2026-08-17-docker-setup-review.md, 2026-11-25-mnt-323-worker-generation-swap.md]
+related: [2026-03-02-process-manager.md, 2026-08-18-compose-anchors-refactor.md, 2026-07-07-project-deploy-script.md, 2026-08-17-docker-setup-review.md, 2026-11-25-mnt-323-worker-generation-swap.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # Docker Compose deploy
@@ -113,3 +113,5 @@ Host nginx still serves `react/dist` from `/home/manti/www/demetra/react/dist`; 
 > **Consistency note (2026-11-24, Consistency Agent):** the worker-count claims in the three notes above are now stale. Commit `1a53faf` (2026-11-14, "Upscale workers, templates, minor fixes") aligned every path: `worker.deploy.replicas` is **4** (`docker-compose.yaml:125`), `make deploy` runs `--scale worker=4` (`Makefile:34`) and `make docker-up` runs `--scale worker=4` (`Makefile:129`). The image tags in the 2026-10-26/2026-11-11 notes are still right (`postgres:18`, `redis:7`).
 
 > **Consistency note (2026-11-27, Consistency Agent):** [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md) replaced the single `worker` service and `--scale worker=4` invocations with two Compose generations (`worker-blue` and `worker-green`, each `deploy.replicas: 4` via `x-demetra-worker`), swapped by `make worker-swap` (`Makefile:35, 47`) and bootstrapped by `make worker-bootstrap` (`Makefile:151`), plus a `demetra_deployer_data` volume for the `deployer` service.
+
+> **Consistency note (2026-12-11, Consistency Agent):** the blue/green generations above were replaced on 2026-12-02 by a single-node Docker Swarm stack (`docker-stack.yaml` for the app, `docker-stack-deployer.yaml` for the privileged deploy worker) with a native rolling update; see [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md). This page's Compose stack remains the local-development and `make docker-test` path; production no longer deploys it.

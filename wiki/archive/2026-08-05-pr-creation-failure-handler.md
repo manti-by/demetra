@@ -3,7 +3,7 @@ title: PR creation failure moves ticket to Awaiting Input
 generated: {by: demetra, at: '2026-08-05T00:00:00Z'}
 description: Records how `gh pr create` failures after a successful push once reverted the ticket to TODO with no Linear trace, and the dedicated `PullRequestError` handler that posts a comment and moves the ticket to Awaiting Input, later extracted to `demetra/workflows/failure.py`.
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [main, workflows, linear, github]
 branch: '-'
@@ -13,6 +13,8 @@ related: [2026-02-16-update-ticket-status.md, 2026-02-21-create-github-pr.md, 20
 ---
 
 # PR creation failure moves ticket to Awaiting Input
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-318: Classify agent failures into typed Demetra errors](/pages/2026-11-24-mnt-318-classify-agent-failures-into-typed-demetra-errors.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

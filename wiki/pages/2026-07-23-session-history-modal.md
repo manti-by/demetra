@@ -98,10 +98,10 @@ The `SELECT DISTINCT step FROM session_history` follow-up below is **closed** by
 ## Follow-ups
 
 - Add Escape handler to history modal.
-- ~~Add `title={created_at}` on `<time>`~~ Done in MNT-181 — see [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md).
+- ~~Add `title={created_at}` on `<time>`~~ Done in MNT-181 — see [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md).
 - ~~Verify `record_session_history` coverage: `SELECT DISTINCT step FROM session_history`~~ Done in MNT-245 — see [2026-10-16-mnt-245-empty-session-history](/pages/2026-10-16-mnt-245-empty-session-history.md).
 
-> **Consistency note (2026-08-25):** MNT-181 (PR #101) changed endpoint to `{"total":{…},"history":[…]}`, added Total Tokens summary, `context_tokens`/`model` fields. DB helpers → `demetra/services/persistence/database.py`. See [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md).
+> **Consistency note (2026-08-25):** MNT-181 (PR #101) changed endpoint to `{"total":{…},"history":[…]}`, added Total Tokens summary, `context_tokens`/`model` fields. DB helpers → `demetra/services/persistence/database.py`. See [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md).
 
 > **Status update (2026-08-27):** Auth now `user: UserResponse = Depends(get_current_user_dep)` not raw `auth_token` Cookie; `get_session_id_by_task_id(task_id, user_id)` scopes by user (MNT-156). Behavior unchanged.
 
@@ -111,7 +111,7 @@ The `SELECT DISTINCT step FROM session_history` follow-up below is **closed** by
 
 - [2026-07-22-react-frontend-template-warp](/pages/2026-07-22-react-frontend-template-warp.md) — warp CSS variables
 - [2026-07-16-session-history-tokens-null](/pages/2026-07-16-session-history-tokens-null.md) — why tokens can be null
-- [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md) — total tokens + response-shape change
+- [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) — total tokens + response-shape change
 - `demetra/services/database.py:535` — `get_session_history` · `demetra/library/tables.py:97` — `session_history` · `react/src/components/SessionArtifacts.tsx:111-134` — build-plan modal pattern
 
 > **Consistency note (2026-11-11, Consistency Agent):** The endpoint now returns `{"total", "tool_usage", "history"}` keyed by `task_id` directly (no `task_id` → `session_id` resolution), and the response grew the `tool_usage` block in MNT-258 — neither is mentioned in the body above. The “absolute time on hover” open question was implemented by MNT-181; the component has since grown from 112 to ~266 lines and `react/src/App.css` now carries ~28 `.session-history-*` rules.

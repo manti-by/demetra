@@ -3,7 +3,7 @@ title: Fix allowlist tests after MNT-173 default-on refactor
 generated: {by: demetra, at: '2026-08-20T00:00:00Z'}
 description: 'Records the test fixes after MNT-173 flipped the auth allowlist gate to default-on (fail-closed): updating fixtures and auth tests to patch IS_ALLOWLIST_ENABLED in the allowlist namespace and use allowlist_disabled where needed; outcome: 883 tests passed and the staged source change shipped in PR #86.'
 type: implementation
-status: stable
+status: deprecated
 session_id: ses_fe1248211ffeLvd40e4OnV1uVR
 services: [auth, settings, tests]
 branch: '-'
@@ -13,6 +13,8 @@ related: [2026-08-06-allowlist-review-fixes.md, 2026-08-18-test-db-isolation-log
 ---
 
 # Fix allowlist tests after MNT-173 default-on refactor
+
+> **Archived on 2026-12-11.** Useful info merged into [Allowlist CodeRabbit Review Fixes and CI Test Fix](/pages/2026-08-06-allowlist-review-fixes.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

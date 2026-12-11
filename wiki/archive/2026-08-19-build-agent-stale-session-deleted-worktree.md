@@ -3,7 +3,7 @@ title: Build agent UnknownError — stale opencode session bound to deleted work
 generated: {by: demetra, at: '2026-08-19T00:00:00Z'}
 description: 'Records that MNT-151''s recurrent UnknownError after raising the spending limit was caused by a stale sessions.session_id bound to a worktree deleted by cleanup, not env vars; outcome: nulling session_id unblocked the retry, and MNT-251 later made history resolve by task_id so stale sessions can''t 500 the build.'
 type: debug
-status: stable
+status: deprecated
 session_id: ses_fe66890faffe4nIU8hRlC6JC1H
 services: [main, workflows, agents, opencode]
 branch: master
@@ -13,6 +13,8 @@ related: [2026-08-19-build-agent-server-error-handler.md, 2026-08-18-test-db-iso
 ---
 
 # Build agent UnknownError — stale opencode session bound to deleted worktree
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-251 — Rebuild agent session attribution and token accounting for opencode v2](/pages/2026-10-16-mnt-251-session-attribution-accounting.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

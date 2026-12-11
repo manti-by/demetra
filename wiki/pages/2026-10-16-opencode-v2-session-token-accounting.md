@@ -204,7 +204,7 @@ Combined with §d.7's "`_compute_total_tokens` sums only `kind='invocation'`", t
 
 ### The immutable pointer contradicts the stale-session fix
 
-**File:** `demetra/services/persistence/database.py:211` and `:469` — both writers use `session_id = COALESCE(NULLIF(EXCLUDED.session_id,''), sessions.session_id)`, so the column can never be replaced or cleared (NEW-10). §d.5's retry-without-`--session` yields a **new** primary id that can never be written back, while `api/sessions.py:70` resolves exactly that column and `SessionArtifacts.tsx:135` gates on `!!session.session_id`. After one worktree deletion the task's history 404s and "View History" disappears permanently — the [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md) incident survives the redesign. v2's `--session` semantics ("or to create if it does not exist") make the pointer-replaceable option cheaper.
+**File:** `demetra/services/persistence/database.py:211` and `:469` — both writers use `session_id = COALESCE(NULLIF(EXCLUDED.session_id,''), sessions.session_id)`, so the column can never be replaced or cleared (NEW-10). §d.5's retry-without-`--session` yields a **new** primary id that can never be written back, while `api/sessions.py:70` resolves exactly that column and `SessionArtifacts.tsx:135` gates on `!!session.session_id`. After one worktree deletion the task's history 404s and "View History" disappears permanently — the [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md) incident survives the redesign. v2's `--session` semantics ("or to create if it does not exist") make the pointer-replaceable option cheaper.
 
 ### Invalidation belongs in the workflow, not the VCS service
 
@@ -330,10 +330,10 @@ Tracked one session across three exports using a free model (`opencode/deepseek-
 ## References
 
 - Related: [2026-07-16-session-history-tokens-null](/pages/2026-07-16-session-history-tokens-null.md) (the original 64 KB PIPE truncation fix — now known to be subcommand-specific on v2)
-- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md) (the systemic follow-up MNT-251 Phase 2 step 8 must close)
+- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md) (the systemic follow-up MNT-251 Phase 2 step 8 must close)
 - Related: [2026-07-23-session-tokens-audit-revalidation](/pages/2026-07-23-session-tokens-audit-revalidation.md) (cumulative-vs-delta; cache ~96% of tokens)
 - Related: [2026-09-30-mnt-228-intermediate-history-states](/pages/2026-09-30-mnt-228-intermediate-history-states.md) (the two-writer rule `plan.py:47` violates)
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md) (`_compute_total_tokens` semantics this changes)
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) (`_compute_total_tokens` semantics this changes)
 - Related: [2026-07-23-session-history-modal](/pages/2026-07-23-session-history-modal.md) (history endpoint; the `SELECT DISTINCT step` follow-up MNT-245 closed)
 - Related: [2026-10-16-mnt-251-session-attribution-accounting](/pages/2026-10-16-mnt-251-session-attribution-accounting.md) (`CONTEXT_COMPACTION_THRESHOLD`; currently dead code in production)
 - Related: [2026-10-06-unify-subprocess-env-on-session-environment](/pages/2026-10-06-unify-subprocess-env-on-session-environment.md) (`run_command` / `build_subprocess_env` plumbing)

@@ -60,7 +60,7 @@ The localized-clock-time frontend change from this page remains in effect.
 ## References
 
 - Related: [2026-07-23-session-history-modal](/pages/2026-07-23-session-history-modal.md)
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md)
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md)
 - Related: [2026-07-23-session-tokens-audit-revalidation](/pages/2026-07-23-session-tokens-audit-revalidation.md)
 - Related: [2026-10-27-mnt-260-openrouter-call-history](/pages/2026-10-27-mnt-260-openrouter-call-history.md)
 - External: https://linear.app/mnt/issue/MNT-228/intermediate-history-states

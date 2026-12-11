@@ -5,10 +5,10 @@ description: The React frontend's environment settings form was enhanced to prot
 type: implementation
 status: stable
 session_id: ses_dca04d09cffeB9AMR4K3ASdcNt
-services: [pyproject, EnvSettings, EnvSettingsForm, EnvSettingsModal.test, EnvSettingsModal, uv, .sessions, INDEX, 2026-12-02-mnt-329-protect-in-progress-env-form-state]
+services: [pyproject, EnvSettings, EnvSettingsForm, EnvSettingsModal.test, EnvSettingsModal, uv, .sessions, INDEX, 2026-12-02-mnt-329-protect-in-progress-env-form-state, api, persistence, react]
 branch: mnt-329-protect-in-progress-env-form-state-from-background-refreshes
-tickets: [MNT-329]
-tags: [wiki, bug, frontend]
+tickets: [MNT-329, MNT-192]
+tags: [wiki, bug, frontend, env, encryption]
 related: [2026-11-30-mnt-256-mobile-template-update.md, 2026-08-31-mnt-192-env-edit-button.md]
 ---
 
@@ -103,6 +103,10 @@ All 1929 tests passed, including new test cases for:
 - Deferred reconciliation behavior
 - Edit/cancel flow correctness
 
+## Source — [MNT-192 Add edit button for env settings](/archive/2026-08-31-mnt-192-env-edit-button.md)
+
+Encrypted env values are never blanked by an edit: sending an empty value for an encrypted entry preserves the stored ciphertext (the upsert looks up the current key, then `previous_key` on rename — forgetting `previous_key` wiped the secret on rename), and the frontend refuses to save with encryption unchecked and a blank value. Shared validation constants (`ENV_KEY_RE`, `MAX_ENV_KEY_LENGTH`, `MAX_ENV_VALUE_LENGTH`) live in `demetra/library/env.py`, mirrored in `react/src/utils/envFile.ts`. Originally decided in [MNT-192 Add edit button for env settings](/archive/2026-08-31-mnt-192-env-edit-button.md) on 2026-08-31.
+
 ## Follow-ups
 
 - None
@@ -110,4 +114,4 @@ All 1929 tests passed, including new test cases for:
 ## References
 - External: [MNT-329](https://linear.app/mnt/issue/MNT-329/protect-in-progress-env-form-state-from-background-refreshes)
 - Related: [2026-11-30-mnt-256-mobile-template-update](/pages/2026-11-30-mnt-256-mobile-template-update.md)
-- Related: [2026-08-31-mnt-192-env-edit-button](/pages/2026-08-31-mnt-192-env-edit-button.md)
+- Related: [2026-08-31-mnt-192-env-edit-button](/archive/2026-08-31-mnt-192-env-edit-button.md)
