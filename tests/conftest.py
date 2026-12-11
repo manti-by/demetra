@@ -203,40 +203,64 @@ def event_loop():
 
 
 @pytest.fixture(scope="session")
-def test_db_engine():
+def test_db_name() -> str:
+    """Return the name of the database owned by this test session.
+
+    The session drops and recreates its database, so a fixed name would make two
+    runs on the same host (an agent's build and a validation pass) drop each
+    other's database mid-suite. A per-session name keeps them apart.
+
+    Returns:
+        str: The database name to create for this session.
+    """
+    return f"test_demetra_{uuid4().hex[:8]}"
+
+
+@pytest.fixture(scope="session")
+def test_db_engine(test_db_name: str):
     global _test_db_engine
     if _test_db_engine is None:
-        _test_db_engine = get_async_engine(db_name="test_demetra")
+        _test_db_engine = get_async_engine(db_name=test_db_name)
     return _test_db_engine
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
-async def setup_test_db(test_db_engine):
+async def setup_test_db(test_db_engine, test_db_name: str):
     _engine_cache.clear()
     admin_engine = get_async_engine(db_name="postgres")
     async with AsyncSession(admin_engine) as connection:
-        await connection.execute(
-            text(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'test_demetra' AND pid <> pg_backend_pid()"
-            )
-        )
-        await connection.execute(text("DROP DATABASE IF EXISTS test_demetra"))
-        await connection.execute(text("CREATE DATABASE test_demetra"))
+        await connection.execute(text(f'DROP DATABASE IF EXISTS "{test_db_name}"'))
+        await connection.execute(text(f'CREATE DATABASE "{test_db_name}"'))
     await admin_engine.dispose()
 
-    sync_url = f"postgresql+psycopg://{DATABASE['user']}:{DATABASE['password']}@{DATABASE['host']}:{DATABASE['port']}/test_demetra"
+    sync_url = (
+        f"postgresql+psycopg://{DATABASE['user']}:{DATABASE['password']}"
+        f"@{DATABASE['host']}:{DATABASE['port']}/{test_db_name}"
+    )
     sync_engine = create_engine(sync_url)
     metadata.create_all(sync_engine)
     sync_engine.dispose()
 
     _original_db_name = _database_module.DATABASE["name"]
-    _database_module.DATABASE["name"] = "test_demetra"
+    _database_module.DATABASE["name"] = test_db_name
 
     yield
 
     _database_module.DATABASE["name"] = _original_db_name
     if _test_db_engine is not None:
         await _test_db_engine.dispose()
+    _engine_cache.clear()
+    admin_engine = get_async_engine(db_name="postgres")
+    async with AsyncSession(admin_engine) as connection:
+        await connection.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :name AND pid <> pg_backend_pid()"
+            ),
+            {"name": test_db_name},
+        )
+        await connection.execute(text(f'DROP DATABASE IF EXISTS "{test_db_name}"'))
+    await admin_engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)

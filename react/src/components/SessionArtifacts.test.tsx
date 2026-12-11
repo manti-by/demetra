@@ -38,13 +38,30 @@ const mockSessionWithAllArtifacts = {
   research_report: '## Research Report\n\nFindings body.',
 };
 
-const mockSessionWithoutArtifacts = {
+const mockSessionWithTestPlanOnly = {
   ...mockSessionWithPrLink,
   pr_link: null,
   build_plan: null,
   research_report: null,
   linear_link: null,
   session_id: '',
+  test_plan: '1. Verify first check\n2. Verify second check',
+};
+
+const mockSessionWithEveryArtifact = {
+  ...mockSessionWithAllArtifacts,
+  test_plan: '1. Verify first check\n2. Verify second check',
+};
+
+const mockSessionWithoutArtifacts = {
+  ...mockSessionWithPrLink,
+  pr_link: null,
+  build_plan: null,
+  test_plan: null,
+  research_report: null,
+  linear_link: null,
+  session_id: '',
+  has_history: false,
 };
 
 const mockSessionWithHistoryOnly = {
@@ -56,11 +73,71 @@ const mockSessionWithHistoryOnly = {
   session_id: 'session-abc',
 };
 
+const ARTIFACT_LABELS = [
+  'Linear Issue',
+  'Pull Request',
+  'Build Plan',
+  'Research Report',
+  'Test Plan',
+  'History',
+];
+
+const LEGACY_VIEW_LABELS = [
+  'View Linear Issue',
+  'View Pull Request',
+  'View Build Plan',
+  'View Research Report',
+  'View Test Plan',
+  'View History',
+];
+
+const FRONTEND_SOURCES = import.meta.glob('../**/*.{ts,tsx}', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
 vi.mock(new URL('../services/api.ts', import.meta.url).pathname, () => ({
   getSessionHistory: vi.fn(),
 }));
 
 import { getSessionHistory } from '../services/api';
+import type { SessionHistoryResponse } from '../services/api';
+
+const HISTORY_PAYLOAD: SessionHistoryResponse = {
+  total: {
+    length: 500,
+    input_tokens: 200,
+    output_tokens: 200,
+    reasoning_tokens: 50,
+    cache_read_tokens: 25,
+    cache_write_tokens: 25,
+    cost: 0.0125,
+  },
+  tool_usage: [{ name: 'bash', calls: 2, succeeded: 2, failed: 0, duration_ms: 20 }],
+  history: [
+    {
+      id: 'h1',
+      session_id: 'session-abc',
+      task_id: 'TASK-123',
+      agent_session_id: 'agent-session-1',
+      kind: 'invocation',
+      step: 'plan',
+      created_at: new Date().toISOString(),
+      length: 500,
+      input_tokens: 200,
+      output_tokens: 200,
+      reasoning_tokens: 50,
+      cache_read_tokens: 25,
+      cache_write_tokens: 25,
+      context_tokens: null,
+      cost: null,
+      model: null,
+      agent: 'opencode',
+      message: null,
+    },
+  ],
+};
 
 describe('SessionArtifacts', () => {
   beforeEach(() => {
@@ -81,56 +158,71 @@ describe('SessionArtifacts', () => {
     expect(container.firstChild).toHaveClass('session-artifacts');
   });
 
-  it('renders PR link when session has pr_link', () => {
+  it('renders the Pull Request link without a View prefix', () => {
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    const link = screen.getByText('View Pull Request');
+    const link = screen.getByRole('link', { name: 'Pull Request' });
     expect(link).toBeInTheDocument();
-    expect(link.closest('a')).toHaveAttribute('href', 'https://github.com/owner/repo/pull/42');
-    expect(link.closest('a')).toHaveAttribute('target', '_blank');
-    expect(link.closest('a')).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(link).toHaveAttribute('href', 'https://github.com/owner/repo/pull/42');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByRole('link', { name: 'View Pull Request' })).not.toBeInTheDocument();
   });
 
-  it('renders Linear issue link when session has linear_link', () => {
+  it('renders the Linear Issue link without a View prefix', () => {
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    const link = screen.getByText('View Linear Issue');
+    const link = screen.getByRole('link', { name: 'Linear Issue' });
     expect(link).toBeInTheDocument();
-    expect(link.closest('a')).toHaveAttribute('href', 'https://linear.app/manti-by/issue/MNT-123');
-    expect(link.closest('a')).toHaveAttribute('target', '_blank');
-    expect(link.closest('a')).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(link).toHaveAttribute('href', 'https://linear.app/manti-by/issue/MNT-123');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByRole('link', { name: 'View Linear Issue' })).not.toBeInTheDocument();
   });
 
-  it('renders build plan link when session has build_plan', () => {
+  it('renders the Build Plan link without a View prefix', () => {
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithBuildPlanOnly]} />,
     );
 
-    const link = screen.getByText('View Build Plan');
+    const link = screen.getByRole('link', { name: 'Build Plan' });
     expect(link).toBeInTheDocument();
     expect(link.tagName).toBe('A');
+    expect(screen.queryByRole('link', { name: 'View Build Plan' })).not.toBeInTheDocument();
   });
 
-  it('renders research plan link when session has research_report', () => {
+  it('renders the Research Report link without a View prefix', () => {
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithResearchReportOnly]} />,
     );
 
-    const link = screen.getByText('View Research Report');
+    const link = screen.getByRole('link', { name: 'Research Report' });
     expect(link).toBeInTheDocument();
     expect(link.tagName).toBe('A');
+    expect(screen.queryByRole('link', { name: 'View Research Report' })).not.toBeInTheDocument();
   });
 
-  it('does not render research plan link when research_report is null', () => {
+  it('renders the Test Plan link without a View prefix', () => {
     render(
-      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithBuildPlanOnly]} />,
+      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithTestPlanOnly]} />,
     );
 
-    expect(screen.queryByText('View Research Report')).not.toBeInTheDocument();
+    const link = screen.getByRole('link', { name: 'Test Plan' });
+    expect(link).toBeInTheDocument();
+    expect(link.tagName).toBe('A');
+    expect(screen.queryByRole('link', { name: 'View Test Plan' })).not.toBeInTheDocument();
+  });
+
+  it('does not render the Research Report link when research_report is null', () => {
+    const session = { ...mockSessionWithEveryArtifact, research_report: null };
+    render(<SessionArtifacts taskId="TASK-123" sessions={[session]} />);
+
+    expect(screen.queryByRole('link', { name: 'Research Report' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Research Report' })).not.toBeInTheDocument();
   });
 
   it('renders research plan link alongside other artifact links', () => {
@@ -138,77 +230,64 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithAllArtifacts]} />,
     );
 
-    expect(screen.getByText('View Research Report')).toBeInTheDocument();
-    expect(screen.getByText('View Build Plan')).toBeInTheDocument();
-    expect(screen.getByText('View History')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Research Report' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Build Plan' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'History' })).toBeInTheDocument();
   });
 
-  it('does not render PR link when pr_link is null', () => {
-    render(
-      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithBuildPlanOnly]} />,
-    );
+  it('does not render the Pull Request link when pr_link is null', () => {
+    const session = { ...mockSessionWithEveryArtifact, pr_link: null };
+    render(<SessionArtifacts taskId="TASK-123" sessions={[session]} />);
 
-    expect(screen.queryByText('View Pull Request')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Pull Request' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Pull Request' })).not.toBeInTheDocument();
   });
 
-  it('renders history link when session has session_id', () => {
+  it('does not render the Linear Issue link when linear_link is null', () => {
+    const session = { ...mockSessionWithEveryArtifact, linear_link: null };
+    render(<SessionArtifacts taskId="TASK-123" sessions={[session]} />);
+
+    expect(screen.queryByRole('link', { name: 'Linear Issue' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Linear Issue' })).not.toBeInTheDocument();
+  });
+
+  it('does not render the Test Plan link when test_plan is null', () => {
+    const session = { ...mockSessionWithEveryArtifact, test_plan: null };
+    render(<SessionArtifacts taskId="TASK-123" sessions={[session]} />);
+
+    expect(screen.queryByRole('link', { name: 'Test Plan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Test Plan' })).not.toBeInTheDocument();
+  });
+
+  it('renders the History link when session has session_id', () => {
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    const link = screen.getByText('View History');
+    const link = screen.getByRole('link', { name: 'History' });
     expect(link).toBeInTheDocument();
     expect(link.tagName).toBe('A');
+    expect(screen.queryByRole('link', { name: 'View History' })).not.toBeInTheDocument();
   });
 
   it('opens history modal on link click', async () => {
     const user = userEvent.setup();
-    vi.mocked(getSessionHistory).mockResolvedValue({
-      total: {
-        length: 500,
-        input_tokens: 200,
-        output_tokens: 200,
-        reasoning_tokens: 50,
-        cache_read_tokens: 25,
-        cache_write_tokens: 25,
-        cost: 0.0125,
-      },
-      tool_usage: [{ name: 'bash', calls: 2, succeeded: 2, failed: 0, duration_ms: 20 }],
-      history: [
-        {
-          id: 'h1',
-          session_id: 'session-abc',
-          task_id: 'TASK-123',
-          agent_session_id: 'agent-session-1',
-          kind: 'invocation',
-          step: 'plan',
-          created_at: new Date().toISOString(),
-          length: 500,
-          input_tokens: 200,
-          output_tokens: 200,
-          reasoning_tokens: 50,
-          cache_read_tokens: 25,
-          cache_write_tokens: 25,
-          context_tokens: null,
-          cost: null,
-          model: null,
-          agent: 'opencode',
-          message: null,
-        },
-      ],
-    });
+    vi.mocked(getSessionHistory).mockResolvedValue(HISTORY_PAYLOAD);
 
     render(
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    const link = screen.getByText('View History');
+    const link = screen.getByRole('link', { name: 'History' });
     await user.click(link);
 
-    expect(screen.getByText('Session History [BETA]')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Session History [BETA]' })).toBeInTheDocument();
     expect(screen.getByText('plan')).toBeInTheDocument();
     expect(screen.getByText('Total Tokens')).toBeInTheDocument();
     expect(screen.getByText('Tool Usage')).toBeInTheDocument();
+    expect(vi.mocked(getSessionHistory)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getSessionHistory).mock.calls[0][0]).toBe('TASK-123');
+    expect(screen.queryByRole('link', { name: 'View History' })).not.toBeInTheDocument();
   });
 
   it('opens history for a step through the imperative handle and focuses the latest match', async () => {
@@ -247,11 +326,12 @@ describe('SessionArtifacts', () => {
     expect(renderedCards[1].getAttribute('data-open')).toBe('true');
   });
 
-  it('does not render history link when session_id is empty', () => {
-    const noSessionId = { ...mockSessionWithPrLink, session_id: '' };
-    render(<SessionArtifacts taskId="TASK-123" sessions={[noSessionId]} />);
+  it('does not render the History link when session_id is empty and has_history is false', () => {
+    const noHistory = { ...mockSessionWithEveryArtifact, session_id: '', has_history: false };
+    render(<SessionArtifacts taskId="TASK-123" sessions={[noHistory]} />);
 
-    expect(screen.queryByText('View History')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'History' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View History' })).not.toBeInTheDocument();
   });
 
   it('renders history link when session has only session_id and no other artifacts', () => {
@@ -259,11 +339,14 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithHistoryOnly]} />,
     );
 
-    const link = screen.getByText('View History');
+    const link = screen.getByRole('link', { name: 'History' });
     expect(link).toBeInTheDocument();
-    expect(screen.queryByText('View Build Plan')).not.toBeInTheDocument();
-    expect(screen.queryByText('View Pull Request')).not.toBeInTheDocument();
-    expect(screen.queryByText('View Linear Issue')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Build Plan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Pull Request' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Linear Issue' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Build Plan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Pull Request' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Linear Issue' })).not.toBeInTheDocument();
   });
 
   it('opens build plan modal on link click and closes it', async () => {
@@ -272,16 +355,16 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    const link = screen.getByText('View Build Plan');
+    const link = screen.getByRole('link', { name: 'Build Plan' });
     await user.click(link);
 
-    expect(screen.getByText('Build Plan')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Build Plan' })).toBeInTheDocument();
     expect(screen.getByText((content) => content.includes('Step one'))).toBeInTheDocument();
 
     const closeButton = screen.getByLabelText('Close');
     await user.click(closeButton);
 
-    expect(screen.queryByText('Build Plan')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Build Plan' })).not.toBeInTheDocument();
   });
 
   it('opens research plan modal on link click and closes it', async () => {
@@ -290,7 +373,7 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithResearchReportOnly]} />,
     );
 
-    const link = screen.getByText('View Research Report');
+    const link = screen.getByRole('link', { name: 'Research Report' });
     await user.click(link);
 
     const headings = screen.getAllByRole('heading', { name: 'Research Report' });
@@ -310,12 +393,62 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithResearchReportOnly]} />,
     );
 
-    await user.click(screen.getByText('View Research Report'));
+    await user.click(screen.getByRole('link', { name: 'Research Report' }));
 
     await user.click(screen.getByText('Show Markdown'));
 
     expect(screen.getByText('Show Rendered')).toBeInTheDocument();
     expect(screen.getByText((content) => content.includes('## Research Report'))).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Research Report' })).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('Close'));
+
+    expect(screen.queryByRole('heading', { name: 'Research Report' })).not.toBeInTheDocument();
+  });
+
+  it('opens test plan modal on link click and closes it', async () => {
+    const user = userEvent.setup();
+    render(
+      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithTestPlanOnly]} />,
+    );
+
+    const link = screen.getByRole('link', { name: 'Test Plan' });
+    await user.click(link);
+
+    expect(screen.getByRole('heading', { name: 'Test Plan' })).toBeInTheDocument();
+    expect(screen.getByText((content) => content.includes('Verify first check'))).toBeInTheDocument();
+
+    const closeButton = screen.getByLabelText('Close');
+    await user.click(closeButton);
+
+    expect(screen.queryByRole('heading', { name: 'Test Plan' })).not.toBeInTheDocument();
+  });
+
+  it('renders exactly six artifact links, none with a View prefix', () => {
+    const { container } = render(
+      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithEveryArtifact]} />,
+    );
+
+    const artifacts = container.querySelector('.session-artifacts');
+    expect(artifacts).not.toBeNull();
+
+    const anchors = Array.from(artifacts!.querySelectorAll('a'));
+    expect(anchors).toHaveLength(6);
+
+    const labels = anchors.map((anchor) => anchor.textContent?.trim() ?? '');
+    expect(labels.sort()).toEqual([...ARTIFACT_LABELS].sort());
+
+    for (const anchor of anchors) {
+      expect(anchor.textContent?.trim().toLowerCase().startsWith('view')).toBe(false);
+    }
+    expect(artifacts!.textContent ?? '').not.toContain('View ');
+
+    for (const legacyLabel of LEGACY_VIEW_LABELS) {
+      expect(screen.queryByRole('link', { name: legacyLabel })).not.toBeInTheDocument();
+    }
+    for (const label of ARTIFACT_LABELS) {
+      expect(screen.getByRole('link', { name: label })).toBeInTheDocument();
+    }
   });
 
   it('reflects PR link when sessions prop updates after initial render', () => {
@@ -326,15 +459,17 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[sessionWithoutPr]} />,
     );
 
-    expect(screen.queryByText('View Pull Request')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Pull Request' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Pull Request' })).not.toBeInTheDocument();
 
     rerender(
       <SessionArtifacts taskId="TASK-123" sessions={[sessionWithPr]} />,
     );
 
-    const link = screen.getByText('View Pull Request');
+    const link = screen.getByRole('link', { name: 'Pull Request' });
     expect(link).toBeInTheDocument();
-    expect(link.closest('a')).toHaveAttribute('href', 'https://github.com/owner/repo/pull/99');
+    expect(link).toHaveAttribute('href', 'https://github.com/owner/repo/pull/99');
+    expect(screen.queryByRole('link', { name: 'View Pull Request' })).not.toBeInTheDocument();
   });
 
   it('renders a Copy button alongside the Show Markdown button in the build plan modal', async () => {
@@ -343,7 +478,7 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    await user.click(screen.getByText('View Build Plan'));
+    await user.click(screen.getByRole('link', { name: 'Build Plan' }));
 
     expect(screen.getByRole('button', { name: 'Show Markdown' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
@@ -355,7 +490,7 @@ describe('SessionArtifacts', () => {
       <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
     );
 
-    await user.click(screen.getByText('View Build Plan'));
+    await user.click(screen.getByRole('link', { name: 'Build Plan' }));
     await user.click(screen.getByRole('button', { name: 'Copy' }));
 
     await expect(navigator.clipboard.readText()).resolves.toBe(mockSessionWithPrLink.build_plan);
@@ -379,7 +514,7 @@ describe('SessionArtifacts', () => {
         <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
       );
 
-      await user.click(screen.getByText('View Build Plan'));
+      await user.click(screen.getByRole('link', { name: 'Build Plan' }));
       await user.click(screen.getByRole('button', { name: 'Copy' }));
 
       expect(writeText).toHaveBeenCalledTimes(1);
@@ -389,7 +524,7 @@ describe('SessionArtifacts', () => {
         resolveWrite?.();
       });
 
-      await user.click(screen.getByText('View Build Plan'));
+      await user.click(screen.getByRole('link', { name: 'Build Plan' }));
 
       expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Copied!' })).not.toBeInTheDocument();
@@ -412,7 +547,7 @@ describe('SessionArtifacts', () => {
         <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithPrLink]} />,
       );
 
-      await user.click(screen.getByText('View Build Plan'));
+      await user.click(screen.getByRole('link', { name: 'Build Plan' }));
       await user.click(screen.getByRole('button', { name: 'Copy' }));
 
       expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
@@ -424,5 +559,56 @@ describe('SessionArtifacts', () => {
         Reflect.deleteProperty(navigator, 'clipboard');
       }
     }
+  });
+
+  it('keeps the empty states free of artifact links and View prefixes', () => {
+    const { container: noTaskContainer } = render(
+      <SessionArtifacts taskId={null} sessions={[]} />,
+    );
+    const noTaskArtifacts = noTaskContainer.querySelector('.session-artifacts');
+    expect(noTaskArtifacts).not.toBeNull();
+    expect(noTaskArtifacts!.querySelectorAll('a')).toHaveLength(0);
+    expect(noTaskArtifacts!.textContent ?? '').not.toContain('View ');
+
+    const { container: noMatchContainer } = render(
+      <SessionArtifacts taskId="TASK-999" sessions={[mockSessionWithEveryArtifact]} />,
+    );
+    const noMatchArtifacts = noMatchContainer.querySelector('.session-artifacts');
+    expect(noMatchArtifacts).not.toBeNull();
+    expect(noMatchArtifacts!.querySelectorAll('a')).toHaveLength(0);
+    expect(noMatchArtifacts!.textContent ?? '').not.toContain('View ');
+
+    const { container: noArtifactsContainer } = render(
+      <SessionArtifacts taskId="TASK-123" sessions={[mockSessionWithoutArtifacts]} />,
+    );
+    const noArtifacts = noArtifactsContainer.querySelector('.session-artifacts');
+    expect(noArtifacts).not.toBeNull();
+    expect(noArtifacts!.querySelectorAll('a')).toHaveLength(0);
+    expect(noArtifacts!.textContent ?? '').not.toContain('View ');
+  });
+});
+
+describe('TestArtifactLabelSweep', () => {
+  it('leaves no View-prefixed artifact label anywhere in the frontend sources', () => {
+    const scannedSources = Object.entries(FRONTEND_SOURCES)
+      .filter(([path]) => !/\.test\.tsx?$/.test(path))
+      .map(([path, source]) => ({ path, source }));
+
+    expect(scannedSources.length).toBeGreaterThan(0);
+
+    const scannedPaths = scannedSources.map(({ path }) => path);
+    expect(scannedPaths.some((path) => path.endsWith('SessionArtifacts.tsx'))).toBe(true);
+    expect(scannedPaths.some((path) => path.endsWith('StyleGuide.tsx'))).toBe(true);
+
+    const offenders: string[] = [];
+    for (const { path, source } of scannedSources) {
+      for (const legacyLabel of LEGACY_VIEW_LABELS) {
+        if (source.includes(legacyLabel)) {
+          offenders.push(`${path}: ${legacyLabel}`);
+        }
+      }
+    }
+
+    expect(offenders).toEqual([]);
   });
 });
