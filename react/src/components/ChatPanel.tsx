@@ -5,7 +5,6 @@ import { MarkdownContent } from "./MarkdownContent";
 import { SessionStateFlow } from "./SessionStateFlow";
 import {
   getChat,
-  postChatMessage,
   postQuestionAnswer,
   rerunChat,
   runChat,
@@ -116,8 +115,6 @@ export function ChatPanel({
   const [detail, setDetail] = useState<ChatDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState<Record<string, boolean>>({});
   const [editTitle, setEditTitle] = useState("");
@@ -132,7 +129,6 @@ export function ChatPanel({
 
   useEffect(() => {
     requestIdRef.current += 1;
-    setDraft("");
     setAnswerDrafts({});
     setAnswering({});
     setLoadError(null);
@@ -171,21 +167,6 @@ export function ChatPanel({
     const interval = setInterval(load, POLL_INTERVAL);
     return () => clearInterval(interval);
   }, [load]);
-
-  const handleSend = useCallback(async () => {
-    if (!draft.trim()) return;
-    setActionError(null);
-    setSending(true);
-    try {
-      await postChatMessage(taskId, draft);
-      setDraft("");
-      await load();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Failed to send message");
-    } finally {
-      setSending(false);
-    }
-  }, [taskId, draft, load]);
 
   const handleAnswer = useCallback(
     async (questionId: string) => {
@@ -337,6 +318,7 @@ export function ChatPanel({
               <SessionStateFlow
                 step={step}
                 isResearch={isResearch}
+                isChat={detail.session?.is_chat ?? true}
                 feedbackLoops={feedbackLoops}
               />
             </div>
@@ -456,24 +438,6 @@ export function ChatPanel({
                   );
                 })
               )}
-            </div>
-
-            <div className="chat-composer">
-              <textarea
-                className="form-input chat-composer-input"
-                placeholder="Reply to the workflow..."
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                rows={3}
-              />
-              <button
-                  type="button"
-                className="btn-primary"
-                onClick={handleSend}
-                disabled={sending || !draft.trim()}
-              >
-                {sending ? "Sending..." : "Send"}
-              </button>
             </div>
           </>
         )}

@@ -1,6 +1,6 @@
-ARG OPENCODE_VERSION=2.4.0
-ARG DOCKER_CLI_VERSION=29.9.3
-ARG DOCKER_COMPOSE_VERSION=v5.7.2
+ARG OPENCODE_VERSION=2.4.6
+ARG DOCKER_CLI_VERSION=29.10.1
+ARG DOCKER_COMPOSE_VERSION=v5.8.1
 ARG CODERABBIT_VERSION=0.9.8
 
 FROM python:3.14-slim AS builder
@@ -14,12 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.7.21 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
 ARG OPENCODE_VERSION
 RUN curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "${OPENCODE_VERSION}"
 
-ARG WI_VERSION=v0.2.1
+ARG WI_VERSION=v0.2.2
 RUN curl -LsSf "https://raw.githubusercontent.com/manti-by/wi/${WI_VERSION}/install.sh" | sh -s -- --version "${WI_VERSION}" --dir /usr/local/bin
 
 ARG CODERABBIT_VERSION
@@ -80,12 +80,14 @@ RUN docker --version | grep -qF "${DOCKER_CLI_VERSION}" \
 RUN mkdir -p /home/demetra/.config/gh /home/demetra/.config/opencode/agents /home/demetra/.config/opencode/skills /home/demetra/.local/share/opencode \
     && chown -R demetra:demetra /home/demetra
 
-COPY --chown=demetra:demetra .opencode/agents/ /home/demetra/.config/opencode/agents/
-COPY --chown=demetra:demetra .opencode/skills/ /home/demetra/.config/opencode/skills/
-RUN chmod 755 /home/demetra/.config/opencode/agents /home/demetra/.config/opencode/skills \
-    && find /home/demetra/.config/opencode/agents /home/demetra/.config/opencode/skills -type d -exec chmod 755 {} + \
-    && find /home/demetra/.config/opencode/agents /home/demetra/.config/opencode/skills -type f -exec chmod 644 {} + \
-    && chown -R demetra:demetra /home/demetra/.config/opencode
+# Staged outside /home/demetra: that directory is a persistent volume in every
+# stack, so a copy baked straight into ~/.config would be shadowed by whatever
+# the volume already holds. The entrypoint syncs these into the config at start.
+COPY --chown=demetra:demetra .opencode/agents/ /opt/demetra/opencode/agents/
+COPY --chown=demetra:demetra .opencode/skills/ /opt/demetra/opencode/skills/
+RUN chmod 755 /opt/demetra/opencode/agents /opt/demetra/opencode/skills \
+    && find /opt/demetra/opencode/agents /opt/demetra/opencode/skills -type d -exec chmod 755 {} + \
+    && find /opt/demetra/opencode/agents /opt/demetra/opencode/skills -type f -exec chmod 644 {} +
 
 RUN mkdir -p /srv/demetra/src/ /var/log/demetra/ /tmp/demetra \
     && chown -R demetra:demetra /srv/demetra/src/ /var/log/demetra/ /tmp/demetra/

@@ -92,10 +92,10 @@ def index_entry(meta: dict, filename: str) -> str:
         filename: The page file name.
 
     Returns:
-        str: A bullet line like ``- [Title](pages/file.md) — summary``.
+        str: A bullet line like ``- [Title](pages/file.md) — summary (date)``.
     """
-    summary = f"Implementation of {meta['title']} ({service.okf_page_date(meta=meta)})"
-    return f"- [{meta['title']}](pages/{filename}) — {summary}"
+    summary = meta.get("description") or f"Implementation of {meta['title']}"
+    return f"- [{meta['title']}](pages/{filename}) — {summary} ({service.okf_page_date(meta=meta)})"
 
 
 async def read_index(index_path: Path | None = None) -> str:
@@ -215,9 +215,11 @@ async def prune_index_pages(deleted_names: list[str]) -> None:
 def find_topic_cluster(contents: str, meta: dict) -> str:
     """Return the header of the most relevant ``## By topic`` cluster.
 
-    Scores each cluster by matching its accumulated text against the page's
-    services and tags; returns the highest-scoring header, falling back to the
-    first cluster when none matches.
+    Scores each cluster header against the page's services and tags first, so a
+    page lands under the topic whose name it matches instead of being pulled
+    into a cluster whose accumulated bullet text repeats a generic housekeeping
+    tag such as ``wiki``. When no header matches, falls back to scoring the
+    accumulated bullet text, then to the first cluster.
 
     Args:
         contents: The current INDEX contents.
@@ -227,8 +229,16 @@ def find_topic_cluster(contents: str, meta: dict) -> str:
         str: The cluster header (without its page count suffix if present).
     """
     terms = [str(term).casefold() for term in (meta.get("services") or []) + (meta.get("tags") or [])]
+    headers = [line.strip() for line in contents.splitlines() if line.strip().startswith("### ")]
     best_header = None
     best_score = -1
+    for header in headers:
+        score = sum(header.casefold().count(term) for term in terms)
+        if score > best_score:
+            best_score = score
+            best_header = header
+    if best_header is not None and best_score > 0:
+        return best_header
     scores: dict[str, int] = {}
     current_header = None
     for line in contents.splitlines():
@@ -238,15 +248,15 @@ def find_topic_cluster(contents: str, meta: dict) -> str:
         elif stripped.startswith("- [") and current_header:
             score = sum(stripped.casefold().count(term) for term in terms)
             scores[current_header] = scores.get(current_header, 0) + score
+    best_score = -1
     for header, score in scores.items():
         if score > best_score:
             best_score = score
             best_header = header
     if best_score > 0 and best_header:
         return best_header
-    for line in contents.splitlines():
-        if line.strip().startswith("### "):
-            return line.strip()
+    if headers:
+        return headers[0]
     return "### Workflow orchestration & agents"
 
 

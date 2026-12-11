@@ -218,6 +218,61 @@ describe('historyStepForNode', () => {
   });
 });
 
+describe('chat workflow label', () => {
+  it('labels the setup node Setup for a chat workflow', () => {
+    const { container } = render(<SessionStateFlow step="build" isChat />);
+
+    const labels = nodeStates(container).map((node) => node.label);
+    expect(labels).toContain('Setup');
+    expect(labels).not.toContain('Linear');
+    expect(container.querySelector('[data-node="linear"]')?.textContent).toBe(
+      'Setup',
+    );
+    expect(screen.getByLabelText('History for Setup')).toBeInTheDocument();
+  });
+
+  it('keeps the Linear label for a Linear build workflow', () => {
+    const { container } = render(<SessionStateFlow step="build" />);
+
+    const labels = nodeStates(container).map((node) => node.label);
+    expect(labels).toContain('Linear');
+    expect(labels).not.toContain('Setup');
+  });
+
+  it('keeps the Linear label for the research chain', () => {
+    const { container } = render(<SessionStateFlow step="research" isResearch />);
+
+    expect(nodeStates(container).map((node) => node.label)).toEqual([
+      'Linear',
+      'Research',
+      'In Review',
+    ]);
+  });
+
+  it('keeps the initial step mapped to the setup node after the rename', () => {
+    const onStepClick = vi.fn();
+    const { container } = render(
+      <SessionStateFlow step="initial" isChat onStepClick={onStepClick} />,
+    );
+
+    const nodes = nodeStates(container);
+    const setupIndex = nodes.findIndex((node) => node.label === 'Setup');
+    expect(setupIndex).toBeGreaterThanOrEqual(0);
+    expect(nodes[setupIndex].state).toBe('active');
+    expect(
+      nodes.slice(setupIndex + 1).every((node) => node.state === 'upcoming'),
+    ).toBe(true);
+
+    const setupNode = container.querySelector('[data-node="linear"]');
+    expect(setupNode).toHaveAttribute('data-state', 'active');
+    fireEvent.click(setupNode!);
+    expect(onStepClick).toHaveBeenCalledWith('initial');
+
+    const linearNode = BUILD_FLOW.find((node) => node.key === 'linear')!;
+    expect(historyStepForNode(linearNode, 'done', 'initial')).toBe('initial');
+  });
+});
+
 describe('SessionStateFlow click', () => {
   it('passes the latest reached step of the clicked node', () => {
     const onStepClick = vi.fn();
@@ -284,6 +339,44 @@ describe('SessionStateFlow', () => {
       { label: 'Test', state: 'upcoming' },
       { label: 'GitHub', state: 'upcoming' },
     ]);
+  });
+
+  it('labels the entry node Setup for a chat workflow', () => {
+    const { container } = render(<SessionStateFlow step="initial" isChat />);
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
+      { label: 'Setup', state: 'active' },
+      { label: 'Plan', state: 'upcoming' },
+      { label: 'Build', state: 'upcoming' },
+      { label: 'Validate', state: 'upcoming' },
+      { label: 'Review', state: 'upcoming' },
+      { label: 'Lint', state: 'upcoming' },
+      { label: 'Test', state: 'upcoming' },
+      { label: 'GitHub', state: 'upcoming' },
+    ]);
+    expect(screen.getByLabelText('History for Setup')).toBeInTheDocument();
+    expect(screen.queryByLabelText('History for Linear')).not.toBeInTheDocument();
+    expect(container.querySelector('.session-flow-status')?.textContent).toBe(
+      'Current step: Setup',
+    );
+  });
+
+  it('labels the research entry node Setup for a chat workflow', () => {
+    const { container } = render(<SessionStateFlow step="research" isResearch isChat />);
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Setup', state: 'done' },
+      { label: 'Research', state: 'active' },
+      { label: 'In Review', state: 'upcoming' },
+    ]);
+  });
+
+  it('keeps the entry node Linear for a ticket workflow', () => {
+    render(<SessionStateFlow step="initial" />);
+
+    expect(screen.getByLabelText('History for Linear')).toBeInTheDocument();
+    expect(screen.queryByLabelText('History for Setup')).not.toBeInTheDocument();
   });
 
   it('maps awaiting_input to the plan node in the build chain', () => {

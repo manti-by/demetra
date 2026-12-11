@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FeedbackLoops } from "../services/api";
 
 export type FlowNodeState = "done" | "active" | "upcoming";
@@ -86,6 +86,14 @@ const STEP_LABELS: Record<string, string> = {
   merge: "Merge",
   rebase: "Rebase",
 };
+
+const ENTRY_NODE_KEY = "linear";
+
+const CHAT_ENTRY_LABEL = "Setup";
+
+function nodeLabel(node: FlowNode, isChat: boolean): string {
+  return isChat && node.key === ENTRY_NODE_KEY ? CHAT_ENTRY_LABEL : node.label;
+}
 
 export const BUILD_FEEDBACK: FlowFeedback[] = [
   {
@@ -282,6 +290,7 @@ function VerticalLoopBracket({
 interface SessionStateFlowProps {
   step?: string | null;
   isResearch?: boolean;
+  isChat?: boolean;
   feedbackLoops?: FeedbackLoops | null;
   onStepClick?: (step: string | null) => void;
 }
@@ -289,10 +298,19 @@ interface SessionStateFlowProps {
 export function SessionStateFlow({
   step,
   isResearch = false,
+  isChat = false,
   feedbackLoops,
   onStepClick,
 }: SessionStateFlowProps) {
-  const flow = isResearch ? RESEARCH_FLOW : BUILD_FLOW;
+  const flow = useMemo(() => {
+    const base = isResearch ? RESEARCH_FLOW : BUILD_FLOW;
+    if (!isChat) return base;
+    // Chat workflows have no Linear ticket behind the setup step, so the
+    // node reads "Setup" instead of "Linear".
+    return base.map((node) =>
+      node.key === "linear" ? { ...node, label: "Setup" } : node,
+    );
+  }, [isResearch, isChat]);
   const states = resolveNodeStates(flow, step);
   const trackRef = useRef<HTMLDivElement>(null);
   const onStepClickRef = useRef(onStepClick);
@@ -356,7 +374,9 @@ export function SessionStateFlow({
   const currentNode = step
     ? flow.find((node) => node.steps.includes(step))
     : undefined;
-  const currentLabel = step ? (STEP_LABELS[step] ?? currentNode?.label) : undefined;
+  const currentLabel = step
+    ? (STEP_LABELS[step] ?? (currentNode && nodeLabel(currentNode, isChat)))
+    : undefined;
   const finished =
     step === "completed" ||
     step === "merged" ||
@@ -388,9 +408,9 @@ export function SessionStateFlow({
                     historyStepForNode(node, states[index], step),
                   )
                 }
-                aria-label={`History for ${node.label}`}
+                aria-label={`History for ${nodeLabel(node, isChat)}`}
               >
-                {node.label}
+                {nodeLabel(node, isChat)}
               </button>
             </Fragment>
           ))}
