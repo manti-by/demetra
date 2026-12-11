@@ -89,12 +89,6 @@ function draftDetail(): ChatDetail {
   });
 }
 
-function awaitingInputDetail(): ChatDetail {
-  return makeDetail({
-    session: { step: 'awaiting_input', name: 'Add authentication', is_research: false, is_chat: true },
-  });
-}
-
 describe('ChatPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -198,24 +192,69 @@ describe('ChatPanel', () => {
     expect(onDeleteSession).toHaveBeenCalledTimes(2);
   });
 
-  it('does not offer a direct reply to the workflow', async () => {
+  it('does not render a free-form reply composer for a chat workflow', async () => {
+    vi.mocked(getChat).mockResolvedValue(makeDetail());
+
+    const { container } = render(<ChatPanel taskId="CH-1" />);
+
+    await screen.findByText('CH-1: Add authentication');
+    expect(
+      screen.queryByPlaceholderText('Reply to the workflow...'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Send')).not.toBeInTheDocument();
+    expect(container.querySelector('.chat-composer')).toBeNull();
+    expect(container.querySelectorAll('textarea')).toHaveLength(0);
+  });
+
+  it('offers no button that posts a free-form message', async () => {
     vi.mocked(getChat).mockResolvedValue(makeDetail());
 
     render(<ChatPanel taskId="CH-1" />);
 
     await screen.findByText('CH-1: Add authentication');
-    expect(screen.queryByPlaceholderText('Reply to the workflow...')).not.toBeInTheDocument();
-    expect(screen.queryByText('Send')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Send' }),
+    ).not.toBeInTheDocument();
     expect(postChatMessage).not.toHaveBeenCalled();
   });
 
-  it('labels the state flow entry node Setup', async () => {
+  it('labels the chat state chart setup node Setup', async () => {
     vi.mocked(getChat).mockResolvedValue(makeDetail());
 
-    render(<ChatPanel taskId="CH-1" />);
+    const { container } = render(<ChatPanel taskId="CH-1" />);
 
-    expect(await screen.findByLabelText('History for Setup')).toBeInTheDocument();
-    expect(screen.queryByLabelText('History for Linear')).not.toBeInTheDocument();
+    await screen.findByText('CH-1: Add authentication');
+    expect(container.querySelector('[data-node="linear"]')).toHaveTextContent(
+      'Setup',
+    );
+    expect(screen.queryByText('Linear')).not.toBeInTheDocument();
+  });
+
+  it('keeps the per-question answer form without the reply composer', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        messages: [
+          makeMessage({ id: 'q1', kind: 'question', body: '## Question:\nWhich database?' }),
+        ],
+      }),
+    );
+    vi.mocked(postQuestionAnswer).mockResolvedValue({
+      message: makeMessage({ id: 'a1', kind: 'answer', body: 'Postgres', related_id: 'q1' }),
+    });
+
+    const { container } = render(<ChatPanel taskId="CH-1" />);
+
+    const input = await screen.findByPlaceholderText('Your answer...');
+    fireEvent.change(input, { target: { value: 'Postgres' } });
+    fireEvent.click(screen.getByText('Answer'));
+
+    await waitFor(() => {
+      expect(postQuestionAnswer).toHaveBeenCalledWith('CH-1', 'q1', 'Postgres');
+    });
+    expect(container.querySelector('.chat-composer')).toBeNull();
+    expect(
+      screen.queryByPlaceholderText('Reply to the workflow...'),
+    ).not.toBeInTheDocument();
   });
 
   it('shows the description as read-only text', async () => {
@@ -360,14 +399,20 @@ describe('ChatPanel', () => {
   });
 
   it('keeps an action error when a later poll succeeds', async () => {
-    vi.mocked(getChat).mockResolvedValue(awaitingInputDetail());
-    vi.mocked(rerunChat).mockRejectedValue(new Error('rerun failed'));
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: { step: 'failed', name: 'Add authentication', is_research: false, is_chat: true },
+      }),
+    );
     const intervalSpy = vi.spyOn(globalThis, 'setInterval');
 
     render(<ChatPanel taskId="CH-1" />);
-    fireEvent.click(await screen.findByText('Re-run'));
-    expect(await screen.findByText('rerun failed')).toBeInTheDocument();
+    await screen.findByText('CH-1: Add authentication');
     const poll = intervalSpy.mock.calls.find(([, delay]) => delay === 5000)?.[0] as () => Promise<void>;
+
+    vi.mocked(rerunChat).mockRejectedValue(new Error('rerun failed'));
+    fireEvent.click(screen.getByText('Re-run'));
+    expect(await screen.findByText('rerun failed')).toBeInTheDocument();
 
     await act(async () => {
       await poll();
@@ -379,7 +424,11 @@ describe('ChatPanel', () => {
   });
 
   it('clears the action error when a new action starts', async () => {
-    vi.mocked(getChat).mockResolvedValue(awaitingInputDetail());
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: { step: 'failed', name: 'Add authentication', is_research: false, is_chat: true },
+      }),
+    );
 
     render(<ChatPanel taskId="CH-1" />);
     await screen.findByText('CH-1: Add authentication');
@@ -397,7 +446,11 @@ describe('ChatPanel', () => {
   });
 
   it('clears the action error when the task changes', async () => {
-    vi.mocked(getChat).mockResolvedValue(awaitingInputDetail());
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: { step: 'failed', name: 'Add authentication', is_research: false, is_chat: true },
+      }),
+    );
 
     const { rerender } = render(<ChatPanel taskId="CH-1" />);
     await screen.findByText('CH-1: Add authentication');
@@ -406,7 +459,7 @@ describe('ChatPanel', () => {
     fireEvent.click(screen.getByText('Re-run'));
     expect(await screen.findByText('rerun failed')).toBeInTheDocument();
 
-    const next = awaitingInputDetail();
+    const next = makeDetail();
     next.chat = { ...next.chat, id: 'CH-2', identifier: 'CH-2', title: 'Second chat' };
     vi.mocked(getChat).mockResolvedValue(next);
 

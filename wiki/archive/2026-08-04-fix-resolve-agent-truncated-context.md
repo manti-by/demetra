@@ -3,7 +3,7 @@ title: Plan loop resolve agent received truncated context
 generated: {by: demetra, at: '2026-08-04T00:00:00Z'}
 description: 'Records how a silent `shlex.quote(task)[:4095]` cap in `run_opencode_agent` truncated the plan-loop resolve agent''s numbered questions (MNT-105), wasting every iteration, and how removing it after a failed `--file` attachment attempt restored full prompts, later superseded by PR #72 stdin piping.'
 type: debug
-status: stable
+status: deprecated
 session_id: '-'
 services: [opencode, workflows, main, subprocess]
 branch: '-'
@@ -13,6 +13,8 @@ related: [2026-06-02-plan-loop-resolve-questions.md, 2026-07-16-session-history-
 ---
 
 # Plan loop resolve agent received truncated context
+
+> **Archived on 2026-12-11.** Useful info merged into [Unify subprocess env on SessionEnvironment](/pages/2026-10-06-unify-subprocess-env-on-session-environment.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -29,7 +31,7 @@ Please provide the planning agent's open questions. The message currently includ
 
 Every plan-loop iteration lost questions and wasted an attempt.
 
-> **Status (2026-08-06):** Positional-arg delivery superseded by PR #72 (MNT-146, `78edceb`) → stdin piping (`run_command(input_text=task)`). See [2026-08-05-post-build-validation](/pages/2026-08-05-post-build-validation.md).
+> **Status (2026-08-06):** Positional-arg delivery superseded by PR #72 (MNT-146, `78edceb`) → stdin piping (`run_command(input_text=task)`). See [2026-08-05-post-build-validation](/archive/2026-08-05-post-build-validation.md).
 
 ## Cause
 
@@ -69,7 +71,7 @@ Agents run with worktree as `cwd`/`target_path` — fixed 2026-06-03.
 
 ## References
 
-- Related: [2026-06-02-plan-loop-resolve-questions](/archive/2026-06-02-plan-loop-resolve-questions.md), [2026-07-16-session-history-tokens-null](/pages/2026-07-16-session-history-tokens-null.md), [2026-08-05-post-build-validation](/pages/2026-08-05-post-build-validation.md), [2026-06-03-context-bloating](/archive/2026-06-03-context-bloating.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md)
+- Related: [2026-06-02-plan-loop-resolve-questions](/archive/2026-06-02-plan-loop-resolve-questions.md), [2026-07-16-session-history-tokens-null](/pages/2026-07-16-session-history-tokens-null.md), [2026-08-05-post-build-validation](/archive/2026-08-05-post-build-validation.md), [2026-06-03-context-bloating](/archive/2026-06-03-context-bloating.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md)
 - External: `opencode run --help` (`--file` + positional `message`)
 
 > **Consistency note (2026-11-11, Consistency Agent):** The “`MAX_PLAN_ATTEMPTS` 30” reference is stale — the shipped default is **10** (`demetra/settings.py:49`), reset from 30 by the 2026-09-28 settings refactor (`10ea543`). Tracked as **Q-002** in `wiki/QUESTIONS.md`. The rest of the page (the silent `[:4095]` slice, the `ARG_MAX` / `MAX_ARG_STRLEN` limits, the later switch to stdin piping) still holds.

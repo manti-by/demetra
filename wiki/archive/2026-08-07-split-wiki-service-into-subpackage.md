@@ -3,7 +3,7 @@ title: Split wiki service into a subpackage
 generated: {by: demetra, at: '2026-08-07T00:00:00Z'}
 description: Records the behavior-preserving split (MNT-81/MNT-104) of the 1,254-line `demetra/services/wiki.py` into a `wiki/` subpackage of six submodules behind a facade `__init__.py` re-exporting 55 symbols, with call-time state resolution preserving monkeypatch seams with no caller changes and all 728 tests passing.
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [wiki]
 branch: '-'
@@ -13,6 +13,8 @@ related: [2026-08-19-wiki-should-use-llm-rename.md, 2026-08-25-mnt-187-wiki-page
 ---
 
 # Split wiki service into a subpackage
+
+> **Archived on 2026-12-11.** Useful info merged into [CH-13: Wiki OKF validation](/pages/2026-11-23-ch-13-wiki-okf-validation.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -30,7 +32,7 @@ Follows `demetra/api/` split pattern. Collided-name packages (`auth`, `linear`, 
 
 - `parsing.py` — `parse_page_file`, `parse_frontmatter`, `existing_page_for_ticket`, `page_date`
 - `naming.py` — `today`, `session_filename`, `infer_services`, `infer_tags`
-- `facts.py` — `session_log_tail`, `git_default_branch`, `git_diff_facts`, `should_use_llm` (was `budget_exceeded`, see [2026-08-19-wiki-should-use-llm-rename](/pages/2026-08-19-wiki-should-use-llm-rename.md)), `collect_session_facts`
+- `facts.py` — `session_log_tail`, `git_default_branch`, `git_diff_facts`, `should_use_llm` (was `budget_exceeded`, see [2026-08-19-wiki-should-use-llm-rename](/archive/2026-08-19-wiki-should-use-llm-rename.md)), `collect_session_facts`
 - `index.py` — `index_entry`, `read_index`, `write_index`, `insert_pages_entry`, `prune_index_pages`, `find_topic_cluster`, `insert_cluster_entry`, `patch_index`, `cluster_for`, `regenerate_by_topic`
 - `render.py` — `truncate`, `dump_frontmatter`, `render_wiki_page`, `write_page`, `write_session_wiki_page`
 - `maintenance.py` — `page_tokens`, `similarity`, `answer_sweep`, `has_answer`, `dedup_pages`, `pick_survivor`, `merge_page_content`, `check_agents_drift`, `revalidate_wiki_and_agents`, `on_default_branch`, `commit_revalidation`, `run_wiki_revalidation`
@@ -77,5 +79,5 @@ None — behavior-preserving. Other flat services candidates for same treatment.
 
 ## References
 
-- Related: [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-25-mnt-187-wiki-pages-not-generated](/pages/2026-08-25-mnt-187-wiki-pages-not-generated.md), [2026-10-08-llm-authored-wiki-pages](/pages/2026-10-08-llm-authored-wiki-pages.md)
+- Related: [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-25-mnt-187-wiki-pages-not-generated](/pages/2026-08-25-mnt-187-wiki-pages-not-generated.md), [2026-10-08-llm-authored-wiki-pages](/pages/2026-10-08-llm-authored-wiki-pages.md)
 - External: https://linear.app/mnt/issue/MNT-81, https://linear.app/mnt/issue/MNT-104

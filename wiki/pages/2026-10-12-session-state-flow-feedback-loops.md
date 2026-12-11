@@ -293,6 +293,6 @@ Durable decisions from the step/status refactor review (2026-07-16): the step vo
 
 - Related: [2026-10-12-session-state-animation](/pages/2026-10-12-session-state-animation.md)
 - Related: [2026-06-25-websocket-to-track-session-statuses](/archive/2026-06-25-websocket-to-track-session-statuses.md)
-- Related: [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md)
+- Related: [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md)
 
 > **Consistency note (2026-11-11, Consistency Agent):** Two claims above were superseded on 2026-11-04. (1) The feedback-loop counters are no longer in-memory only — they are derived from `session_history` and persisted (`_get_feedback_loops`, `demetra/services/persistence/database.py:780`), and `resolveLoopState(taken, finished)` replaced the earlier `resolveLoopState(flow, feedback, taken, step)` signature (`react/src/components/SessionStateFlow.tsx:120`); see [2026-11-04-chat-session-list-and-rerun](/pages/2026-11-04-chat-session-list-and-rerun.md). (2) The centring is **not** done with `margin-inline: auto` — `react/src/App.css:519-523` has no such rule; the track uses `width: max-content` inside a centred wrapper. The `services:` frontmatter was a file dump (`SessionStateFlow`, `App.css`, `StyleGuide`) and is now `[react]`.

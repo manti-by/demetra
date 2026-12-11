@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FeedbackLoops } from "../services/api";
 
 export type FlowNodeState = "done" | "active" | "upcoming";
@@ -302,7 +302,15 @@ export function SessionStateFlow({
   feedbackLoops,
   onStepClick,
 }: SessionStateFlowProps) {
-  const flow = isResearch ? RESEARCH_FLOW : BUILD_FLOW;
+  const flow = useMemo(() => {
+    const base = isResearch ? RESEARCH_FLOW : BUILD_FLOW;
+    if (!isChat) return base;
+    // Chat workflows have no Linear ticket behind the setup step, so the
+    // node reads "Setup" instead of "Linear".
+    return base.map((node) =>
+      node.key === "linear" ? { ...node, label: "Setup" } : node,
+    );
+  }, [isResearch, isChat]);
   const states = resolveNodeStates(flow, step);
   const trackRef = useRef<HTMLDivElement>(null);
   const onStepClickRef = useRef(onStepClick);

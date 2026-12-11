@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { SessionList } from './SessionList';
@@ -32,10 +32,71 @@ const makeSession = (overrides: Partial<Session>): Session => ({
   ...overrides,
 });
 
+interface SectionView {
+  title: string;
+  header: HTMLElement;
+  count: string;
+  items: string[];
+}
+
+function sectionTitle(header: HTMLElement): string {
+  const count = header.querySelector('.session-section-count')?.textContent ?? '';
+  return (header.textContent ?? '').replace(count, '').trim();
+}
+
+function readSections(container: HTMLElement): SectionView[] {
+  const list = container.querySelector('.session-list');
+  if (!list) return [];
+  const sections: SectionView[] = [];
+  for (const child of Array.from(list.children)) {
+    if (child.classList.contains('session-section-header')) {
+      sections.push({
+        title: sectionTitle(child as HTMLElement),
+        header: child as HTMLElement,
+        count: child.querySelector('.session-section-count')?.textContent ?? '',
+        items: [],
+      });
+    } else if (child.classList.contains('session-item')) {
+      const title = child.querySelector('.session-title')?.textContent ?? '';
+      sections[sections.length - 1]?.items.push(title);
+    }
+  }
+  return sections;
+}
+
+function headerFor(container: HTMLElement, title: string): HTMLElement {
+  const node = Array.from(
+    container.querySelectorAll<HTMLElement>('.session-section-header'),
+  ).find((candidate) => sectionTitle(candidate) === title);
+  if (!node) throw new Error(`No section header for ${title}`);
+  return node;
+}
+
+function expandAllSections(container: HTMLElement): void {
+  for (const header of Array.from(
+    container.querySelectorAll<HTMLElement>('.session-section-header'),
+  )) {
+    if (header.getAttribute('aria-expanded') === 'false') fireEvent.click(header);
+  }
+}
+
+function sectionItems(container: HTMLElement, title: string): string[] {
+  return (
+    readSections(container).find((section) => section.title === title)?.items ?? []
+  );
+}
+
 describe('SessionList', () => {
   beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(getSessions).mockReset();
+    vi.mocked(getSessions).mockResolvedValue([]);
     vi.mocked(getLiveSessionIds).mockReset();
     vi.mocked(getLiveSessionIds).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('renders without crashing', () => {
@@ -144,7 +205,7 @@ describe('SessionList', () => {
 
     vi.mocked(getSessions).mockResolvedValue(sessions);
 
-    render(
+    const { container } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -152,6 +213,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     expect(screen.getByText('Test Session')).toBeInTheDocument();
     expect(screen.getByText('build')).toBeInTheDocument();
@@ -178,7 +240,7 @@ describe('SessionList', () => {
       },
     ];
 
-    render(
+    const { container } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -186,6 +248,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     expect(screen.getByText('C')).toBeInTheDocument();
     expect(screen.getByText('build')).toBeInTheDocument();
@@ -214,7 +277,7 @@ describe('SessionList', () => {
       },
     ];
 
-    render(
+    const { container } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -222,6 +285,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     expect(screen.getByText('L')).toBeInTheDocument();
     expect(screen.queryByText('C')).not.toBeInTheDocument();
@@ -271,7 +335,7 @@ describe('SessionList', () => {
 
     vi.mocked(getSessions).mockResolvedValue(sessions);
 
-    const { rerender } = render(
+    const { container, rerender } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -279,6 +343,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     expect(screen.getByText('initial')).toBeInTheDocument();
 
@@ -332,7 +397,7 @@ describe('SessionList', () => {
       },
     ];
 
-    render(
+    const { container } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -340,6 +405,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     expect(screen.getByText('odin')).toBeInTheDocument();
     expect(screen.getByText('amon-ra')).toBeInTheDocument();
@@ -386,7 +452,7 @@ describe('SessionList', () => {
       },
     ];
 
-    render(
+    const { container } = render(
       <SessionList
         onSelectSession={vi.fn()}
         selectedTaskId={null}
@@ -394,6 +460,7 @@ describe('SessionList', () => {
         setSessions={vi.fn()}
       />,
     );
+    expandAllSections(container);
 
     fireEvent.change(screen.getByPlaceholderText('Search sessions...'), {
       target: { value: 'demetra' },
@@ -441,7 +508,7 @@ describe('SessionList', () => {
     expect(screen.getByText('No matching sessions')).toBeInTheDocument();
   });
 
-  describe('session sections', () => {
+  describe('sections', () => {
     const makeBlockSession = (
       taskId: string,
       name: string,
@@ -466,156 +533,87 @@ describe('SessionList', () => {
         />,
       );
 
-    it('groups sessions into active, completed, merged and backlog sections', () => {
-      const { container } = renderList([
-        makeBlockSession('task-done', 'completed session', 'completed'),
-        makeBlockSession('task-failed', 'failed session', 'failed'),
-        makeBlockSession('task-research', 'research session', 'researched', {
-          created_at: daysAgo(30),
-          updated_at: daysAgo(30),
-        }),
-        makeBlockSession('task-merged', 'merged session', 'merged', {
-          created_at: daysAgo(3),
-          updated_at: daysAgo(3),
-        }),
-        makeBlockSession('task-build', 'active session', 'build', {
-          created_at: daysAgo(2),
-          updated_at: daysAgo(2),
-        }),
-        makeBlockSession('task-stale', 'stale session', 'awaiting_input', {
-          created_at: daysAgo(30),
-          updated_at: daysAgo(20),
-        }),
-      ]);
+    const allBuckets = (): Session[] => [
+      makeBlockSession('task-active', 'active session', 'build', {
+        created_at: daysAgo(1),
+        updated_at: daysAgo(1),
+      }),
+      makeBlockSession('task-stale', 'stale session', 'build', {
+        created_at: daysAgo(30),
+        updated_at: daysAgo(30),
+      }),
+      makeBlockSession('task-done', 'completed session', 'completed', {
+        created_at: daysAgo(1),
+        updated_at: daysAgo(1),
+      }),
+      makeBlockSession('task-research', 'research session', 'researched', {
+        created_at: daysAgo(1),
+        updated_at: daysAgo(1),
+      }),
+      makeBlockSession('task-merged', 'merged session', 'merged', {
+        created_at: daysAgo(1),
+        updated_at: daysAgo(1),
+      }),
+      makeBlockSession('task-old-merged', 'old merged session', 'merged', {
+        created_at: daysAgo(30),
+        updated_at: daysAgo(30),
+      }),
+      makeBlockSession('task-failed', 'failed session', 'failed', {
+        created_at: daysAgo(1),
+        updated_at: daysAgo(1),
+      }),
+    ];
 
-      const list = container.querySelector('.session-list') as HTMLElement;
-      expect(Array.from(list.children).map((node) => node.className)).toEqual([
-        'session-section-header',
-        'session-item',
-        'session-section-header',
-        'session-item',
-        'session-item',
-        'session-section-header',
-        'session-item',
-        'session-section-header',
-        'session-item',
-        'session-item',
+    it('renders four section headers in order with their counts', () => {
+      const { container } = renderList(allBuckets());
+
+      const sections = readSections(container);
+      expect(sections.map((section) => section.title)).toEqual([
+        'Active',
+        'Completed',
+        'Merged',
+        'Backlog',
       ]);
-      expect(
-        Array.from(list.querySelectorAll('.session-title')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual([
-        'active session',
-        'completed session',
-        'research session',
-        'merged session',
-        'failed session',
+      expect(container.querySelectorAll('.session-section-header')).toHaveLength(4);
+      expect(sections.map((section) => section.count)).toEqual(['1', '2', '1', '3']);
+    });
+
+    it('groups sessions into Active, Completed, Merged and Backlog', () => {
+      const { container } = renderList(allBuckets());
+      expandAllSections(container);
+
+      const sections = readSections(container);
+      const titles = Object.fromEntries(
+        sections.map((section) => [section.title, section.items]),
+      ) as Record<string, string[]>;
+      expect(titles.Active).toEqual(['active session']);
+      expect(titles.Completed).toEqual(['completed session', 'research session']);
+      expect(titles.Merged).toEqual(['merged session']);
+      expect(titles.Backlog).toEqual([
         'stale session',
+        'old merged session',
+        'failed session',
       ]);
-      expect(screen.getByText('Active')).toBeInTheDocument();
-      expect(screen.getByText('Completed')).toBeInTheDocument();
-      expect(screen.getByText('Merged')).toBeInTheDocument();
-      expect(screen.getByText('Backlog')).toBeInTheDocument();
-      expect(
-        Array.from(list.querySelectorAll('.session-section-count')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(['1', '2', '1', '2']);
     });
 
-    it('keeps a completed run out of the merged and backlog sections at any age', () => {
+    it('measures the two-week staleness window from updated_at', () => {
       const { container } = renderList([
-        makeBlockSession('task-done', 'completed session', 'completed'),
-        makeBlockSession('task-old', 'old completed session', 'completed', {
-          created_at: daysAgo(90),
-          updated_at: daysAgo(90),
+        makeBlockSession('task-updated', 'recently updated', 'build', {
+          created_at: daysAgo(60),
+          updated_at: daysAgo(1),
         }),
-      ]);
-
-      expect(screen.getByText('Completed')).toBeInTheDocument();
-      expect(screen.queryByText('Merged')).not.toBeInTheDocument();
-      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
-      expect(
-        Array.from(container.querySelectorAll('.session-section-count')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(['0', '2']);
-    });
-
-    it('moves a merged session older than two weeks to the backlog', () => {
-      const { container } = renderList([
-        makeBlockSession('task-merged', 'fresh merged session', 'merged', {
-          created_at: daysAgo(3),
-          updated_at: daysAgo(3),
-        }),
-        makeBlockSession('task-old-merged', 'old merged session', 'merged', {
-          created_at: daysAgo(30),
+        makeBlockSession('task-untouched', 'long untouched', 'build', {
+          created_at: daysAgo(1),
           updated_at: daysAgo(30),
         }),
       ]);
+      expandAllSections(container);
 
-      expect(screen.getByText('Merged')).toBeInTheDocument();
-      expect(screen.getByText('Backlog')).toBeInTheDocument();
-      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
-      expect(
-        Array.from(container.querySelectorAll('.session-title')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(['fresh merged session', 'old merged session']);
-      expect(
-        Array.from(container.querySelectorAll('.session-section-count')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(['0', '1', '1']);
+      expect(sectionItems(container, 'Active')).toEqual(['recently updated']);
+      expect(sectionItems(container, 'Backlog')).toEqual(['long untouched']);
     });
 
-    it('omits the finished sections when only the active block has sessions', () => {
-      const { container } = renderList([
-        makeBlockSession('task-1', 'odin', 'build'),
-      ]);
-
-      expect(container.querySelectorAll('.session-section-header')).toHaveLength(1);
-      expect(screen.getByText('Active')).toBeInTheDocument();
-      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
-      expect(screen.queryByText('Merged')).not.toBeInTheDocument();
-      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
-      expect(screen.getByText('odin')).toBeInTheDocument();
-    });
-
-    it('shows an empty message in the active block when nothing is in progress', () => {
-      const { container } = renderList([
-        makeBlockSession('task-done', 'completed session', 'completed'),
-      ]);
-
-      const list = container.querySelector('.session-list') as HTMLElement;
-      expect(Array.from(list.children).map((node) => node.className)).toEqual([
-        'session-section-header',
-        'session-section-empty',
-        'session-section-header',
-        'session-item',
-      ]);
-      expect(screen.getByText('No active sessions')).toBeInTheDocument();
-      expect(screen.getByText('Completed')).toBeInTheDocument();
-      expect(screen.getByText('completed session')).toBeInTheDocument();
-    });
-
-    it('keeps a recent failed session in the backlog', () => {
-      const { container } = renderList([
-        makeBlockSession('task-failed', 'failed session', 'failed'),
-      ]);
-
-      expect(screen.getByText('No active sessions')).toBeInTheDocument();
-      expect(screen.getByText('Backlog')).toBeInTheDocument();
-      expect(
-        Array.from(container.querySelectorAll('.session-section-count')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(['0', '1']);
-      expect(screen.getByText('failed session')).toBeInTheDocument();
-    });
-
-    it('keeps a live session in the active block past the staleness window', async () => {
+    it('keeps a live session in Active past the staleness window', async () => {
       vi.mocked(getLiveSessionIds).mockResolvedValue(['task-live']);
 
       const { container } = renderList([
@@ -628,28 +626,157 @@ describe('SessionList', () => {
       await waitFor(() =>
         expect(container.querySelector('.session-item.live')).toBeInTheDocument(),
       );
-      expect(screen.getByText('Active')).toBeInTheDocument();
-      expect(container.querySelector('.session-section-count')?.textContent).toBe('1');
-      expect(screen.queryByText('Backlog')).not.toBeInTheDocument();
+      expect(sectionItems(container, 'Active')).toEqual(['live session']);
+      expect(sectionItems(container, 'Backlog')).toEqual([]);
+      expect(
+        readSections(container).find((section) => section.title === 'Backlog')
+          ?.count,
+      ).toBe('0');
     });
 
-    it('splits the filtered sessions, so a search that hides every completed session drops the header', () => {
-      renderList([
-        makeBlockSession('task-active', 'odin', 'build', {
-          updated_at: daysAgo(1),
-        }),
-        makeBlockSession('task-done', 'amon-ra', 'completed'),
+    it('toggles each section open and closed from its header', () => {
+      const { container } = renderList([
+        makeBlockSession('task-active', 'active session', 'build'),
+        makeBlockSession('task-done', 'completed session', 'completed'),
       ]);
 
-      expect(screen.getByText('Completed')).toBeInTheDocument();
+      const active = headerFor(container, 'Active');
+      expect(active).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(active);
+      expect(active).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText('active session')).not.toBeInTheDocument();
+      expect(within(active).getByText('1')).toBeInTheDocument();
+      fireEvent.click(active);
+      expect(active).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText('active session')).toBeInTheDocument();
+
+      const completed = headerFor(container, 'Completed');
+      expect(completed).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(completed);
+      expect(completed).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText('completed session')).toBeInTheDocument();
+      fireEvent.click(completed);
+      expect(completed).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText('completed session')).not.toBeInTheDocument();
+      expect(within(completed).getByText('1')).toBeInTheDocument();
+    });
+
+    it('starts with only the Active section expanded', () => {
+      const { container } = renderList(allBuckets());
+
+      const sections = readSections(container);
+      expect(
+        sections
+          .filter(
+            (section) => section.header.getAttribute('aria-expanded') === 'true',
+          )
+          .map((section) => section.title),
+      ).toEqual(['Active']);
+      expect(sectionItems(container, 'Active')).toEqual(['active session']);
+      expect(sectionItems(container, 'Completed')).toEqual([]);
+      expect(sectionItems(container, 'Merged')).toEqual([]);
+      expect(sectionItems(container, 'Backlog')).toEqual([]);
+      expect(container.querySelectorAll('.session-item')).toHaveLength(1);
+    });
+
+    it('restores the collapsed state after a remount', () => {
+      const sessions = allBuckets();
+      const first = renderList(sessions);
+      fireEvent.click(headerFor(first.container, 'Active'));
+      fireEvent.click(headerFor(first.container, 'Backlog'));
+      first.unmount();
+
+      const second = renderList(sessions);
+      expect(headerFor(second.container, 'Active')).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+      expect(sectionItems(second.container, 'Active')).toEqual([]);
+      expect(headerFor(second.container, 'Backlog')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      expect(sectionItems(second.container, 'Backlog')).toEqual([
+        'stale session',
+        'old merged session',
+        'failed session',
+      ]);
+    });
+
+    it('prefers a stored section state over the defaults', () => {
+      const sessions = [
+        makeBlockSession('task-active', 'active session', 'build'),
+        makeBlockSession('task-done', 'completed session', 'completed'),
+      ];
+      const first = renderList(sessions);
+      fireEvent.click(headerFor(first.container, 'Active'));
+      fireEvent.click(headerFor(first.container, 'Completed'));
+      first.unmount();
+
+      const second = renderList(sessions);
+      expect(sectionItems(second.container, 'Active')).toEqual([]);
+      expect(sectionItems(second.container, 'Completed')).toEqual([
+        'completed session',
+      ]);
+    });
+
+    it('falls back to the defaults when storage is unavailable', () => {
+      const getItem = vi
+        .spyOn(Storage.prototype, 'getItem')
+        .mockImplementation(() => {
+          throw new Error('storage blocked');
+        });
+      const setItem = vi
+        .spyOn(Storage.prototype, 'setItem')
+        .mockImplementation(() => {
+          throw new Error('storage blocked');
+        });
+      try {
+        const { container } = renderList([
+          makeBlockSession('task-active', 'active session', 'build'),
+          makeBlockSession('task-done', 'completed session', 'completed'),
+        ]);
+
+        expect(screen.getByText('active session')).toBeInTheDocument();
+        expect(sectionItems(container, 'Completed')).toEqual([]);
+
+        fireEvent.click(headerFor(container, 'Completed'));
+        expect(screen.getByText('completed session')).toBeInTheDocument();
+      } finally {
+        getItem.mockRestore();
+        setItem.mockRestore();
+      }
+    });
+
+    it('filters sessions within their sections', () => {
+      const { container } = renderList([
+        makeBlockSession('task-odin', 'odin', 'build'),
+        makeBlockSession('task-amon', 'amon-ra', 'completed'),
+      ]);
 
       fireEvent.change(screen.getByPlaceholderText('Search sessions...'), {
         target: { value: 'odin' },
       });
 
-      expect(screen.queryByText('Completed')).not.toBeInTheDocument();
       expect(screen.getByText('odin')).toBeInTheDocument();
       expect(screen.queryByText('amon-ra')).not.toBeInTheDocument();
+      expect(sectionItems(container, 'Active')).toEqual(['odin']);
+      const completed = readSections(container).find(
+        (section) => section.title === 'Completed',
+      );
+      if (completed) expect(completed.count).toBe('0');
+    });
+
+    it('shows the active empty message while nothing is in progress', () => {
+      const { container } = renderList([
+        makeBlockSession('task-done', 'completed session', 'completed'),
+      ]);
+
+      expect(screen.getByText('No active sessions')).toBeInTheDocument();
+      expect(headerFor(container, 'Completed')).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
     });
 
     it('re-polls the live status on the 5s interval', async () => {

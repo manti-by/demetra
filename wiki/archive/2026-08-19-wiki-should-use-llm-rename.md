@@ -3,7 +3,7 @@ title: Rename wiki budget_exceeded to should_use_llm
 generated: {by: demetra, at: '2026-08-19T00:00:00Z'}
 description: 'Records the purely nominal wiki rename of budget_exceeded() to should_use_llm() so the predicate reads as a significance threshold rather than a cost ceiling, leaving the WIKI_LLM_BUDGET_* env vars untouched; outcome: 64 wiki tests passed, later fully superseded when all pages became LLM-authored by compose_wiki_page.'
 type: implementation
-status: stable
+status: deprecated
 session_id: opencode
 services: [wiki]
 branch: master
@@ -13,6 +13,8 @@ related: [2026-08-07-split-wiki-service-into-subpackage.md, 2026-08-18-migrate-l
 ---
 
 # Rename wiki budget_exceeded to should_use_llm
+
+> **Archived on 2026-12-11.** Useful info merged into [LLM-authored wiki pages and normalized frontmatter](/pages/2026-10-08-llm-authored-wiki-pages.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -49,5 +51,5 @@ Wiki pages are deterministic scaffold (`render_wiki_page`); LLM generates only T
 
 ## References
 
-- Related: [2026-08-07-split-wiki-service-into-subpackage](/pages/2026-08-07-split-wiki-service-into-subpackage.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-10-08-llm-authored-wiki-pages](/pages/2026-10-08-llm-authored-wiki-pages.md)
-- See also: [2026-08-07-mnt-147-wiki-processes-pr70-review](/pages/2026-08-07-mnt-147-wiki-processes-pr70-review.md) — earlier wiki-service session (PR #70 CI regression in `env_get_list`).
+- Related: [2026-08-07-split-wiki-service-into-subpackage](/archive/2026-08-07-split-wiki-service-into-subpackage.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-10-08-llm-authored-wiki-pages](/pages/2026-10-08-llm-authored-wiki-pages.md)
+- See also: [2026-08-07-mnt-147-wiki-processes-pr70-review](/archive/2026-08-07-mnt-147-wiki-processes-pr70-review.md) — earlier wiki-service session (PR #70 CI regression in `env_get_list`).

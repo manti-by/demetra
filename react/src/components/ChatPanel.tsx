@@ -318,7 +318,7 @@ export function ChatPanel({
               <SessionStateFlow
                 step={step}
                 isResearch={isResearch}
-                isChat
+                isChat={detail.session?.is_chat ?? true}
                 feedbackLoops={feedbackLoops}
               />
             </div>

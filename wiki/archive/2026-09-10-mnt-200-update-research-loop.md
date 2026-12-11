@@ -3,7 +3,7 @@ title: 'MNT-200: Update research loop'
 generated: {by: demetra, at: '2026-09-10T00:00:00Z'}
 description: MNT-200 added a sessions.research_report column (migration a3b4c5d6e7f8) and a navy-blue researched step badge to replace post-research awaiting_input; later notes show its researched-as-terminal claim was superseded by MNT-203 and MNT-232, though researched remains a valid StepType that is now written again.
 type: implementation
-status: stable
+status: deprecated
 session_id: ses_f7309e1b6ffes6G5sccIOnOCdh
 services: [workflows, persistence, library, api, react, wiki]
 branch: mnt-200-update-research-loop
@@ -13,6 +13,8 @@ related: [2026-09-01-mnt-177-research-loop.md, 2026-11-12-ch-11-failed-status-fo
 ---
 
 # MNT-200: Update research loop
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-232: Update research flow](/pages/2026-10-05-mnt-232-update-research-flow.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 
@@ -49,7 +51,7 @@ Persist extracted report to `sessions.research_report`, rename post-research ste
 
 > **Consistency note (2026-10-06, Consistency Agent):** the "rename post-research step
 > to `researched`" claim above is superseded by
-> [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md) (`14d0d02`): the
+> [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md) (`14d0d02`): the
 > current flow ends with `step="awaiting_input"`
 > (`demetra/workflows/research.py:199`), not `step="researched"`. `researched`
 > remains a valid `StepType` (`demetra/library/models.py:27`) with badge CSS, but
@@ -63,5 +65,5 @@ Persist extracted report to `sessions.research_report`, rename post-research ste
 
 ## References
 
-- Related: [2026-09-01-mnt-177-research-loop](/pages/2026-09-01-mnt-177-research-loop.md), [2026-11-12-ch-11-failed-status-for-awaiting-input-tickets](/pages/2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md), [2026-10-12-session-state-flow-feedback-loops](/pages/2026-10-12-session-state-flow-feedback-loops.md), [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md), [2026-10-05-mnt-232-update-research-flow](/pages/2026-10-05-mnt-232-update-research-flow.md)
+- Related: [2026-09-01-mnt-177-research-loop](/pages/2026-09-01-mnt-177-research-loop.md), [2026-11-12-ch-11-failed-status-for-awaiting-input-tickets](/pages/2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md), [2026-10-12-session-state-flow-feedback-loops](/pages/2026-10-12-session-state-flow-feedback-loops.md), [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md), [2026-10-05-mnt-232-update-research-flow](/pages/2026-10-05-mnt-232-update-research-flow.md)
 - External: https://linear.app/mnt/issue/MNT-200/update-research-loop

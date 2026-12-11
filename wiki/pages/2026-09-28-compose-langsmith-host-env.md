@@ -178,7 +178,7 @@ plugin still sees nothing.
 Options: add `LANGSMITH_API_KEY` / `LANGSMITH_TRACING` to `OS_ENV_ALLOWLIST`,
 or opt them in per project via `OS_ENV_PROJECT_OPTINS`. Either needs a test
 alongside the existing allowlist assertions in `tests/test_settings.py:224`
-(see also [2026-08-20-fix-allowlist-tests](/pages/2026-08-20-fix-allowlist-tests.md) and
+(see also [2026-08-20-fix-allowlist-tests](/archive/2026-08-20-fix-allowlist-tests.md) and
 [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md) for that gate's history).
 
 ### Gap 2 — the plugin ignores `LANGSMITH_TRACING`
@@ -239,7 +239,7 @@ change plus a matching test default.
 - Related: [2026-08-18-compose-anchors-refactor](/pages/2026-08-18-compose-anchors-refactor.md)
 - Related: [2026-08-10-docker-compose-deploy](/pages/2026-08-10-docker-compose-deploy.md)
 - Related: [2026-08-17-docker-setup-review](/pages/2026-08-17-docker-setup-review.md)
-- Related: [2026-08-20-fix-allowlist-tests](/pages/2026-08-20-fix-allowlist-tests.md)
+- Related: [2026-08-20-fix-allowlist-tests](/archive/2026-08-20-fix-allowlist-tests.md)
 - Related: [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md)
 - Related: [2026-07-23-agents-md-revalidation-and-docs-removal](/pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
 - Related: [2026-10-06-unify-subprocess-env-on-session-environment](/pages/2026-10-06-unify-subprocess-env-on-session-environment.md)

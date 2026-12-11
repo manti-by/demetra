@@ -5,11 +5,11 @@ description: This hardened the seven .opencode agent prompts with enforced permi
 type: implementation
 status: stable
 session_id: 65ae8372-3a47-42de-acc9-bfb4791b4510
-services: [agents]
+services: [agents, opencode, workflows, subprocess, settings]
 branch: wiki-updates
-tickets: []
-tags: [opencode, agent-prompts, permissions, prompt-injection, merge, rebase, bmad, ai-dlc]
-related: [2026-08-24-guard-empty-plan-output.md, 2026-09-01-mnt-177-research-loop.md, 2026-09-18-dockerfile-opencode-agents-skills.md, 2026-10-15-replace-wiki-mcp-tool-with-wi.md]
+tickets: [MNT-146]
+tags: [opencode, agent-prompts, permissions, prompt-injection, merge, rebase, bmad, ai-dlc, validate-agent, build-plan, coverage, review-loop, stdin]
+related: [2026-08-24-guard-empty-plan-output.md, 2026-09-01-mnt-177-research-loop.md, 2026-09-18-dockerfile-opencode-agents-skills.md, 2026-10-15-replace-wiki-mcp-tool-with-wi.md, 2026-08-05-post-build-validation.md]
 ---
 
 # OpenCode agent system prompts — permission hardening, injection guards, and merge/rebase semantics
@@ -114,6 +114,10 @@ logger.error(f"Conflict resolution via rebase-agent failed: ...")
 - `pytest tests/test_opencode.py tests/test_rebase_service.py tests/test_merge_service.py -q` — 54 passed
 - `ruff check` / `ty check` on `opencode.py`, `rebase.py` — clean
 - Steps 1–4: verified all 7 (now 8) `*.md` files have valid YAML frontmatter and `permission.bash` globs
+
+## Source — [Post-build validation — plan-coverage validate-agent between build and review](/archive/2026-08-05-post-build-validation.md)
+
+The read-only validate-agent (MNT-146, PR #72) compares the staged diff against the build plan and reports only uncovered steps: empty output means full coverage, and only lines matching `^Plan step \d+:` count as missing items, so stray prose cannot burn the budget. Missing items feed back into the build loop within `MAX_ATTEMPTS["build"]` (auto mode decrements both counters; interactive mode offers apply/skip). The same session replaced the silent 4095-char prompt cap with stdin delivery. Originally decided in [Post-build validation — plan-coverage validate-agent between build and review](/archive/2026-08-05-post-build-validation.md) on 2026-08-05.
 
 ## Follow-ups
 

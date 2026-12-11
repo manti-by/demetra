@@ -61,7 +61,7 @@ Fix not implemented — diagnosis only. Verify questions→TODO→new run re-run
 
 - Implement `awaiting_input` replan guard + watcher enqueue dedupe.
 
-> **Status update (2026-09-01):** Both fixes still not implemented (verified: `main.py` gates only on `not build_plan`, `process_tasks` still enqueues every TODO poll unconditionally). MNT-183 (`dfd64f6`, 2026-09-01) moved `in_progress` outside `pending_ids` guard — mitigates one race trigger but ≥2 polls still double-enqueue; primary `awaiting_input` guard unchanged. See [2026-08-28-mnt-191-ticket-status-not-changed](/pages/2026-08-28-mnt-191-ticket-status-not-changed.md).
+> **Status update (2026-09-01):** Both fixes still not implemented (verified: `main.py` gates only on `not build_plan`, `process_tasks` still enqueues every TODO poll unconditionally). MNT-183 (`dfd64f6`, 2026-09-01) moved `in_progress` outside `pending_ids` guard — mitigates one race trigger but ≥2 polls still double-enqueue; primary `awaiting_input` guard unchanged. See [2026-08-28-mnt-191-ticket-status-not-changed](/archive/2026-08-28-mnt-191-ticket-status-not-changed.md).
 
 > **Consistency fix (2026-09-02):** Quoted `branch: -` → `"-"`; added `2026-08-28-mnt-191-ticket-status-not-changed.md` to `related`.
 
@@ -77,4 +77,4 @@ Fix not implemented — diagnosis only. Verify questions→TODO→new run re-run
 
 ## References
 
-- Related: [2026-11-12-ch-11-failed-status-for-awaiting-input-tickets](/pages/2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md), [2026-08-19-build-agent-server-error-handler](/pages/2026-08-19-build-agent-server-error-handler.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md), [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md), [2026-08-28-mnt-191-ticket-status-not-changed](/pages/2026-08-28-mnt-191-ticket-status-not-changed.md)
+- Related: [2026-11-12-ch-11-failed-status-for-awaiting-input-tickets](/pages/2026-11-12-ch-11-failed-status-for-awaiting-input-tickets.md), [2026-08-19-build-agent-server-error-handler](/pages/2026-08-19-build-agent-server-error-handler.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md), [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md), [2026-08-28-mnt-191-ticket-status-not-changed](/archive/2026-08-28-mnt-191-ticket-status-not-changed.md)

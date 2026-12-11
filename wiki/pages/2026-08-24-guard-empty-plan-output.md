@@ -58,5 +58,5 @@ Two durable decisions from the empty-plan infinite-loop fix (2026-07-16): the re
 
 ## References
 
-- Related: [2026-07-16-fix-empty-build-plan-loop](/archive/2026-07-16-fix-empty-build-plan-loop.md), [2026-08-05-post-build-validation](/pages/2026-08-05-post-build-validation.md), [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md)
+- Related: [2026-07-16-fix-empty-build-plan-loop](/archive/2026-07-16-fix-empty-build-plan-loop.md), [2026-08-05-post-build-validation](/archive/2026-08-05-post-build-validation.md), [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md)
 - External: session log `7bfff9b1-8696-43ef-be47-46e5dac0e81f.log` (MNT-166), `demetra/workflows/plan.py`, `demetra/services/llm/openrouter.py`

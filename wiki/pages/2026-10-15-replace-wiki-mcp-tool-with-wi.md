@@ -5,10 +5,10 @@ description: This records retiring the in-repo wiki MCP tool in favour of the ex
 type: implementation
 status: stable
 session_id: ses_ec053c1f0ffemU261xSI0EnbNh
-services: [mcp, tools]
+services: [mcp, tools, wiki]
 branch: master
 tickets: []
-tags: [mcp, tools, wiki, refactor, registry, corpus]
+tags: [mcp, tools, wiki, refactor, registry, corpus, knowledge-base, search]
 related: [2026-08-03-wiki-mcp-tools.md, 2026-10-09-bm25-search-for-mcp-tools.md]
 ---
 
@@ -194,6 +194,10 @@ Follow-up pass on the same session, closing the doc and bookkeeping loose ends:
   `demetra/services/agents/opencode.py` still calls the V1 spellings, so those
   call sites need a follow-up pass.
 
+## Source — [Wiki MCP Tools — Search, Read, and List Pages](/archive/2026-08-03-wiki-mcp-tools.md)
+
+Lineage of wiki access for agents: the in-repo `wiki_search`/`wiki_get_page`/`wiki_list_pages` MCP tools (PR #68, 2026-08-03) were first re-ranked with BM25F over cached fields, then removed entirely in favour of the external WI MCP server. The traversal-safe resolution rule from the original tool still applies to WI serving: page names are accepted with or without the `pages/` prefix or `.md` suffix and anything escaping the wiki root is rejected. Originally built in [Wiki MCP Tools — Search, Read, and List Pages](/archive/2026-08-03-wiki-mcp-tools.md) on 2026-08-03.
+
 ## Follow-ups
 
 - The database tool still uses a denylist (`SENSITIVE_COLUMNS`) plus
@@ -205,7 +209,7 @@ Follow-up pass on the same session, closing the doc and bookkeeping loose ends:
 - Reference layout — https://github.com/manti-by/odin/tree/master/mcp_server
 - Registry — `demetra/tools/registry.py`
 - Corpus cache — `demetra/tools/corpus.py`
-- Related: [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md)
+- Related: [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md)
 - Related: [2026-10-09-bm25-search-for-mcp-tools](/pages/2026-10-09-bm25-search-for-mcp-tools.md)
 
 > **Consistency note (2026-11-11, Consistency Agent):** The “verified in-image as `opencode v2.0.30` … the CLI layer still calls the V1 `opencode export <id>` spellings, so those call sites need a follow-up pass” follow-up has been done: the agent layer is version-aware (`OPENCODE_V2_MAJOR` at `demetra/services/agents/opencode.py:42`, `_export_command` at `:979`), `run --dir` was dropped, and the image now pins `OPENCODE_VERSION=2.2.5`. The remaining open item is unchanged: the database tool still uses a `SENSITIVE_COLUMNS` denylist instead of an allow-list.

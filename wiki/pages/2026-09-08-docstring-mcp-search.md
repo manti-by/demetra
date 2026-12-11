@@ -5,10 +5,10 @@ description: 'MNT-171 added docstring_search, docstring_get and docstring_list M
 type: implementation
 status: stable
 session_id: '-'
-services: [mcp, settings, tools, runtime]
+services: [mcp, settings, tools, runtime, workflows]
 branch: delta/feature/docstring-mcp-search
-tickets: [MNT-171]
-tags: [docstrings, search, mcp, settings, version-bump]
+tickets: [MNT-171, MNT-176, MNT-116]
+tags: [docstrings, search, mcp, settings, version-bump, version, bump, pyproject, bug-fix]
 related: [2026-08-21-mnt-176-bump-version-error.md, 2026-08-03-wiki-mcp-tools.md, 2026-10-09-bm25-search-for-mcp-tools.md, 2026-10-15-replace-wiki-mcp-tool-with-wi.md]
 ---
 
@@ -49,7 +49,7 @@ Shared `SEARCH` dict: query/result limits, snippet limits, tokenization rules, s
 
 ## Version bump rework (2026-09-11) — `demetra/services/runtime/project.py:328,331`
 
-`bump_project_version` changed from fixed minor-only to explicit axis: `is_major`/`is_minor`/`is_patch` (default `is_patch=True`, so default now increments patch not minor). More significant flag clears lower ones (`is_major → major+1.0.0`, `is_minor → major.minor+1.0`). Renamed `_VERSION_PATTERN` → `PROJECT_VERSION_PATTERN`. Supersedes all-minor contract in [2026-08-21-mnt-176-bump-version-error](/pages/2026-08-21-mnt-176-bump-version-error.md) (`1.14.1 → 1.14.2` vs `→ 1.15.0`).
+`bump_project_version` changed from fixed minor-only to explicit axis: `is_major`/`is_minor`/`is_patch` (default `is_patch=True`, so default now increments patch not minor). More significant flag clears lower ones (`is_major → major+1.0.0`, `is_minor → major.minor+1.0`). Renamed `_VERSION_PATTERN` → `PROJECT_VERSION_PATTERN`. Supersedes all-minor contract in [2026-08-21-mnt-176-bump-version-error](/archive/2026-08-21-mnt-176-bump-version-error.md) (`1.14.1 → 1.14.2` vs `→ 1.15.0`).
 
 Two consumers **not** updated:
 
@@ -65,6 +65,10 @@ Two consumers **not** updated:
 
 ---
 
+## Source — [MNT-176: Bump version error fix](/archive/2026-08-21-mnt-176-bump-version-error.md)
+
+Version bumps: major is manual-only. MNT-176 removed the Epic-label major-bump branch (`is_epic`/`EPIC_LABEL`) so auto-bump could never jump `1.x.y → 2.0.0`; the always-minor contract was then superseded by the explicit `is_major`/`is_minor`/`is_patch` flags defaulting to a patch bump (`dd4f152`, Q-001 resolved). Originally decided in [MNT-176: Bump version error fix](/archive/2026-08-21-mnt-176-bump-version-error.md) on 2026-08-21; this page carries the current contract.
+
 ## Follow-ups
 
 - Confirm `bump_project_version` default axis (patch vs minor) and whether callers expecting minor still pass `is_minor=True`.
@@ -75,7 +79,7 @@ Two consumers **not** updated:
 
 ## References
 
-- Related: [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md), [2026-08-21-mnt-176-bump-version-error](/pages/2026-08-21-mnt-176-bump-version-error.md)
+- Related: [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md), [2026-08-21-mnt-176-bump-version-error](/archive/2026-08-21-mnt-176-bump-version-error.md)
 - External: [PR #120](https://github.com/manti-by/demetra/pull/120)
 
 > **Consistency note (2026-11-11, Consistency Agent):** The 2026-10-08 note above says the `SEARCH` dict “holds only the `docstring_*` boosts” — it also carries the shared search limits (`default_limit` 5, `max_results` 20, `max_query_length` 500, `max_snippets` 3, `snippet_length` 200, `bm25_k1` 1.2) at `demetra/settings.py:69-84`. The bump-axis follow-up is closed (**Q-001**): the default axis is patch, and `demetra/services/runtime/project.py:335-338` still carries the stale “bumps the minor version” docstring.

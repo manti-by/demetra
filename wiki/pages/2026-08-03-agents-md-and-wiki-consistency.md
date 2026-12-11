@@ -119,7 +119,7 @@ Verified the working tree and git history to correct outdated page statements:
   cache on `opencode export`).
 - The source-code companion to this page — the wiki MCP tools (`wiki_search`,
   `wiki_get_page`, `wiki_list_pages`) that AGENTS.md points agents to — is documented in
-  [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md).
+  [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md).
 - ~~Commit and PR these `AGENTS.md` + wiki edits (changes are currently staged/unstaged on
   `master`).~~ **Done** — committed on `wiki-context-integration`, merged as PR #68
   (`ea754bc`, 2026-08-04).
@@ -144,7 +144,7 @@ Verified the working tree and git history to correct outdated page statements:
 
 ## References
 
-- Related: [2026-07-23-agents-md-revalidation-and-docs-removal](/pages/2026-07-23-agents-md-revalidation-and-docs-removal.md), [2026-07-23-session-tokens-audit-revalidation](/pages/2026-07-23-session-tokens-audit-revalidation.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md), [2026-08-03-wiki-mcp-tools](/pages/2026-08-03-wiki-mcp-tools.md), [2026-09-14-listener-readline-limit-crash](/pages/2026-09-14-listener-readline-limit-crash.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md)
+- Related: [2026-07-23-agents-md-revalidation-and-docs-removal](/pages/2026-07-23-agents-md-revalidation-and-docs-removal.md), [2026-07-23-session-tokens-audit-revalidation](/pages/2026-07-23-session-tokens-audit-revalidation.md), [2026-08-19-split-auth-linear-services-and-review-failure-handling](/pages/2026-08-19-split-auth-linear-services-and-review-failure-handling.md), [2026-08-03-auth-hardening-and-deps-bump](/pages/2026-08-03-auth-hardening-and-deps-bump.md), [2026-08-03-wiki-mcp-tools](/archive/2026-08-03-wiki-mcp-tools.md), [2026-09-14-listener-readline-limit-crash](/pages/2026-09-14-listener-readline-limit-crash.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md)
 - External: PR #66 (`8abcd8d`), PR #67 (`bcddc00`), commit `47d428d`
 
 > **Consistency note (2026-11-11, Consistency Agent):** The 2026-08-24 note still asserts that compaction “is invoked at `demetra/workflows/build.py:100`”; that claim was retracted later — compaction was **never live before MNT-251** (`/compact` was passed as a message positional), and the caller is now `demetra/workflows/build.py:163` (version-gated, 1.x only). `PLAN_OUTPUT_MAX_CHARS = 32_000` moved from the deleted `demetra/services/groq.py` to `demetra/services/llm/openrouter.py:29`, and the `session_history` columns live at `demetra/library/tables.py:230-232`. The “master has since advanced to 1.15.7 / 1.16.0” lines are historical; the project is at `1.19.11`.

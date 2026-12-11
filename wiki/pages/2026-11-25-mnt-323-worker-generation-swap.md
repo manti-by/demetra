@@ -9,7 +9,7 @@ services: [.env.docker, AGENTS, Makefile, README, library, daemons/deploy_lock, 
 branch: mnt-323-swap-rq-workers-between-two-generations-on-deploy
 tickets: [MNT-323]
 tags: [wiki, infrastructure, feature, deploy, docker, compose, workers, rq, blue-green, watchdog]
-related: [2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-12-scale-workers-without-recreate.md, 2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-08-10-docker-compose-deploy.md]
+related: [2026-11-25-deploy-deadlock-container-cleanup.md, 2026-11-12-scale-workers-without-recreate.md, 2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-08-10-docker-compose-deploy.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # MNT-323: Swap RQ workers between two generations on deploy

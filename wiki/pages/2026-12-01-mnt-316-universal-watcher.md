@@ -5,11 +5,11 @@ description: Records merging the watcher, listener and deploy daemons into one u
 type: implementation
 status: stable
 session_id: ses_dcdf27c94ffewFVMjK6vKub1vr
-services: [watcher.py, worker.py, library/models, daemons/registry, daemons/status, daemons/listener, daemons/watcher, daemons/deployer, persistence/queue, persistence/database, linear/tasks, runtime/utils, settings, docker-compose, Makefile, .env.docker, AGENTS, README, tests]
+services: [watcher.py, worker.py, library/models, daemons/registry, daemons/status, daemons/listener, daemons/watcher, daemons/deployer, persistence/queue, persistence/database, linear/tasks, queries, runtime/utils, runtime/subprocess, settings, docker-compose, Makefile, .env.docker, AGENTS, README, tests]
 branch: mnt-316-merge-the-watcher-listener-and-deploy-daemon-into-one-watcher
 tickets: [MNT-316]
-tags: [wiki, infrastructure, refactor, daemon, deploy, rq, notifications, linear]
-related: [2026-09-14-listener-readline-limit-crash.md, 2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-11-25-mnt-323-worker-generation-swap.md]
+tags: [wiki, infrastructure, refactor, daemon, deploy, rq, notifications, linear, backend, feature]
+related: [2026-09-14-listener-readline-limit-crash.md, 2026-11-14-mnt-315-auto-deploy-on-master-commits.md, 2026-11-25-mnt-323-worker-generation-swap.md, 2026-08-10-docker-compose-deploy.md, 2026-09-28-compose-langsmith-host-env.md, 2026-11-25-deploy-deadlock-container-cleanup.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # MNT-316: One universal watcher for the Linear, GitHub and deploy sources
@@ -154,5 +154,11 @@ React: `merged` is treated as a completed step (`SessionList`), ends the GitHub 
 
 ## References
 
-- Related: [2026-09-14-listener-readline-limit-crash](/pages/2026-09-14-listener-readline-limit-crash.md), [2026-11-14-mnt-315-auto-deploy-on-master-commits](/pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md), [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md)
+- Related: [2026-09-14-listener-readline-limit-crash](/pages/2026-09-14-listener-readline-limit-crash.md), [2026-11-14-mnt-315-auto-deploy-on-master-commits](/pages/2026-11-14-mnt-315-auto-deploy-on-master-commits.md), [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md), [2026-08-10-docker-compose-deploy](/pages/2026-08-10-docker-compose-deploy.md), [2026-09-28-compose-langsmith-host-env](/pages/2026-09-28-compose-langsmith-host-env.md), [2026-11-25-deploy-deadlock-container-cleanup](/pages/2026-11-25-deploy-deadlock-container-cleanup.md)
 - External: https://linear.app/mnt/issue/MNT-316/merge-the-watcher-listener-and-deploy-daemon-into-one-watcher
+
+> **Update (2026-12-02):** The Compose `deploy-worker` service and the blue/green worker swap described above were replaced by a single-node Docker Swarm stack (`docker-stack.yaml`, plus `docker-stack-deployer.yaml` for the deploy worker) with a native rolling update. The watcher still enqueues the deploy cycle on the `deploy` queue; the cycle now runs `docker stack config | docker stack deploy` through `demetra/services/daemons/swarm.py` and waits on the `api` image revision instead of the worker generation, and the deploy worker runs in the `demetra-deployer` stack. See [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md).
+
+> **Update (2026-12-02):** The deploy worker no longer waits for its own replacement after dispatching a `demetra-deployer` stack update. The stack is `stop-first`, so that wait would always be cut short by the SIGTERM that retires the worker running the job; `request_deployer_recreate` now returns with `pending_recreate` still set, and the next cycle, run by the replacement worker, confirms the rollout (`wait_for_revision`, prune, clear the flag). `deploy_job_timeout` budgets one revision wait per recreate step accordingly (`RECREATE_REVISION_WAITS = 1`).
+
+> **Merge note (2026-12-11, wiki-dedup):** a second page for this same implementation, `2026-12-02-mnt-316-merge-watcher-listener-and-deploy-daemon.md` (session `ses_dcda729b1ffej5EQtTMRZQZE9s`), restated steps 1–10 above with the same branch and the same 1994-test result, and was merged into this page; its two unique 2026-12-02 updates above are preserved here, and its `related` entries were unioned into this page's frontmatter. This page survives because its content is the complete and accurate record (the duplicate's Step 7 wrongly called the `watcher` service privileged) and because inbound links (`wiki/HOWTO.md`, the MNT-302 and MNT-336 pages) already point here.

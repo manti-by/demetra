@@ -9,7 +9,7 @@ services: [deploy, configs, runtime, daemons]
 branch: '-'
 tickets: []
 tags: [docker, compose, workers, scale, no-recreate, operations, rq]
-related: [2026-08-10-docker-compose-deploy.md, 2026-08-18-compose-anchors-refactor.md, 2026-11-25-mnt-323-worker-generation-swap.md]
+related: [2026-08-10-docker-compose-deploy.md, 2026-08-18-compose-anchors-refactor.md, 2026-11-25-mnt-323-worker-generation-swap.md, 2026-12-02-swarm-rolling-deploy-replaces-blue-green.md]
 ---
 
 # Scaling RQ workers without recreating running containers
@@ -209,3 +209,5 @@ wrapped in a Make target.
 - Related: [2026-08-10-docker-compose-deploy](/pages/2026-08-10-docker-compose-deploy.md), [2026-08-18-compose-anchors-refactor](/pages/2026-08-18-compose-anchors-refactor.md), [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md)
 
 > **Consistency note (2026-11-27, Consistency Agent):** The single `worker` service inspected above no longer exists: [2026-11-25-mnt-323-worker-generation-swap](/pages/2026-11-25-mnt-323-worker-generation-swap.md) split workers into `worker-blue` and `worker-green` (`x-demetra-worker`, each `deploy.replicas: 4`), swapped on deploy via `make worker-swap` and bootstrapped via `make worker-bootstrap`. Non-disruptive live scaling now targets whichever slot (`worker-blue` or `worker-green`) is recorded as live in `deployer-state.json`.
+
+> **Consistency note (2026-12-11, Consistency Agent):** the blue/green slots above no longer exist either — on 2026-12-02 production moved to a single-node Docker Swarm stack with a native rolling update (`docker-stack.yaml`: `worker` ×4, `parallelism: 1`, `order: start-first`), and `worker_swap` / the live-slot bookkeeping were removed; see [Swarm rolling updates replace the Compose blue/green worker swap](/pages/2026-12-02-swarm-rolling-deploy-replaces-blue-green.md). Compose `--scale` survives only in the local-development stack.

@@ -3,7 +3,7 @@ title: Wiki MCP Tools — Search, Read, and List Pages
 generated: {by: demetra, at: '2026-08-03T00:00:00Z'}
 description: 'Records building the in-repo wiki MCP tools (wiki_search, wiki_get_page, wiki_list_pages) with frontmatter parsing and a weighted scorer, merged as PR #68 with 28 tests — later retired in favor of the external WI MCP server.'
 type: implementation
-status: stable
+status: deprecated
 session_id: ses_unknown
 services: [wiki, mcp]
 branch: wiki-context-integration
@@ -13,6 +13,8 @@ related: [2026-08-03-agents-md-and-wiki-consistency.md, 2026-10-25-mcp-db-tools-
 ---
 
 # Wiki MCP Tools — Search, Read, and List Pages
+
+> **Archived on 2026-12-11.** Useful info merged into [Replace the wiki MCP tool with WI and refactor demetra/tools](/pages/2026-10-15-replace-wiki-mcp-tool-with-wi.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

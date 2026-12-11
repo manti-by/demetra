@@ -3,7 +3,7 @@ title: 'MNT-176: Bump version error fix'
 generated: {by: demetra, at: '2026-08-21T00:00:00Z'}
 description: 'Records the MNT-176 fix where bump_project_version wrongly bumped major for Epic-labeled tickets; outcome: the is_epic parameter and major-bump branch were removed so every workflow bumps minor with major preserved, shipped and later superseded by explicit is_major/is_minor/is_patch flags defaulting to a patch bump.'
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [workflows, settings]
 branch: mnt-176-bump-version-error
@@ -13,6 +13,8 @@ related: [2026-09-08-docstring-mcp-search.md, 2026-06-25-update-project-version.
 ---
 
 # MNT-176: Bump version error fix
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-171: Docstring MCP search](/pages/2026-09-08-docstring-mcp-search.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

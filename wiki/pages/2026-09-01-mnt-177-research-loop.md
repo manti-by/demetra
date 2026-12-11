@@ -74,10 +74,10 @@ if is_research_ticket(context=context):
 > **2026-09-14:** `research-agent.md` was only agent with `description`/`permission` until [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md) brought other six to same standard.
 > **Consistency note (2026-09-02):** `opencode_research_agent` gained `project_id` param and label check split into `is_research_task(linear_task)` / `is_research_ticket(context)` (`demetra/workflows/research.py`).
 
-> **Consistency note (2026-09-15, Consistency Agent):** Post-research step `awaiting_input` superseded by [2026-09-10-mnt-200-update-research-loop](/pages/2026-09-10-mnt-200-update-research-loop.md) — now `researched` (`sessions.research_report` persisted, navy badge). Earlier `awaiting_input` wording above is stale, verified against `demetra/library/models.py:26` `StepType` and `demetra/workflows/research.py`.
+> **Consistency note (2026-09-15, Consistency Agent):** Post-research step `awaiting_input` superseded by [2026-09-10-mnt-200-update-research-loop](/archive/2026-09-10-mnt-200-update-research-loop.md) — now `researched` (`sessions.research_report` persisted, navy badge). Earlier `awaiting_input` wording above is stale, verified against `demetra/library/models.py:26` `StepType` and `demetra/workflows/research.py`.
 >
 > **Consistency note (2026-10-06, Consistency Agent):** the 2026-09-15 note above is
-> itself superseded by [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md)
+> itself superseded by [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md)
 > (`14d0d02`, MNT-203): the research flow no longer posts the report as a Linear
 > comment — it persists `sessions.research_report`, creates a *related* ticket
 > (`_create_research_ticket`), and moves the source ticket back to
@@ -96,7 +96,7 @@ if is_research_ticket(context=context):
 
 ## References
 
-- Related: [2026-08-28-mnt-177-workflow-blocked-openrouter-403](/pages/2026-08-28-mnt-177-workflow-blocked-openrouter-403.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-09-02-review-findings-cleanup](/pages/2026-09-02-review-findings-cleanup.md), [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md), [2026-09-10-mnt-200-update-research-loop](/pages/2026-09-10-mnt-200-update-research-loop.md), [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md), [2026-10-05-mnt-232-update-research-flow](/pages/2026-10-05-mnt-232-update-research-flow.md)
+- Related: [2026-08-28-mnt-177-workflow-blocked-openrouter-403](/pages/2026-08-28-mnt-177-workflow-blocked-openrouter-403.md), [2026-08-24-guard-empty-plan-output](/pages/2026-08-24-guard-empty-plan-output.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-09-02-review-findings-cleanup](/pages/2026-09-02-review-findings-cleanup.md), [2026-09-14-opencode-agent-prompts-hardening](/pages/2026-09-14-opencode-agent-prompts-hardening.md), [2026-09-10-mnt-200-update-research-loop](/archive/2026-09-10-mnt-200-update-research-loop.md), [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md), [2026-10-05-mnt-232-update-research-flow](/pages/2026-10-05-mnt-232-update-research-flow.md)
 - External: [MNT-177 — Research loop](https://linear.app/mnt/issue/MNT-177/research-loop)
 
 > **Consistency fix (2026-09-02):** added `2026-09-02-review-findings-cleanup.md` to `related`.

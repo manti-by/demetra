@@ -3,7 +3,7 @@ title: 'MNT-181: Total tokens counter'
 generated: {by: demetra, at: '2026-08-25T00:00:00Z'}
 description: 'MNT-181 added a session-wide Total Tokens breakdown to the history modal by returning `{total, history}` from the session-history endpoint via `_compute_total_tokens`, with a frontend totals grid; later updates restricted the sum to invocation then LLM-call rows and added cost, merged as PR #101.'
 type: implementation
-status: stable
+status: deprecated
 session_id: '-'
 services: [api, sessions, react]
 branch: mnt-181-total-tokens-counter
@@ -13,6 +13,8 @@ related: [2026-07-23-session-history-modal.md, 2026-07-23-session-tokens-audit-r
 ---
 
 # MNT-181: Total tokens counter
+
+> **Archived on 2026-12-11.** Useful info merged into [MNT-251 — Rebuild agent session attribution and token accounting for opencode v2](/pages/2026-10-16-mnt-251-session-attribution-accounting.md). See `wiki/archive/` for the original.
 
 ## TL;DR
 

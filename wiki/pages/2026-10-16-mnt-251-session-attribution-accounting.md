@@ -5,10 +5,10 @@ description: MNT-251 rebuilt agent session attribution and token accounting for 
 type: implementation
 status: stable
 session_id: ses_ebb87d8cfffePjoAvLThMh0EBJ
-services: [agents, persistence, workflows, api, library, vcs, react, database, alembic, settings, sqlalchemy, opencode]
+services: [agents, persistence, workflows, api, library, vcs, react, database, alembic, settings, sqlalchemy, opencode, main, sessions]
 branch: opencode/feature/mnt-251-agent-session-attribution
-tickets: [MNT-251, MNT-246, MNT-241, MNT-245, MNT-234, MNT-228, MNT-181, MNT-122, MNT-151, MNT-99, MNT-51, MNT-62]
-tags: [opencode, cli-v2, tokens, sessions, accounting, compaction, session-history, migrations, agent-attribution, alembic, squash, postgres, database, sqlite, sqlalchemy, core]
+tickets: [MNT-251, MNT-246, MNT-241, MNT-245, MNT-234, MNT-228, MNT-181, MNT-122, MNT-151, MNT-99, MNT-51, MNT-62, MNT-84, MNT-59]
+tags: [opencode, cli-v2, tokens, sessions, accounting, compaction, session-history, migrations, agent-attribution, alembic, squash, postgres, database, sqlite, sqlalchemy, core, build, error-handling, session-resume, worktree, server-error, react, api, frontend, title, sidebar, websocket]
 related: [2026-10-25-session-history-per-invocation-rows.md, 2026-10-27-mnt-260-openrouter-call-history.md, 2026-10-16-opencode-v2-session-token-accounting.md, 2026-07-07-add-context-compaction.md, 2026-07-16-session-history-tokens-null.md, 2026-08-19-build-agent-stale-session-deleted-worktree.md, 2026-07-23-session-tokens-audit-revalidation.md, 2026-09-30-mnt-228-intermediate-history-states.md, 2026-08-25-mnt-181-total-tokens-counter.md, 2026-07-23-session-history-modal.md, 2026-06-03-fix-squash-migrations.md, 2026-03-05-postgres-support.md, 2026-03-13-sqlalchemy-core-support.md]
 ---
 
@@ -157,6 +157,14 @@ MNT-99 (2026-06-03): the drifted Alembic chain was squashed into a single consol
 
 Context compaction originated 2026-07-07 (MNT-122): `session_history` records context length after each step and `CONTEXT_COMPACTION_THRESHOLD` (default 100_000 tokens) triggers compaction via `check_and_compact_context`. It silently no-op'd for three months (`/compact` was passed as the message positional) — this page's `run --command compact` fix on 1.x and the deliberate v2 removal are the correction, and the re-export-and-warn guard exists so a failed compaction can never pass unnoticed again. Originally decided in [2026-07-07-add-context-compaction](/archive/2026-07-07-add-context-compaction.md) on 2026-07-07.
 
+## Source — [Build agent UnknownError — stale opencode session bound to deleted worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md)
+
+Incident (MNT-151): a `sessions.session_id` bound to a worktree deleted by cleanup makes every retry pass `--session <stale-id>`, and opencode returns a generic `UnknownError` 500 when the session directory is gone — indistinguishable from a spending-limit failure (spending limit ruled out by direct CLI repro; faithful repro: create session in dir A, delete A, continue from dir B). The systemic fix shipped here: `invalidate_agent_sessions(task_id)` after worktree removal plus history resolved by `task_id`, so the display-only pointer can no longer strand a task. Originally recorded in [Build agent UnknownError — stale opencode session bound to deleted worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md) on 2026-08-19.
+
+## Source — [MNT-181: Total tokens counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md)
+
+Origin of the session-history totals contract (PR #101): `GET /api/v1/sessions/{task_id}/history` returns `{total, history}`, where the total sums input/output/reasoning/cache-read/cache-write with `None`→0 and excludes `context_tokens` (a per-step snapshot, not additive). The summation rule recorded here has since been re-pointed twice — first to `kind='invocation'` rows alone (this page's phase 2), then widened to invocation + `llm_call` rows with cost by MNT-260 — and the legacy `row.length` fallback is gone. Originally decided in [MNT-181: Total tokens counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) on 2026-08-25.
+
 ## Follow-ups
 
 - **Aggregate inflation 1.00–1.05x** is a post-deploy measurement on real data, not something the test suite can assert; the delta model makes it exact at session granularity by construction.
@@ -168,10 +176,10 @@ Context compaction originated 2026-07-07 (MNT-122): `session_history` records co
 - Related: [2026-10-16-opencode-v2-session-token-accounting](/pages/2026-10-16-opencode-v2-session-token-accounting.md) — the v2 ground truth and Phase 0 measurements this build follows
 - Related: [2026-07-07-add-context-compaction](/archive/2026-07-07-add-context-compaction.md) — compaction was recorded as "live" while it was a no-op; corrected here
 - Related: [2026-07-16-session-history-tokens-null](/pages/2026-07-16-session-history-tokens-null.md) — the file-backed export this build keeps
-- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md) — the stale-pointer incident this build closes
+- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md) — the stale-pointer incident this build closes
 - Related: [2026-07-23-session-tokens-audit-revalidation](/pages/2026-07-23-session-tokens-audit-revalidation.md) — cumulative-vs-delta and cache-inclusive totals
 - Related: [2026-09-30-mnt-228-intermediate-history-states](/pages/2026-09-30-mnt-228-intermediate-history-states.md) — the two-writer step-row rule this build supersedes
-- Related: [2026-08-25-mnt-181-total-tokens-counter](/pages/2026-08-25-mnt-181-total-tokens-counter.md) — the total this build re-points at `kind='invocation'`
+- Related: [2026-08-25-mnt-181-total-tokens-counter](/archive/2026-08-25-mnt-181-total-tokens-counter.md) — the total this build re-points at `kind='invocation'`
 - Related: [2026-07-23-session-history-modal](/pages/2026-07-23-session-history-modal.md) — the history endpoint this build re-keys by `task_id`
 - External: https://linear.app/mnt/issue/MNT-251
 

@@ -5,10 +5,10 @@ description: MNT-232 updated the research workflow so its created ticket is link
 type: implementation
 status: stable
 session_id: ses_ef2314203ffe3rEkhgo1cOltPV
-services: [linear, workflows/research]
+services: [linear, workflows/research, workflows, persistence, library, api, react, wiki, settings, tools]
 branch: mnt-232-update-research-flow
-tickets: [MNT-232]
-tags: [wiki, research, linear, workflow]
+tickets: [MNT-232, MNT-200, MNT-203]
+tags: [wiki, research, linear, workflow, research-loop, persistence, sessions, feature]
 related: [2026-09-01-mnt-177-research-loop.md, 2026-09-10-mnt-200-update-research-loop.md, 2026-09-11-mnt-203-create-related-ticket-for-research.md]
 ---
 
@@ -36,10 +36,10 @@ The research loop was built incrementally across three tickets:
   `research-agent`, extracted the `## Research Report` section and **posted it
   as a Linear comment** on the source ticket, then moved the ticket to
   **Awaiting Input**.
-- [2026-09-10-mnt-200-update-research-loop](/pages/2026-09-10-mnt-200-update-research-loop.md) — persisted the report to a new
+- [2026-09-10-mnt-200-update-research-loop](/archive/2026-09-10-mnt-200-update-research-loop.md) — persisted the report to a new
   `sessions.research_report` column and added the `researched` `StepType`
   (navy badge in the frontend), but no workflow wrote that step yet.
-- [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md) — replaced the
+- [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md) — replaced the
   comment with a dedicated research ticket created in the source project.
   `_find_existing_research_ticket` made creation idempotent by title.
 
@@ -207,8 +207,8 @@ Rebased onto `master` and triaged the CodeRabbit review.
 
 ### The merge was not a mechanical conflict
 
-The branch was cut before master landed [2026-09-10-mnt-200-update-research-loop](/pages/2026-09-10-mnt-200-update-research-loop.md)
-and [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md), which between them
+The branch was cut before master landed [2026-09-10-mnt-200-update-research-loop](/archive/2026-09-10-mnt-200-update-research-loop.md)
+and [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md), which between them
 rewrote almost everything this branch touched. `git merge origin/master` produced
 10 conflicting files. Resolving by keeping master's structure and re-applying only
 the ticket's delta left a diff against master of **8 files, +492/−26** — versus
@@ -268,6 +268,14 @@ from a branch that has fallen behind master.
 
 ---
 
+## Source — [MNT-200: Update research loop](/archive/2026-09-10-mnt-200-update-research-loop.md)
+
+`sessions.research_report` (migration `a3b4c5d6e7f8`) persists the extracted research report, and the `researched` StepType (navy-blue badge) is the research terminal step. Lineage of the terminal state: `awaiting_input` (MNT-200 replaced it with `researched`) → back to `awaiting_input` (MNT-203) → `researched` again (MNT-232, written only after the Linear move to In Review succeeds; on move failure the step stays `research`). Originally decided in [MNT-200: Update research loop](/archive/2026-09-10-mnt-200-update-research-loop.md) on 2026-09-10.
+
+## Source — [MNT-203: Create related ticket for research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md)
+
+The research workflow creates a related Linear ticket instead of commenting on the source ticket (MNT-203): the new ticket inherits project, priority and `PRD` state, plus the `Feature` label and the source ticket's Backend/Frontend labels, via `create_research_ticket` (`demetra/services/linear/mutations.py`) with `linear_project_id` on `LinearTask` and `backend_label_id`/`frontend_label_id` on `LinearConfig`. MNT-232 later linked the created ticket back to its origin and moved the source ticket to In Review instead of Awaiting Input. Originally decided in [MNT-203: Create related ticket for research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md) on 2026-09-11.
+
 ## Follow-ups
 
 - The wiki page generator fills `services:` from a whole-tree diff, so a page
@@ -284,7 +292,7 @@ from a branch that has fallen behind master.
 ## References
 
 - Related: [2026-09-01-mnt-177-research-loop](/pages/2026-09-01-mnt-177-research-loop.md)
-- Related: [2026-09-10-mnt-200-update-research-loop](/pages/2026-09-10-mnt-200-update-research-loop.md)
-- Related: [2026-09-11-mnt-203-create-related-ticket-for-research](/pages/2026-09-11-mnt-203-create-related-ticket-for-research.md)
+- Related: [2026-09-10-mnt-200-update-research-loop](/archive/2026-09-10-mnt-200-update-research-loop.md)
+- Related: [2026-09-11-mnt-203-create-related-ticket-for-research](/archive/2026-09-11-mnt-203-create-related-ticket-for-research.md)
 - External: https://linear.app/mnt/issue/MNT-232/update-research-flow
 - External: https://github.com/manti-by/demetra/pull/135

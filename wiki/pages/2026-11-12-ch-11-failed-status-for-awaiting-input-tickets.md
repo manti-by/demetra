@@ -114,4 +114,4 @@ The implementation includes comprehensive test coverage:
 - External: <linear ticket URL>
 - Related: [2026-07-21-awaiting-input-status-for-session](/archive/2026-07-21-awaiting-input-status-for-session.md)
 - Related: [2026-08-28-awaiting-input-workflow-continues-to-review](/pages/2026-08-28-awaiting-input-workflow-continues-to-review.md)
-- Related: [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md)
+- Related: [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md)

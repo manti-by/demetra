@@ -8,7 +8,7 @@ session_id: ses_ee2ccebb3ffeZ1p6NUf0IS2y4j
 services: [wiki, llm, settings, tests]
 branch: '-'
 tickets: []
-tags: [wiki, llm, openrouter, frontmatter, cleanup]
+tags: [wiki, llm, openrouter, frontmatter, cleanup, naming, refactor]
 related: [2026-08-19-wiki-should-use-llm-rename.md, 2026-08-25-mnt-187-wiki-pages-not-generated.md, 2026-08-07-split-wiki-service-into-subpackage.md, 2026-08-28-mnt-177-workflow-blocked-openrouter-403.md]
 ---
 
@@ -89,7 +89,11 @@ Behaviour changes worth noting:
 
 The prompt carries the per-`type` section presets from `TEMPLATE.md`, the
 `anchor claims to file:line` rule, the no-markdown-tables rule, and the output contract:
-start at the first `##`, no fences, always end with `## Follow-ups` and `## References`.
+start at the first `##`, no fences, always end with `## Source — [Rename wiki budget_exceeded to should_use_llm](/archive/2026-08-19-wiki-should-use-llm-rename.md)
+
+The `budget_exceeded` → `should_use_llm` rename (2026-08-19) is history: the significance gate it named, the `WIKI_LLM_BUDGET_*` env vars and the deterministic-scaffold-plus-polish split were all removed when every wiki page became LLM-authored via `compose_wiki_page`, with a missing required section raising `WikiError` instead of falling back. Originally recorded in [Rename wiki budget_exceeded to should_use_llm](/archive/2026-08-19-wiki-should-use-llm-rename.md) on 2026-08-19; this page is the current record.
+
+## Follow-ups` and `## References`.
 `linear_url` is passed so References keeps the external link the deleted scaffold emitted.
 
 ## Step 3 — Render shrinks to assembly
@@ -205,10 +209,10 @@ Replaced tests:
 ## References
 
 - External: -
-- Related: [2026-08-19-wiki-should-use-llm-rename](/pages/2026-08-19-wiki-should-use-llm-rename.md) — renamed the very gate this change deletes
+- Related: [2026-08-19-wiki-should-use-llm-rename](/archive/2026-08-19-wiki-should-use-llm-rename.md) — renamed the very gate this change deletes
 - Related: [2026-08-25-mnt-187-wiki-pages-not-generated](/pages/2026-08-25-mnt-187-wiki-pages-not-generated.md) — where the typed `WikiError`
   contract that `compose_wiki_page` now raises into was established
-- Related: [2026-08-07-split-wiki-service-into-subpackage](/pages/2026-08-07-split-wiki-service-into-subpackage.md) — the `facts.py` / `render.py`
+- Related: [2026-08-07-split-wiki-service-into-subpackage](/archive/2026-08-07-split-wiki-service-into-subpackage.md) — the `facts.py` / `render.py`
   layout this change edits
 - Related: [2026-08-28-mnt-177-workflow-blocked-openrouter-403](/pages/2026-08-28-mnt-177-workflow-blocked-openrouter-403.md) — quoted as the `'403'` tag-quoting example
 

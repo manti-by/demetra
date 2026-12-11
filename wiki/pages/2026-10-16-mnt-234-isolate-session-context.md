@@ -37,12 +37,12 @@ The ticket's premise ("almost all agents share the same session") was wrong in c
 ## Defects surfaced
 
 - **Plan-loop stale session id** — `plan.py:111` only looked up the session when `context.session_id` was empty, so in `--plan-loop` mode iteration 2 never re-resolved and the persisted id kept pointing at plan session #1. **Fixed by MNT-251:** every plan run now captures its session via the unique title and marks it primary, updating `context.session.session_id` on each iteration.
-- **Stale session after worktree deletion** — a session bound to a deleted worktree can never be resumed; opencode returns a generic 500. **Fixed by MNT-251:** `cleanup_workflow` calls `invalidate_agent_sessions`, and history resolves by `task_id` so the pointer being stale no longer hides history. See [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md).
+- **Stale session after worktree deletion** — a session bound to a deleted worktree can never be resumed; opencode returns a generic 500. **Fixed by MNT-251:** `cleanup_workflow` calls `invalidate_agent_sessions`, and history resolves by `task_id` so the pointer being stale no longer hides history. See [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md).
 - **Title-match discovery is heuristic** — fragile once per-agent sessions multiply same-directory sessions. MNT-251 keeps title matching but bounds it with unique per-invocation titles (including `(fork #N)` handling).
 
 ## Corrections (2026-10-16)
 
-- The "open MNT-151 follow-up" reference is **wrong** — MNT-151 is *Switch to Redis, remove Kafka* in the unrelated `coruscant` project. The stale-session follow-up is [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md), now closed by MNT-251 Phase 2 step 8.
+- The "open MNT-151 follow-up" reference is **wrong** — MNT-151 is *Switch to Redis, remove Kafka* in the unrelated `coruscant` project. The stale-session follow-up is [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md), now closed by MNT-251 Phase 2 step 8.
 - The `opencode agent list` command this report relied on **does not exist in v2**; the replacement is `opencode debug agents`, which is itself unusable as a preflight (project-scoped, blind to the global install). See [2026-10-16-opencode-v2-session-token-accounting](/pages/2026-10-16-opencode-v2-session-token-accounting.md).
 - Risk #2 (`--fork` compatibility) is resolved — `--fork` exists on v2. Risk #5 (`--format json` session-id capture) is resolved — the key is still `sessionID` and is present on every event including `error`.
 
@@ -54,6 +54,6 @@ The ticket's premise ("almost all agents share the same session") was wrong in c
 
 - Related: [2026-10-16-mnt-251-session-attribution-accounting](/pages/2026-10-16-mnt-251-session-attribution-accounting.md) — the implementation that fixed the two defects
 - Related: [2026-10-16-opencode-v2-session-token-accounting](/pages/2026-10-16-opencode-v2-session-token-accounting.md) — the v2 ground truth that corrected this report
-- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/pages/2026-08-19-build-agent-stale-session-deleted-worktree.md) — the incident this report misattributed to MNT-151
+- Related: [2026-08-19-build-agent-stale-session-deleted-worktree](/archive/2026-08-19-build-agent-stale-session-deleted-worktree.md) — the incident this report misattributed to MNT-151
 - Related: [2026-10-16-mnt-245-empty-session-history](/pages/2026-10-16-mnt-245-empty-session-history.md) — sibling MNT-251 investigation from the same day, covering the history/token side
 - External: https://linear.app/mnt/issue/MNT-234

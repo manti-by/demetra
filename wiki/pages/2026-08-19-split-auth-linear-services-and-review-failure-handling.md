@@ -5,11 +5,11 @@ description: 'Records the MNT-170 follow-up splitting the auth/linear monolithic
 type: implementation
 status: stable
 session_id: '-'
-services: [auth, linear, tools, llm, workflows, graphql]
+services: [auth, linear, tools, llm, workflows, graphql, api, database, wiki, runtime, validation, react]
 branch: feature/mnt-170-migrate-workflow-env-vars-to-projectuser-env-layers
 tickets: [MNT-170, MNT-103, MNT-34, MNT-60]
-tags: [refactor, subpackage, facade, exceptions, review, pr-description, openrouter, linear, comments, research, oauth, tokens, graphql]
-related: [2026-08-07-split-wiki-service-into-subpackage.md, 2026-08-05-pr-creation-failure-handler.md, 2026-08-06-allowlist-review-fixes.md, 2026-08-18-migrate-llm-groq-to-openrouter.md, 2026-09-16-mnt-205-revise-merged-environment.md, 2026-10-08-llm-authored-wiki-pages.md, 2026-06-09-check-linear-ticket-text.md]
+tags: [refactor, subpackage, facade, exceptions, review, pr-description, openrouter, linear, comments, research, oauth, tokens, graphql, code-review, auth, cookies, transactions, wiki, validate, env, react, coderabbit, jwt, password-reset]
+related: [2026-08-07-split-wiki-service-into-subpackage.md, 2026-08-05-pr-creation-failure-handler.md, 2026-08-06-allowlist-review-fixes.md, 2026-08-18-migrate-llm-groq-to-openrouter.md, 2026-09-16-mnt-205-revise-merged-environment.md, 2026-10-08-llm-authored-wiki-pages.md, 2026-06-09-check-linear-ticket-text.md, 2026-08-09-apply-code-review-findings.md, 2026-08-09-apply-pr75-coderabbit-findings.md]
 ---
 
 # Split auth/linear services into subpackages + review-failure handling
@@ -44,7 +44,7 @@ Same `import demetra.services.linear as service` pattern.
 
 ## Relocation shim removal
 
-`demetra/services/__init__.py` — deleted `_RelocatedFinder`/`_RelocatedLoader` (`sys.meta_path`) that served legacy flat imports (`demetra.services.git`, `demetra.services.groq`). Now a plain marker package. Completes migration begun in [2026-08-07-split-wiki-service-into-subpackage](/pages/2026-08-07-split-wiki-service-into-subpackage.md) and the `vcs`/`agents`/`llm`/`persistence` splits.
+`demetra/services/__init__.py` — deleted `_RelocatedFinder`/`_RelocatedLoader` (`sys.meta_path`) that served legacy flat imports (`demetra.services.git`, `demetra.services.groq`). Now a plain marker package. Completes migration begun in [2026-08-07-split-wiki-service-into-subpackage](/archive/2026-08-07-split-wiki-service-into-subpackage.md) and the `vcs`/`agents`/`llm`/`persistence` splits.
 
 ## Tools registry
 
@@ -59,7 +59,7 @@ Previously `summarize_review` → `[]` and `generate_pr_description` → `""` on
 - `demetra/workflows/cleanup.py` — `commit_and_push` catches `PrDescriptionError` → re-raises `PullRequestError`
 - `demetra/workflows/failure.py` — `process_pr_failure` generalized from `PullRequestError`-only to `DemetraError`; `ReviewError` posts `review_failed` template (`review-failure` label), else `pr_creation_failed` (`PR-creation-failure` label); both move to `Awaiting Input`
 - `demetra/templates/review_failed.md` — new template
-- `main.py` — added `except ReviewError` → `process_pr_failure` with `awaiting_input` (mirrors [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md))
+- `main.py` — added `except ReviewError` → `process_pr_failure` with `awaiting_input` (mirrors [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md))
 
 ## Test Results
 
@@ -80,6 +80,14 @@ Merged to `master` via PR #80. `render.py` TODO at `demetra/services/wiki/render
 
 MNT-103 (2026-06-09): validated the GraphQL shape behind `LinearTask.text` and shipped the renderer it supported (state filter, branch/labels on the issue list, richer comment rendering). The durable contract is narrower than that rendering: `LinearTask.comments` is a `list[str]` of comment **bodies** — `extract_comments` (`demetra/services/linear/tasks.py:30-45`) uses `resolvedAt` only to skip resolved threads and drops timestamps/authors, while the query still selects them (`demetra/queries/get_all_issues.gql:29,32-34`). Plan questions are still posted one comment per question.
 
+## Source — [Apply code-review findings — auth, transactions, validate, wiki](/archive/2026-08-09-apply-code-review-findings.md)
+
+Durable fixes from the post-refactor review (v1.16.3): `authFetch` always sends `credentials: 'include'` (dropping it silently broke cross-origin auth cookies); `env_get_int` rejects negatives (a negative timeout killed every subprocess); the validate agent counts only `^Plan step \d+:` lines as missing; `get_transaction()` issues explicit BEGIN/COMMIT/ROLLBACK because the engine is AUTOCOMMIT and `session.begin()` is a no-op there (`reset_password`/`delete_project` use it); wiki dedup requires a shared ticket (case-insensitive) or identical normalized title, not similarity alone; revalidation changed-files uses `git status --porcelain=v1 -z` scoped to `wiki/` + `AGENTS.md`, consuming the second NUL record for renames. Originally decided in [Apply code-review findings — auth, transactions, validate, wiki](/archive/2026-08-09-apply-code-review-findings.md) on 2026-08-09.
+
+## Source — [Apply CodeRabbit findings — PR #75 password reset, Request fetch, env_get_int](/archive/2026-08-09-apply-pr75-coderabbit-findings.md)
+
+Versioned JWTs close the post-reset token race: `users.password_version` and `jwt_tokens.password_version` (migration `a4b5c6d7e8f9`, both `server_default=1`) — a password update bumps the user version atomically and verification rejects tokens minted under an older version, including sessions created after the reset snapshot but before its transaction. On asyncpg, fetch-then-insert beats `INSERT ... SELECT` with a doubled bind parameter (`AmbiguousParameterError`). `authFetch` also derives its method/trusted-origin check from a `Request` input, not only from `init` (PR #75). Originally decided in [Apply CodeRabbit findings — PR #75 password reset, Request fetch, env_get_int](/archive/2026-08-09-apply-pr75-coderabbit-findings.md) on 2026-08-09.
+
 ## Follow-ups
 
 - ~~Complete MNT-170 review gates before commit~~ **Done** — merged via PR #80.
@@ -89,7 +97,7 @@ MNT-103 (2026-06-09): validated the GraphQL shape behind `LinearTask.text` and s
 
 ## References
 
-- Related: [2026-08-07-split-wiki-service-into-subpackage](/pages/2026-08-07-split-wiki-service-into-subpackage.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-08-05-pr-creation-failure-handler](/pages/2026-08-05-pr-creation-failure-handler.md), [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md)
+- Related: [2026-08-07-split-wiki-service-into-subpackage](/archive/2026-08-07-split-wiki-service-into-subpackage.md), [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md), [2026-08-05-pr-creation-failure-handler](/archive/2026-08-05-pr-creation-failure-handler.md), [2026-08-06-allowlist-review-fixes](/pages/2026-08-06-allowlist-review-fixes.md)
 - External: [MNT-170](https://linear.app/mnt/issue/MNT-170/migrate-workflow-env-vars-to-projectuser-env-layers)
 
 > **Status update (2026-09-16, MNT-205):** `demetra/services/linear/config.py`
