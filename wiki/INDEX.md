@@ -178,6 +178,7 @@ _Newest first._
 - [Favicon Set for the React App](pages/2026-08-03-favicon-set-and-react-html.md)
 - [Warp Theme Review Fixes, Infrastructure Updates, and Green Accent Palette](pages/2026-07-22-warp-theme-review-fixes-and-ops.md)
 - [React Frontend Layout, Template Updates, and Warp Theme CSS Refinements](pages/2026-07-22-react-frontend-template-warp.md)
+- [CH-23: Artifact labels](pages/2026-12-11-ch-23-artifact-labels.md) — 2026-12-11
 
 ### Session history, tokens & costs (15 pages)
 

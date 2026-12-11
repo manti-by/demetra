@@ -130,15 +130,16 @@ class TestUpsertTaskWithLinear:
     async def test_rolls_back_the_task_when_the_linear_subtype_fails(self):
         first_id = f"task-{uuid4().hex[:8]}"
         second_id = f"task-{uuid4().hex[:8]}"
+        issue_id = f"issue-{uuid4().hex[:8]}"
         await upsert_task_with_linear(
             {"id": first_id, "kind": "linear", "identifier": "MNT-1", "title": "First"},
-            {"task_id": first_id, "linear_issue_id": "issue-1", "linear_identifier": "MNT-1"},
+            {"task_id": first_id, "linear_issue_id": issue_id, "linear_identifier": "MNT-1"},
         )
 
         with pytest.raises(IntegrityError):
             await upsert_task_with_linear(
                 {"id": second_id, "kind": "linear", "identifier": "MNT-2", "title": "Second"},
-                {"task_id": second_id, "linear_issue_id": "issue-1", "linear_identifier": "MNT-2"},
+                {"task_id": second_id, "linear_issue_id": issue_id, "linear_identifier": "MNT-2"},
             )
 
         assert await get_task(second_id) is None

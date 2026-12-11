@@ -33,9 +33,10 @@ async def pool(monkeypatch):
 
     ``get_db_pool`` reads ``demetra.settings.DATABASE`` at call time and refuses
     to build a pool without a password, which CI supplies as ``demetra``. The
-    session fixture points the persistence module at ``test_demetra`` and tests
-    that reload ``demetra.settings`` replace its ``DATABASE`` object, so the
-    resolved credentials are re-applied from the persistence module here.
+    session fixture points the persistence module at the session's own test
+    database and tests that reload ``demetra.settings`` replace its ``DATABASE``
+    object, so the resolved credentials are re-applied from the persistence
+    module here.
 
     Args:
         monkeypatch: The pytest fixture used to patch the resolved settings.
