@@ -291,13 +291,19 @@ export function SessionList({
     };
   }, [filteredSessions, liveTaskIds]);
 
+  const isFiltering = query.trim() !== "" || activeTag !== null;
+
   const renderSection = (
     section: SessionSection,
     title: string,
     sectionSessions: Session[],
     emptyMessage?: string,
   ) => {
-    const isCollapsed = collapsed[section];
+    // While a filter is active, reveal sections whose sessions match it even
+    // when the saved preference says they are collapsed. The saved state is
+    // left untouched, so clearing the filter restores the user's layout.
+    const isCollapsed =
+      collapsed[section] && !(isFiltering && sectionSessions.length > 0);
     return (
       <Fragment key={section}>
         <button

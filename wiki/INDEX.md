@@ -150,8 +150,9 @@ _Newest first._
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (25 pages)
+### React frontend / UI (26 pages)
 
+- [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — 2026-12-11
 - [MNT-338: App version and deploy status on FE](pages/2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md)
 - [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md)
@@ -206,7 +207,6 @@ _Newest first._
 - [Wiki pages not generated — move wiki step before commit](pages/2026-08-25-mnt-187-wiki-pages-not-generated.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
-- [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — 2026-12-11
 
 ### Deploy & infrastructure (16 pages)
 
