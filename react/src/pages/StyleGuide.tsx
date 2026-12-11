@@ -307,21 +307,29 @@ const hello = "world";`}</pre>
       <section className="sg-section">
         <h2 className="sg-section-title">Sessions & Projects</h2>
         <p className="sg-section-desc">
-          The list is split into two blocks separated by <code>session-section-header</code> rules:
-          <strong> Active</strong> (in progress, including <code>awaiting_input</code>, updated within
-          the last two weeks or running now) and <strong>Backlog</strong> (finished work —{' '}
-          <code>completed</code>, <code>merged</code> or <code>researched</code> — plus{' '}
-          <code>failed</code> and stale in-progress sessions). The active block always renders and
-          shows <code>session-section-empty</code> when it has no sessions; the backlog renders only
-          when non-empty. A session whose workflow job is running carries <code>live</code>, which
-          blinks its step badge and adds a <code>Live — running</code> tooltip.
+          The list is split into four collapsible blocks separated by{' '}
+          <code>session-section-header</code> buttons: <strong>Active</strong> (in progress,
+          including <code>awaiting_input</code>, updated within the last two weeks or running now),{' '}
+          <strong>Completed</strong> (<code>completed</code> and <code>researched</code> runs at any
+          age — finished work that was not merged), <strong>Merged</strong> (<code>merged</code>{' '}
+          within the last two weeks) and <strong>Backlog</strong> (<code>failed</code> runs, merged
+          runs older than two weeks and stale in-progress sessions). Each header carries{' '}
+          <code>aria-expanded</code> and a chevron; the Active block starts expanded and the other
+          three collapsed, and the collapsed state is persisted in <code>localStorage</code> under{' '}
+          <code>session-list-collapsed</code>. All four headers always render with their counts; the
+          expanded Active block shows <code>session-section-empty</code> when it has no sessions. A
+          session whose workflow job is running carries <code>live</code>, which blinks its step
+          badge and adds a <code>Live — running</code> tooltip.
         </p>
         <div className="sg-card">
           <div className="sg-stack">
-            <div className="session-section-header">
-              <span>Active</span>
+            <button type="button" className="session-section-header" aria-expanded="true">
+              <span className="session-section-title">
+                <svg className="session-section-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+                <span>Active</span>
+              </span>
               <span className="session-section-count">3</span>
-            </div>
+            </button>
             <div className="session-item selected">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type chat">C</span><span className="session-step build">build</span></div><span className="session-time">2h ago</span></div>
               <div className="session-title">my-feature-branch</div>
@@ -336,10 +344,13 @@ const hello = "world";`}</pre>
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step initial">initial</span></div><span className="session-time">5m ago</span></div>
               <div className="session-title">initial session</div>
             </div>
-            <div className="session-section-header">
-              <span>Backlog</span>
-              <span className="session-section-count">3</span>
-            </div>
+            <button type="button" className="session-section-header" aria-expanded="true">
+              <span className="session-section-title">
+                <svg className="session-section-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+                <span>Completed</span>
+              </span>
+              <span className="session-section-count">2</span>
+            </button>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step completed">completed</span></div><span className="session-time">1d ago</span></div>
               <div className="session-title">fix/auth-flow</div>
@@ -349,6 +360,20 @@ const hello = "world";`}</pre>
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step researched">researched</span></div><span className="session-time">3d ago</span></div>
               <div className="session-title">research session</div>
             </div>
+            <button type="button" className="session-section-header" aria-expanded="false">
+              <span className="session-section-title">
+                <svg className="session-section-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+                <span>Merged</span>
+              </span>
+              <span className="session-section-count">1</span>
+            </button>
+            <button type="button" className="session-section-header" aria-expanded="true">
+              <span className="session-section-title">
+                <svg className="session-section-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+                <span>Backlog</span>
+              </span>
+              <span className="session-section-count">1</span>
+            </button>
             <div className="session-item">
               <div className="session-item-header"><div className="session-item-badges"><span className="session-type linear">L</span><span className="session-step failed">failed</span></div><span className="session-time">Just now</span></div>
               <div className="session-title">init</div>
@@ -421,6 +446,18 @@ const hello = "world";`}</pre>
               <SessionStateFlow step={variant.step} isResearch />
             </div>
           ))}
+        </div>
+
+        <h3 className="sg-h3">Chat chain</h3>
+        <p className="sg-section-desc">
+          Chat workflows have no Linear ticket behind their first step, so <code>isChat</code>{' '}
+          relabels that node from <code>Linear</code> to <code>Setup</code> on both chains.
+        </p>
+        <div className="sg-flow-grid">
+          <div className="sg-flow-cell">
+            <span className="sg-flow-caption">Chat session — setup step</span>
+            <SessionStateFlow step="initial" isChat />
+          </div>
         </div>
 
         <h3 className="sg-h3">Feedback loop states</h3>

@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
 - [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — The session successfully split the monolithic plan→build workflow into independent build and test agents by adding a test-plan agent, running feature-code and tests agents concurrently with enforced edit ownership, and implementing a fix pass for test failures while maintaining existing workflow structure. (2026-12-08)
 - [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md) — The session successfully integrated CodeRabbit as a review agent in Demetra by adding its CLI to the Docker image, configuring authentication, updating the agent service, and wiring it into the review workflow to combine findings with OpenCode results. (2026-12-07)
 - [MNT-338: App version and deploy status on FE](pages/2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md) — The session implemented a feature to display the app version and worker deploy status in the browser's bottom-right corner, leveraging data from `pyproject.toml`, Redis, and real-time updates via websockets, with all tests passing successfully. (2026-12-04)
@@ -149,8 +150,9 @@ _Newest first._
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (25 pages)
+### React frontend / UI (26 pages)
 
+- [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — 2026-12-11
 - [MNT-338: App version and deploy status on FE](pages/2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md)
 - [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
 - [MNT-331: Draft state for chats.](pages/2026-12-03-mnt-331-draft-state-for-chats.md)

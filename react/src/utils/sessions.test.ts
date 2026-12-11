@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { sameFeedbackLoops, sameSessions } from './sessions';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
+import {
+  loadCollapsedSections,
+  sameFeedbackLoops,
+  sameSessions,
+  saveCollapsedSections,
+} from './sessions';
 import type { Session } from '../services/api';
 
 const makeSession = (overrides: Partial<Session> = {}): Session => ({
@@ -43,5 +48,84 @@ describe('session equality helpers', () => {
       sameSessions([makeSession()], [makeSession({ step: 'completed' })]),
     ).toBe(false);
     expect(sameSessions([makeSession()], [])).toBe(false);
+  });
+});
+
+describe('collapsed section persistence', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('starts with only Active expanded', () => {
+    expect(loadCollapsedSections()).toEqual({
+      active: false,
+      completed: true,
+      merged: true,
+      backlog: true,
+    });
+  });
+
+  it('round-trips the collapsed state through storage', () => {
+    const collapsed = {
+      active: true,
+      completed: false,
+      merged: true,
+      backlog: false,
+    };
+
+    saveCollapsedSections(collapsed);
+
+    expect(loadCollapsedSections()).toEqual(collapsed);
+  });
+
+  it('falls back to the defaults when the stored value is not valid JSON', () => {
+    saveCollapsedSections({
+      active: false,
+      completed: true,
+      merged: true,
+      backlog: true,
+    });
+    const key = localStorage.key(0);
+    expect(key).not.toBeNull();
+    localStorage.setItem(key as string, 'not-json');
+
+    expect(loadCollapsedSections()).toEqual({
+      active: false,
+      completed: true,
+      merged: true,
+      backlog: true,
+    });
+  });
+
+  it('falls back to the defaults when storage throws', () => {
+    const getItem = vi
+      .spyOn(Storage.prototype, 'getItem')
+      .mockImplementation(() => {
+        throw new Error('storage blocked');
+      });
+    const setItem = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('storage blocked');
+      });
+    try {
+      expect(loadCollapsedSections()).toEqual({
+        active: false,
+        completed: true,
+        merged: true,
+        backlog: true,
+      });
+      expect(() =>
+        saveCollapsedSections({
+          active: true,
+          completed: true,
+          merged: true,
+          backlog: true,
+        }),
+      ).not.toThrow();
+    } finally {
+      getItem.mockRestore();
+      setItem.mockRestore();
+    }
   });
 });

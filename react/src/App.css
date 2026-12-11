@@ -1123,13 +1123,15 @@
 .session-search {
   display: block;
   padding: 0.5rem 0.625rem;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: none;
 }
 
 .session-search-input {
   width: 100%;
-  min-height: 44px;
-  font-size: 1rem;
+  min-height: 0;
+  padding: 0.3rem 0.5rem;
+  border: none;
+  font-size: 0.75rem;
 }
 
 .session-list {
@@ -1166,20 +1168,29 @@
   color: var(--color-error);
 }
 
-/* Separates the active, completed and backlog blocks of the list. */
+/* Separates the active, completed, merged and backlog blocks of the list and
+   toggles each block. */
 .session-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  width: 100%;
   margin-top: 0.5rem;
   padding: 0.5rem 0.625rem 0.25rem;
   border-top: 1px solid var(--color-border);
+  border-right: none;
+  border-bottom: none;
+  border-left: none;
+  background: none;
+  font-family: inherit;
   font-size: 0.65rem;
   font-weight: 500;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--color-text-tertiary);
+  text-align: left;
+  cursor: pointer;
 }
 
 /* The first block sits directly under the search box, so it needs no rule. */
@@ -1187,6 +1198,21 @@
   margin-top: 0;
   padding-top: 0.25rem;
   border-top: none;
+}
+
+.session-section-title {
+  display: inline-flex;
+  align-items: center;
+}
+
+.session-section-chevron {
+  flex: none;
+  margin-right: 0.35rem;
+  transition: transform 0.15s ease;
+}
+
+.session-section-header[aria-expanded="true"] .session-section-chevron {
+  transform: rotate(90deg);
 }
 
 .session-section-count {
@@ -2380,12 +2406,6 @@ textarea:focus:not(:focus-visible) {
   flex: 1;
 }
 
-.chat-composer-input {
-  width: 100%;
-  resize: vertical;
-  font-family: var(--font-ui);
-}
-
 .chat-description-text {
   margin: 0;
   white-space: pre-wrap;
@@ -2612,13 +2632,6 @@ textarea:focus:not(:focus-visible) {
 .chat-answer-list .chat-message {
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
-}
-
-.chat-composer {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.5rem;
 }
 
 .chat-empty {
