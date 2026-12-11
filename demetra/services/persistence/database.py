@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import AsyncGenerator, Collection
+from collections.abc import AsyncGenerator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -816,6 +816,7 @@ async def upsert_pending_session(
                     name = COALESCE(NULLIF(EXCLUDED.name, ''), sessions.name),
                     session_id = COALESCE(NULLIF(EXCLUDED.session_id, ''), sessions.session_id),
                     step = sessions.step,
+                    active_steps = '[]'::jsonb,
                     project_id = COALESCE(EXCLUDED.project_id, sessions.project_id),
                     user_id = COALESCE(EXCLUDED.user_id, sessions.user_id),
                     linear_link = COALESCE(EXCLUDED.linear_link, sessions.linear_link),
@@ -1215,6 +1216,7 @@ async def save_session(
                     session_id = COALESCE(NULLIF(EXCLUDED.session_id, ''), sessions.session_id),
                     build_plan = EXCLUDED.build_plan,
                     step = EXCLUDED.step,
+                    active_steps = '[]'::jsonb,
                     project_id = COALESCE(EXCLUDED.project_id, sessions.project_id),
                     user_id = COALESCE(EXCLUDED.user_id, sessions.user_id),
                     linear_link = COALESCE(EXCLUDED.linear_link, sessions.linear_link),
@@ -1506,7 +1508,9 @@ async def get_sessions(user_id: str, step: str | None = None, tag: str | None = 
     ``kind`` (``linear`` or ``chat``) and ``tags``; chat-mode sessions also
     expose their chat id under ``chat_id`` (None for Linear sessions). The
     owning project's name is returned under ``project_name``, and the feedback
-    loops taken during the run are returned under ``feedback_loops``.
+    loops taken during the run are returned under ``feedback_loops``. The whole
+    session row is selected, so the agent steps running at the same time travel
+    under ``active_steps`` and the UI can draw them without a second request.
 
     Args:
         user_id: The user id to scope the query to.
@@ -1635,6 +1639,11 @@ async def update_session_step(*, task_id: str, step: str, from_steps: Collection
     :func:`record_agent_invocation` for agent steps. Keeping the two apart is
     what avoids the empty step rows that used to shadow the invocation rows.
 
+    A step transition also ends the set of agents that were running together, so
+    ``active_steps`` is reset: a concurrent set is only valid while the workflow
+    publishes it, and clearing it here means a crashed run cannot leave a stale
+    second agent on the diagram.
+
     The new status is broadcast after the commit so open watcher sockets see
     the change without polling the database.
 
@@ -1649,8 +1658,39 @@ async def update_session_step(*, task_id: str, step: str, from_steps: Collection
     if from_steps is not None:
         statement = statement.where(sessions.c.step.in_(list(from_steps)))
     async with get_connection() as connection:
-        await connection.execute(statement.values(step=step, updated_at=now))
+        await connection.execute(statement.values(step=step, active_steps=[], updated_at=now))
         await connection.commit()
+    await _broadcast_session_state(task_id=task_id)
+
+
+async def update_session_active_steps(*, task_id: str, active_steps: Sequence[str]) -> None:
+    """Replace the agent steps a session currently runs concurrently.
+
+    The workflow always publishes the whole set in one write, so no
+    read-modify-write race can interleave two starts. Writing bumps
+    ``updated_at``, which advances the status revision: a connected watcher
+    would otherwise drop the change as older than the status it already sent.
+
+    Best-effort by design, like :func:`_broadcast_session_state`: the set is a
+    live indicator, and a failed write must not fail the agent step that
+    published it. The warning names the task so a stuck indicator is traceable.
+
+    Args:
+        task_id: The Linear task identifier.
+        active_steps: The agent steps running at the same time; duplicates mean
+            several agents of the same step.
+    """
+    try:
+        async with get_connection() as connection:
+            await connection.execute(
+                sessions.update()
+                .where(sessions.c.task_id == task_id)
+                .values(active_steps=list(active_steps), updated_at=datetime.now(UTC))
+            )
+            await connection.commit()
+    except (SQLAlchemyError, OSError) as e:
+        logger.warning(f"Failed to record the active agent steps for {task_id}: {e}")
+        return
     await _broadcast_session_state(task_id=task_id)
 
 
@@ -1795,7 +1835,7 @@ async def update_session_step_with_history(*, task_id: str, step: str, from_step
         result = await connection.execute(
             sessions.update()
             .where((sessions.c.task_id == task_id) & sessions.c.step.in_(list(from_steps)))
-            .values(step=step, updated_at=now)
+            .values(step=step, active_steps=[], updated_at=now)
         )
         if getattr(result, "rowcount", 0) == 0:
             return False
@@ -2274,6 +2314,7 @@ async def _session_state_row(task_id: str, user_id: str | None = None):
             sessions.c.name,
             sessions.c.is_research,
             sessions.c.user_id,
+            sessions.c.active_steps,
             tasks.c.kind.label("kind"),
             func.greatest(sessions.c.updated_at, func.coalesce(latest_history, sessions.c.updated_at)).label(
                 "revision"
@@ -2307,6 +2348,9 @@ def _session_revision(row) -> int:
 def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops]) -> SessionState:
     """Build the status a session row and its feedback loops describe.
 
+    The concurrently active agent steps travel with the state so a watcher that
+    connects mid-run sees every running agent, not just the persisted step.
+
     Args:
         row: The row returned by :func:`_session_state_row`.
         task_id: The Linear task identifier.
@@ -2321,6 +2365,7 @@ def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops
         is_research=bool(row.is_research),
         is_chat=row.kind == "chat",
         feedback_loops=loops.get(task_id, empty_feedback_loops()),
+        active_steps=[step for step in (row.active_steps or []) if isinstance(step, str)],
         revision=_session_revision(row),
     )
 
@@ -4272,6 +4317,7 @@ async def claim_session_for_rerun(task_id: str, allowed_steps: tuple[str, ...] =
                 step=case((approved, "build"), else_="initial"),
                 build_plan=case((approved, sessions.c.build_plan), else_=""),
                 posted_to_linear=case((approved, sessions.c.posted_to_linear), else_=False),
+                active_steps=[],
                 updated_at=datetime.now(UTC),
             )
         )
@@ -4309,7 +4355,7 @@ async def claim_session_for_run(task_id: str, allowed_steps: tuple[str, ...] = R
         result = await connection.execute(
             update(sessions)
             .where(sessions.c.task_id == task_id, sessions.c.step.in_(allowed_steps))
-            .values(step="initial", updated_at=datetime.now(UTC))
+            .values(step="initial", active_steps=[], updated_at=datetime.now(UTC))
         )
         await connection.commit()
     claimed = getattr(result, "rowcount", 0) > 0
@@ -4348,6 +4394,7 @@ async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] 
                 run_attempts=0,
                 review_attempts=0,
                 step="initial",
+                active_steps=[],
                 updated_at=datetime.now(UTC),
             )
         )

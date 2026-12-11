@@ -160,6 +160,76 @@ class TestDecodeStatus:
         assert decode_status(payload) == ("TASK-1", None, SessionState(step="build", name=""))
 
 
+class TestActiveStepsRoundTrip:
+    """Covers the concurrent agent steps travelling over the status bus."""
+
+    def test_round_trips_two_active_steps_in_order(self):
+        state = SessionState(step="build", name="S", active_steps=["build", "tests"])
+
+        decoded = decode_status(encode_status(task_id="TASK-1", user_id="user-1", state=state))
+
+        assert decoded is not None
+        assert decoded[2] == state
+        assert decoded[2].active_steps == ["build", "tests"]
+        assert decoded[2].revision == state.revision
+
+    def test_round_trips_duplicate_active_steps(self):
+        state = SessionState(step="review", name="S", active_steps=["review", "review"])
+
+        decoded = decode_status(encode_status(task_id="TASK-1", user_id=None, state=state))
+
+        assert decoded is not None
+        assert decoded[2].active_steps == ["review", "review"]
+        assert len(decoded[2].active_steps) == 2
+
+
+class TestDecodeActiveSteps:
+    """Covers reading the concurrent agent steps from an arbitrary publisher."""
+
+    def test_a_publisher_without_the_field_decodes_to_an_empty_set(self):
+        payload = json.dumps({"task_id": "TASK-1", "user_id": "user-1", "state": {"step": "build", "name": "S"}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].active_steps) == []
+        assert decoded[2].step == "build"
+
+    def test_a_null_active_steps_value_decodes_to_an_empty_set(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "active_steps": None}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].active_steps) == []
+
+    def test_a_non_list_active_steps_value_never_raises(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "active_steps": "build"}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].active_steps) == []
+
+    def test_unusable_entries_are_dropped_from_the_list(self):
+        payload = json.dumps(
+            {
+                "task_id": "TASK-1",
+                "state": {"step": "build", "active_steps": ["build", None, 3, {"step": "tests"}, "tests"]},
+            }
+        )
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert decoded[2].active_steps == ["build", "tests"]
+
+    def test_a_state_without_a_step_is_still_discarded(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"active_steps": ["build", "tests"]}})
+
+        assert decode_status(payload) is None
+
+
 class TestConnectionTimeouts:
     def test_the_publisher_client_bounds_both_socket_operations(self):
         kwargs = connection.connection_pool.connection_kwargs

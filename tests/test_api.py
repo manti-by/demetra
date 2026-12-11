@@ -220,6 +220,81 @@ class TestWatcherLogsWebSocket:
             assert msg2["data"]["step"] == "build"
 
     @pytest.mark.asyncio
+    async def test_websocket_forwards_a_change_limited_to_the_active_steps(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """The diagram draws two agents from the active set, so a status whose
+        only change is that set must not be swallowed by the dedupe."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (
+                self.TASK_ID,
+                "user-123",
+                SessionState(step="build", name="Test Session", active_steps=["build", "tests"]),
+            )
+            yield (
+                self.TASK_ID,
+                "user-123",
+                SessionState(step="build", name="Test Session", active_steps=["build"]),
+            )
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+
+            first = ws.receive_json()
+            assert first["type"] == "status"
+            assert first["data"]["step"] == "build"
+            assert first["data"]["active_steps"] == ["build", "tests"]
+
+            second = ws.receive_json()
+            assert second["type"] == "status"
+            assert second["data"]["step"] == "build"
+            assert second["data"]["active_steps"] == ["build"]
+
+    @pytest.mark.asyncio
+    async def test_websocket_still_drops_an_older_concurrent_status(
+        self,
+        mock_create_linear_ticket: AsyncMock,
+    ):
+        """The active set does not bypass the ordering rule: a status read before
+        a fresher one must not move the client back even when its agents differ."""
+
+        async def published_statuses(*, on_ready=None):
+            if on_ready is not None:
+                on_ready()
+            yield (
+                self.TASK_ID,
+                "user-123",
+                SessionState(step="build", name="Test Session", active_steps=["build", "tests"], revision=20),
+            )
+            yield (
+                self.TASK_ID,
+                "user-123",
+                SessionState(step="build", name="Test Session", active_steps=["build"], revision=10),
+            )
+            yield (
+                self.TASK_ID,
+                "user-123",
+                SessionState(step="review", name="Test Session", active_steps=["review", "review"], revision=30),
+            )
+            await asyncio.Event().wait()
+
+        with self._watched_socket(published_statuses) as (ws, _):
+            assert ws.receive_json()["data"]["step"] == "initial"
+
+            first = ws.receive_json()
+            assert first["data"]["step"] == "build"
+            assert first["data"]["active_steps"] == ["build", "tests"]
+
+            second = ws.receive_json()
+            assert second["data"]["step"] == "review"
+            assert second["data"]["active_steps"] == ["review", "review"]
+
+    @pytest.mark.asyncio
     async def test_websocket_ignores_statuses_of_another_task(
         self,
         mock_create_linear_ticket: AsyncMock,

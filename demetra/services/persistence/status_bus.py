@@ -72,6 +72,21 @@ def _decode_feedback_loops(raw: Any) -> FeedbackLoops:
         return empty_feedback_loops()
 
 
+def _decode_active_steps(raw: Any) -> list[str]:
+    """Coerce a published active-step list, dropping entries that are not steps.
+
+    Args:
+        raw: The value the payload carried under ``active_steps``.
+
+    Returns:
+        list[str]: The concurrently active agent steps, or an empty list when
+            the value is not a list.
+    """
+    if not isinstance(raw, list):
+        return []
+    return [step for step in raw if isinstance(step, str)]
+
+
 def _decode_revision(raw: Any) -> int:
     """Coerce a published revision, defaulting to zero when it is unusable.
 
@@ -109,6 +124,7 @@ def _decode_state(raw: Any) -> SessionState | None:
             is_research=bool(raw.get("is_research", False)),
             is_chat=bool(raw.get("is_chat", False)),
             feedback_loops=_decode_feedback_loops(raw.get("feedback_loops")),
+            active_steps=_decode_active_steps(raw.get("active_steps")),
             revision=_decode_revision(raw.get("revision")),
         )
     except (KeyError, TypeError, ValueError):

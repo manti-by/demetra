@@ -51,6 +51,7 @@ from demetra.services.persistence.database import (
     post_chat_message,
     save_session,
     update_chat,
+    update_session_active_steps,
     update_session_step,
 )
 from demetra.settings import DATABASE
@@ -578,6 +579,18 @@ class TestChatAPI:
         assert payload["session"]["is_chat"] is True
         assert payload["session"]["step"] == "draft"
         assert payload["session"]["feedback_loops"] == {"review": 0, "test": 0}
+
+    @pytest.mark.asyncio
+    async def test_detail_carries_the_concurrent_agent_steps(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_step(task_id=chat.id, step="build")
+        await update_session_active_steps(task_id=chat.id, active_steps=["build", "tests"])
+
+        response = authenticated_client.get(f"/api/v1/chats/{chat.id}")
+
+        assert response.status_code == 200
+        session = response.json()["session"]
+        assert session["step"] == "build"
+        assert session["active_steps"] == ["build", "tests"]
 
     @pytest.mark.asyncio
     async def test_detail_is_user_scoped(self, cross_user_client: TestClient, chat: Chat):

@@ -116,6 +116,33 @@ describe('ChatPanel', () => {
     expect(container.querySelectorAll('.session-flow')).toHaveLength(1);
   });
 
+  it('shows both concurrently active agents from the chat session detail', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: {
+          step: 'build',
+          name: 'Add authentication',
+          is_research: false,
+          is_chat: true,
+          active_steps: ['build', 'tests'],
+        },
+      }),
+    );
+
+    const { container } = render(<ChatPanel taskId="CH-1" showLogs={false} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-node="build"]')).toHaveAttribute(
+        'data-state',
+        'active',
+      );
+    });
+    expect(container.querySelector('[data-node="tests"]')).toHaveAttribute(
+      'data-state',
+      'active',
+    );
+  });
+
   it('shows the logs toggle only when a handler is provided', async () => {
     vi.mocked(getChat).mockResolvedValue(makeDetail());
 

@@ -21,6 +21,7 @@ from demetra.services.persistence.database import (
     promote_agent_session,
     record_session_step,
     reset_review_attempts,
+    update_session_active_steps,
     update_session_step,
 )
 from demetra.services.runtime.flow import user_input
@@ -196,6 +197,9 @@ async def run_feature_and_tests_agents(
     tests_task = test_plan
     if tests_feedback:
         tests_task = f"{test_plan}\n\nFeedback to apply to the tests:\n{tests_feedback}"
+    # Both agents start together, so the session advertises the pair until they
+    # finish: the diagram draws one chip per concurrently active agent step.
+    await update_session_active_steps(task_id=context.task.id, active_steps=["build", "tests"])
     futures = {
         "build-agent": asyncio.ensure_future(
             opencode_build_agent(
@@ -234,6 +238,9 @@ async def run_feature_and_tests_agents(
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Neither agent runs any more, so the session stops advertising the
+        # pair: the diagram should not keep blinking two agents between stages.
+        await update_session_active_steps(task_id=context.task.id, active_steps=[])
 
     results: dict[str, tuple[int, str, str]] = {}
     for name, future in futures.items():

@@ -189,6 +189,7 @@ export interface Session {
   project_id?: string | null;
   project_name?: string | null;
   feedback_loops?: FeedbackLoops | null;
+  active_steps?: string[] | null;
 }
 
 export async function getSessions(
@@ -271,6 +272,7 @@ export interface ChatSessionState {
   is_research: boolean;
   is_chat: boolean;
   feedback_loops?: FeedbackLoops | null;
+  active_steps?: string[] | null;
 }
 
 export interface ChatDetail {

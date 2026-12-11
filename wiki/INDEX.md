@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
 - [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — The session successfully split the monolithic plan→build workflow into independent build and test agents by adding a test-plan agent, running feature-code and tests agents concurrently with enforced edit ownership, and implementing a fix pass for test failures while maintaining existing workflow structure. (2026-12-08)
 - [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md) — The session successfully integrated CodeRabbit as a review agent in Demetra by adding its CLI to the Docker image, configuring authentication, updating the agent service, and wiring it into the review workflow to combine findings with OpenCode results. (2026-12-07)
@@ -121,8 +122,9 @@ _Newest first._
 
 ## By topic
 
-### Workflow orchestration & agents (26 pages)
+### Workflow orchestration & agents (27 pages)
 
+- [MNT-341: Session flow diagram — Test Plan, Tests, concurrent agents and Merged](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md)
 - [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md)
 - [CH-19: CodeRabbit review](pages/2026-12-05-ch-19-coderabbit-review-agent.md)
 - [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)
@@ -150,8 +152,9 @@ _Newest first._
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 
-### React frontend / UI (26 pages)
+### React frontend / UI (27 pages)
 
+- [MNT-341: Session flow diagram — Test Plan, Tests, concurrent agents and Merged](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — 2026-12-11
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — 2026-12-11
 - [MNT-338: App version and deploy status on FE](pages/2026-12-03-mnt-338-app-version-and-deploy-status-on-fe.md)
 - [MNT-302: Workflow status fixes](pages/2026-12-03-mnt-302-workflow-status-fixes.md)

@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 from demetra.app import app
 from demetra.services.persistence.database import (
     save_session,
+    update_session_active_steps,
     update_session_pr_link,
+    update_session_step,
     upsert_pending_session,
 )
 
@@ -86,6 +88,23 @@ class TestSessionListingAPI:
         session = next(s for s in data if s["task_id"] == task_id)
         assert session["build_plan"] == "1. Step one\n2. Step two"
         assert session["pr_link"] == "https://github.com/owner/repo/pull/42"
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("setup_test_db")
+    async def test_list_sessions_carries_the_concurrent_agent_steps(self, authenticated_client: TestClient):
+        task_id = f"task-{uuid4().hex[:8]}"
+        await upsert_pending_session(
+            task_id=task_id, session_id="session-active-steps", user_id="test_user_id", name="DEMETRA-1: Build"
+        )
+        await update_session_step(task_id=task_id, step="build")
+        await update_session_active_steps(task_id=task_id, active_steps=["build", "tests"])
+
+        response = authenticated_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        session = next(s for s in response.json() if s["task_id"] == task_id)
+        assert session["step"] == "build"
+        assert session["active_steps"] == ["build", "tests"]
 
 
 class TestLiveSessionsAPI:
