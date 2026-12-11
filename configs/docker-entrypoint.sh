@@ -25,7 +25,11 @@ copy_opencode_assets() {
 opencode_config_dir=/home/demetra/.config/opencode
 lock_file=$opencode_config_dir/.entrypoint.lock
 mkdir -p "$opencode_config_dir"
-: >> "$lock_file" 2>/dev/null || true
+if [ ! -e "$lock_file" ]; then
+    # Create the lock in a subshell: a redirection failure there cannot end
+    # this shell. An existing lock is only ever opened read-only below.
+    ( : > "$lock_file" ) 2>/dev/null || true
+fi
 if command -v flock >/dev/null 2>&1 && [ -r "$lock_file" ]; then
     (
         flock -w 60 9 || true
