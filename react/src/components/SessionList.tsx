@@ -1,6 +1,19 @@
-import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
+import {
+  Fragment,
+  useEffect,
+  useState,
+  useCallback,
+  useMemo,
+  useRef,
+  memo,
+} from "react";
 import { getLiveSessionIds, getSessions, type Session } from "../services/api";
-import { sameSessions } from "../utils/sessions";
+import {
+  loadCollapsedSections,
+  sameSessions,
+  saveCollapsedSections,
+  type SessionSection,
+} from "../utils/sessions";
 import { Loader } from "./Loader";
 
 const POLL_INTERVAL = 60000;
@@ -8,12 +21,7 @@ const LIVE_POLL_INTERVAL = 5000;
 
 const ACTIVE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const COMPLETED_STEPS = new Set(["completed", "researched", "merged"]);
-
-const isCompletedStep = (step: string | null | undefined): boolean =>
-  COMPLETED_STEPS.has(step ?? "");
-
-type SessionSection = "active" | "backlog";
+const COMPLETED_STEPS = new Set(["completed", "researched"]);
 
 interface SessionListProps {
   onSelectSession: (taskId: string) => void;
@@ -48,16 +56,37 @@ const sectionOf = (
   now: number,
   liveTaskIds: Set<string>,
 ): SessionSection => {
-  // Finished work — completed, merged and researched runs — sits in the
-  // backlog with the failures and the stale in-progress sessions, so the
-  // active block holds only the runs that are still moving.
-  if (isCompletedStep(session.step)) return "backlog";
+  // A merged run is finished and shipped, so it leaves the list with the rest
+  // of the backlog once it falls outside the active window.
+  if (session.step === "merged") {
+    return isStaleSession(session, now) ? "backlog" : "merged";
+  }
+  // Completed and researched runs stay in their own block at any age: they
+  // are the finished work that was not merged.
+  if (COMPLETED_STEPS.has(session.step ?? "")) return "completed";
   if (session.step === "failed") return "backlog";
   if (!liveTaskIds.has(session.task_id) && isStaleSession(session, now)) {
     return "backlog";
   }
   return "active";
 };
+
+const SectionChevron = () => (
+  <svg
+    className="session-section-chevron"
+    width="12"
+    height="12"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <polyline points="9 18 15 12 9 6" />
+  </svg>
+);
 
 const SessionItem = memo(
   ({
@@ -131,6 +160,8 @@ export function SessionList({
   const [query, setQuery] = useState("");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [liveTaskIds, setLiveTaskIds] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] =
+    useState<Record<SessionSection, boolean>>(loadCollapsedSections);
   const [now, setNow] = useState(() => Date.now());
   const livePollSequence = useRef(0);
 
@@ -198,6 +229,17 @@ export function SessionList({
     }
   }, [sessions, selectedTaskId, handleAutoSelectSession, liveTaskIds]);
 
+  const toggleSection = useCallback((section: SessionSection) => {
+    setCollapsed((previous) => {
+      const next: Record<SessionSection, boolean> = {
+        ...previous,
+        [section]: !previous[section],
+      };
+      saveCollapsedSections(next);
+      return next;
+    });
+  }, []);
+
   const tags = useMemo(() => {
     const found = new Set<string>();
     for (const session of sessions) {
@@ -223,47 +265,71 @@ export function SessionList({
     });
   }, [sessions, query, activeTag]);
 
-  const { activeSessions, backlogSessions } = useMemo(() => {
+  const {
+    activeSessions,
+    completedSessions,
+    mergedSessions,
+    backlogSessions,
+  } = useMemo(() => {
     const now = Date.now();
     const active: Session[] = [];
+    const completed: Session[] = [];
+    const merged: Session[] = [];
     const backlog: Session[] = [];
     for (const session of filteredSessions) {
       const section = sectionOf(session, now, liveTaskIds);
-      if (section === "backlog") backlog.push(session);
-      else active.push(session);
+      if (section === "active") active.push(session);
+      else if (section === "completed") completed.push(session);
+      else if (section === "merged") merged.push(session);
+      else backlog.push(session);
     }
     return {
       activeSessions: active,
+      completedSessions: completed,
+      mergedSessions: merged,
       backlogSessions: backlog,
     };
   }, [filteredSessions, liveTaskIds]);
 
   const renderSection = (
+    section: SessionSection,
     title: string,
     sectionSessions: Session[],
     emptyMessage?: string,
-  ) => (
-    <>
-      <div className="session-section-header">
-        <span>{title}</span>
-        <span className="session-section-count">{sectionSessions.length}</span>
-      </div>
-      {sectionSessions.length === 0 && emptyMessage ? (
-        <div className="session-section-empty">{emptyMessage}</div>
-      ) : (
-        sectionSessions.map((session) => (
-          <SessionItem
-            key={session.task_id}
-            session={session}
-            isSelected={selectedTaskId === session.task_id}
-            isLive={liveTaskIds.has(session.task_id)}
-            onSelect={onSelectSession}
-            now={now}
-          />
-        ))
-      )}
-    </>
-  );
+  ) => {
+    const isCollapsed = collapsed[section];
+    return (
+      <Fragment key={section}>
+        <button
+          type="button"
+          className="session-section-header"
+          aria-expanded={!isCollapsed}
+          onClick={() => toggleSection(section)}
+        >
+          <span className="session-section-title">
+            <SectionChevron />
+            <span>{title}</span>
+          </span>
+          <span className="session-section-count">{sectionSessions.length}</span>
+        </button>
+        {!isCollapsed &&
+          (sectionSessions.length === 0 && emptyMessage ? (
+            <div className="session-section-empty">{emptyMessage}</div>
+          ) : (
+            sectionSessions.map((session) => (
+              <SessionItem
+                key={session.task_id}
+                session={session}
+                isSelected={selectedTaskId === session.task_id}
+                isLive={liveTaskIds.has(session.task_id)}
+                onSelect={onSelectSession}
+                now={now}
+              />
+            ))
+          ))}
+      </Fragment>
+    );
+  };
 
   return (
     <div className="session-list-root">
@@ -308,9 +374,10 @@ export function SessionList({
           <div className="session-list-empty">No matching sessions</div>
         ) : (
           <>
-            {renderSection("Active", activeSessions, "No active sessions")}
-            {backlogSessions.length > 0 &&
-              renderSection("Backlog", backlogSessions)}
+            {renderSection("active", "Active", activeSessions, "No active sessions")}
+            {renderSection("completed", "Completed", completedSessions)}
+            {renderSection("merged", "Merged", mergedSessions)}
+            {renderSection("backlog", "Backlog", backlogSessions)}
           </>
         )}
       </div>
