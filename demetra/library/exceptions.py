@@ -46,6 +46,10 @@ class PlanError(DemetraError):
     pass
 
 
+class FastTrackError(DemetraError):
+    """The session flow could not be decided, so the full flow runs instead."""
+
+
 class ReviewError(DemetraError):
     pass
 

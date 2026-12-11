@@ -34,6 +34,18 @@ export const sameActiveSteps = (
   (left?.length ?? 0) === (right?.length ?? 0) &&
   (left ?? []).every((step, index) => step === (right ?? [])[index]);
 
+// The flow labels a session carries. A FastTrack session runs only the plan and
+// build agents, so its diagram has no test-plan or tests cells.
+export const isFastTrack = (labels?: string[] | null): boolean =>
+  (labels ?? []).some((label) => label.trim().toLowerCase() === "fasttrack");
+
+export const sameLabels = (
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): boolean =>
+  (left?.length ?? 0) === (right?.length ?? 0) &&
+  (left ?? []).every((label, index) => label === (right ?? [])[index]);
+
 export const sameSessions = (left: Session[], right: Session[]): boolean =>
   left.length === right.length &&
   left.every(

@@ -2,6 +2,7 @@ from demetra.services.llm.factory import build_llm
 from demetra.services.llm.openrouter import (
     compose_wiki_description,
     compose_wiki_page,
+    decide_fasttrack,
     extract_errors,
     extract_questions,
     generate_pr_description,
@@ -17,6 +18,7 @@ __all__ = [
     "build_llm",
     "compose_wiki_description",
     "compose_wiki_page",
+    "decide_fasttrack",
     "extract_errors",
     "extract_questions",
     "generate_pr_description",

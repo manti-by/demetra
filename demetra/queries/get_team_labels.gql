@@ -1,0 +1,10 @@
+query GetTeamLabels($teamId: String!) {
+  team(id: $teamId) {
+    labels(first: 100) {
+      nodes {
+        id
+        name
+      }
+    }
+  }
+}

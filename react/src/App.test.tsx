@@ -33,6 +33,7 @@ vi.mock('./services/api', () => ({
 const logConsoleProbe = vi.hoisted(() => ({
   renderCount: 0,
   activeSteps: undefined as string[] | null | undefined,
+  labels: undefined as string[] | null | undefined,
 }));
 
 vi.mock('./components/LogConsole', () => {
@@ -45,10 +46,12 @@ vi.mock('./components/LogConsole', () => {
   };
   const LogConsole = (props: {
     activeSteps?: string[] | null;
+    labels?: string[] | null;
     onSessionStatus?: (taskId: string, data: typeof status) => void;
   }) => {
     logConsoleProbe.renderCount += 1;
     logConsoleProbe.activeSteps = props.activeSteps;
+    logConsoleProbe.labels = props.labels;
     return (
       <div data-testid="log-console">
         <span data-testid="active-steps">
@@ -100,6 +103,7 @@ describe('App', () => {
   beforeEach(() => {
     logConsoleProbe.renderCount = 0;
     logConsoleProbe.activeSteps = undefined;
+    logConsoleProbe.labels = undefined;
     localStorage.setItem('user', JSON.stringify(user));
     vi.mocked(getCurrentUser).mockResolvedValue(user);
     vi.mocked(getSessions).mockResolvedValue([session]);
@@ -144,5 +148,27 @@ describe('App', () => {
     fireEvent.click(screen.getByTestId('status-same'));
 
     expect(logConsoleProbe.renderCount).toBe(rendersAfterChange);
+  });
+
+  it('passes the FastTrack label of the selected session to the diagram', async () => {
+    vi.mocked(getSessions).mockResolvedValue([{ ...session, labels: ['FastTrack'] }]);
+
+    render(<App />);
+
+    await screen.findByTestId('log-console');
+    await waitFor(() => {
+      expect(logConsoleProbe.labels).toEqual(['FastTrack']);
+    });
+  });
+
+  it('passes the FullFlow label of the selected session to the diagram', async () => {
+    vi.mocked(getSessions).mockResolvedValue([{ ...session, labels: ['FullFlow'] }]);
+
+    render(<App />);
+
+    await screen.findByTestId('log-console');
+    await waitFor(() => {
+      expect(logConsoleProbe.labels).toEqual(['FullFlow']);
+    });
   });
 });

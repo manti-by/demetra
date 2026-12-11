@@ -3,7 +3,28 @@ from langchain_openai import ChatOpenAI
 from demetra.library.models import SessionEnvironment
 
 
-def resolve_llm_model(environment: SessionEnvironment | None = None) -> str:
+OPENROUTER_MODEL_PREFIX = "openrouter/"
+
+
+def api_model_name(model: str) -> str:
+    """Return the OpenRouter model id the chat model is built with.
+
+    OpenRouter serves bare ``vendor/model`` ids, while a configured model may
+    carry the ``openrouter/`` provider prefix used for pricing and history. The
+    prefix is stripped here only, so recorded and priced names stay unchanged.
+
+    Args:
+        model: The resolved model name.
+
+    Returns:
+        str: The model id to send to OpenRouter.
+    """
+    if model.lower().startswith(OPENROUTER_MODEL_PREFIX):
+        return model[len(OPENROUTER_MODEL_PREFIX) :]
+    return model
+
+
+def resolve_llm_model(environment: SessionEnvironment | None = None, *, model: str | None = None) -> str:
     """Return the model name the chat model is built with.
 
     Callers recording an LLM call in the session history need the model name
@@ -12,10 +33,13 @@ def resolve_llm_model(environment: SessionEnvironment | None = None) -> str:
     Args:
         environment: Optional resolved env layer configuring the model; falls
             back to the settings-only layers when omitted.
+        model: Optional explicit model overriding ``OPENROUTER_MODEL``.
 
     Returns:
         str: The resolved OpenRouter model name.
     """
+    if model:
+        return model
     resolver = environment or SessionEnvironment(project_environment={}, user_environment={})
     return resolver.openrouter_config["model"]
 
@@ -26,6 +50,7 @@ async def build_llm(
     max_tokens: int,
     max_retries: int = 2,
     environment: SessionEnvironment | None = None,
+    model: str | None = None,
 ) -> ChatOpenAI:
     """Build a chat model backed by OpenRouter.
 
@@ -40,6 +65,8 @@ async def build_llm(
         max_retries: Number of retries on transient API failures.
         environment: Optional resolved env layer configuring the model and
             API key; falls back to the settings-only layers when omitted.
+        model: Optional explicit model overriding ``OPENROUTER_MODEL``, used by
+            the callers that run a dedicated model such as the flow decider.
 
     Returns:
         ChatOpenAI: The configured chat model.
@@ -47,7 +74,7 @@ async def build_llm(
     resolver = environment or SessionEnvironment(project_environment={}, user_environment={})
     config = resolver.openrouter_config
     return ChatOpenAI(
-        model=config["model"],
+        model=api_model_name(resolve_llm_model(environment=resolver, model=model)),
         temperature=temperature,
         max_tokens=max_tokens,
         max_retries=max_retries,

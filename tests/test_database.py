@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from demetra.library.models import ModelPrice, TokenUsage, ToolUsage
+from demetra.library.models import ModelPrice, SessionState, TokenUsage, ToolUsage
 from demetra.services.persistence.database import (
     _get_feedback_loops,
     claim_session_for_resume,
@@ -36,6 +36,7 @@ from demetra.services.persistence.database import (
     save_session,
     update_session_active_steps,
     update_session_is_research,
+    update_session_labels,
     update_session_step,
     update_session_step_with_history,
     upsert_pending_session,
@@ -1071,6 +1072,113 @@ class TestSessionStateRevision:
 
         assert before is not None and after is not None
         assert after.revision > before.revision
+
+
+class TestSessionLabelsColumn:
+    """Covers the session-scoped flow verdict stored in ``sessions.labels``."""
+
+    @pytest.mark.asyncio
+    async def test_a_new_session_starts_unlabelled(self, db_task_id: str, db_session_id: str):
+        created = await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+
+        session = await get_session(task_id=db_task_id)
+
+        assert created.labels == []
+        assert session is not None
+        assert session.labels == []
+
+    @pytest.mark.asyncio
+    async def test_the_labels_column_is_jsonb(self):
+        async with get_connection() as connection:
+            result = await connection.execute(
+                text(
+                    """
+                    SELECT data_type
+                      FROM information_schema.columns
+                     WHERE table_name = 'sessions' AND column_name = 'labels'
+                    """
+                )
+            )
+            row = result.fetchone()
+
+        assert row is not None
+        assert row.data_type == "jsonb"
+
+
+class TestUpdateSessionLabels:
+    """Covers persisting and publishing the FastTrack/FullFlow verdict."""
+
+    @pytest.mark.asyncio
+    async def test_writes_the_labels_and_publishes_the_new_status(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await update_session_labels(task_id=db_task_id, labels=["FastTrack"])
+
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
+
+        state = await get_session_state(db_task_id)
+        assert state is not None
+        assert state.labels == ["FastTrack"]
+
+        mock_publish.assert_awaited_once()
+        published = mock_publish.await_args.kwargs["state"]
+        assert isinstance(published, SessionState)
+        assert published.labels == ["FastTrack"]
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_write_does_not_duplicate_the_labels(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+
+        with patch("demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock):
+            await update_session_labels(task_id=db_task_id, labels=["FastTrack"])
+            await update_session_labels(task_id=db_task_id, labels=["FastTrack"])
+
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_never_raises(self):
+        with patch("demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock):
+            result = await update_session_labels(task_id=_unique_task_id(), labels=["FastTrack"])
+
+        assert not result
+
+
+class TestSessionLabelsLifecycle:
+    """Covers the verdict surviving every lifecycle write of a re-picked session."""
+
+    @pytest.mark.asyncio
+    async def test_the_verdict_survives_every_lifecycle_write(self, db_task_id: str, db_session_id: str):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        await update_session_labels(task_id=db_task_id, labels=["FastTrack"])
+
+        repicked = await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, name="MNT-1: Re-pick")
+        assert repicked.labels == ["FastTrack"]
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
+
+        planned = await save_session(task_id=db_task_id, build_plan="build plan")
+        assert planned.labels == ["FastTrack"]
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
+
+        await update_session_step(task_id=db_task_id, step="build")
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
+
+        await update_session_active_steps(task_id=db_task_id, active_steps=["build"])
+        session = await get_session(task_id=db_task_id)
+        assert session is not None
+        assert session.labels == ["FastTrack"]
 
 
 class TestSessionIdNormalization:

@@ -24,7 +24,7 @@ import { SharedEnvSettings } from "./components/SharedEnvSettings";
 import { SessionSidebar } from "./components/SessionSidebar";
 import type { SessionStatusData } from "./components/LogConsole";
 import { deleteSession, type Session } from "./services/api";
-import { sameActiveSteps, sameFeedbackLoops } from "./utils/sessions";
+import { sameActiveSteps, sameFeedbackLoops, sameLabels } from "./utils/sessions";
 import "./App.css";
 
 const GitHubCallback = lazy(() =>
@@ -90,13 +90,15 @@ function AppContent() {
           ...(data.is_research !== undefined ? { is_research: data.is_research } : {}),
           ...(data.feedback_loops !== undefined ? { feedback_loops: data.feedback_loops } : {}),
           ...(data.active_steps !== undefined ? { active_steps: data.active_steps } : {}),
+          ...(data.labels !== undefined ? { labels: data.labels } : {}),
         };
         if (
           current.step === updated.step &&
           current.name === updated.name &&
           current.is_research === updated.is_research &&
           sameFeedbackLoops(current.feedback_loops, updated.feedback_loops) &&
-          sameActiveSteps(current.active_steps, updated.active_steps)
+          sameActiveSteps(current.active_steps, updated.active_steps) &&
+          sameLabels(current.labels, updated.labels)
         ) {
           return prev;
         }
@@ -239,6 +241,7 @@ function AppContent() {
                     isResearch={selectedSession?.is_research ?? false}
                     feedbackLoops={selectedSession?.feedback_loops ?? null}
                     activeSteps={selectedSession?.active_steps ?? null}
+                    labels={selectedSession?.labels ?? null}
                     onDeleteSession={handleDeleteSession}
                     onSessionStatus={updateSessionStatus}
                     onFlowStepClick={handleFlowStepClick}

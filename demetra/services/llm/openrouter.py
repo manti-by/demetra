@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from demetra.library.constants import WIKI_REQUIRED_SECTIONS
 from demetra.library.exceptions import (
     EnvironmentConfigError,
+    FastTrackError,
     LintError,
     PlanError,
     PrDescriptionError,
@@ -108,6 +109,7 @@ async def _record_llm_call(
     environment: SessionEnvironment | None = None,
     message: object | None = None,
     error: str | None = None,
+    model: str | None = None,
 ) -> None:
     """Record a direct LLM call in the session history, best effort.
 
@@ -121,19 +123,22 @@ async def _record_llm_call(
         environment: Optional resolved env layer supplying the model name.
         message: The response message carrying the reported usage, or None.
         error: The failure reason recorded for a failed call.
+        model: Optional explicit model overriding ``OPENROUTER_MODEL``.
     """
     if task_id is None:
         return
 
     try:
-        model = resolve_llm_model(environment)
+        resolved_model = resolve_llm_model(environment, model=model)
         usage = _extract_usage(message) if message is not None else None
-        lookup_model = model if model.lower().startswith("openrouter/") else f"openrouter/{model}"
+        lookup_model = (
+            resolved_model if resolved_model.lower().startswith("openrouter/") else f"openrouter/{resolved_model}"
+        )
         price = await get_price(model=lookup_model)
         await record_llm_call(
             task_id=task_id,
             step=step,
-            model=model,
+            model=resolved_model,
             usage=usage,
             cost=calculate_cost(usage=usage, price=price) if usage is not None and price is not None else None,
             price=price_to_dict(price) if price is not None else None,
@@ -403,6 +408,87 @@ async def process_text_with_openrouter(
         "acceptance_criteria": "",
         "project_name": "",
     }
+
+
+FASTTRACK_ANSWER = "FASTTRACK"
+
+FULLFLOW_ANSWER = "FULLFLOW"
+
+
+def is_fasttrack_answer(answer: str) -> bool:
+    """Return whether a decider answer selects the FastTrack flow.
+
+    The decider is asked for one verdict token, but a model occasionally pads
+    the answer, so the verdict named first wins and anything unreadable falls
+    back to the full flow: a wrong FastTrack would skip the tests a change
+    needs.
+
+    Args:
+        answer: The raw decider output.
+
+    Returns:
+        bool: True only when the answer names FastTrack before FullFlow.
+    """
+    normalized = answer.upper()
+    fasttrack_at = normalized.find(FASTTRACK_ANSWER)
+    if fasttrack_at == -1:
+        return False
+    fullflow_at = normalized.find(FULLFLOW_ANSWER)
+    return fullflow_at == -1 or fasttrack_at < fullflow_at
+
+
+async def decide_fasttrack(
+    task_text: str, *, task_id: str | None = None, environment: SessionEnvironment | None = None
+) -> bool:
+    """Decide whether a ticket is small enough for the FastTrack flow.
+
+    A small change runs only the plan and build agents, while anything else
+    runs the full flow with the test-plan and tests agents. The call runs on the
+    dedicated decider model so the decision costs a fraction of the workflow
+    models it guards, and a failure raises instead of guessing: the caller then
+    runs the full flow without recording a verdict.
+
+    Args:
+        task_text: The ticket text the decision is based on.
+        task_id: Optional task id used to record the call in the session history.
+        environment: Optional resolved env layer configuring the LLM via
+            ``OPENROUTER_DECIDER_MODEL`` and ``OPENROUTER_API_KEY``.
+
+    Returns:
+        bool: True when the ticket is a FastTrack change.
+
+    Raises:
+        FastTrackError: When the decider call fails or returns no verdict.
+    """
+    message = None
+    model: str | None = None
+    try:
+        resolver = environment or SessionEnvironment(project_environment={}, user_environment={})
+        model = resolver.openrouter_decider_model
+        llm = await build_llm(temperature=0.0, max_tokens=16, environment=environment, model=model)
+        prompt = ChatPromptTemplate.from_messages(
+            messages=[
+                ("system", await get_prompt(name="decide_fasttrack")),
+                ("human", "Ticket:\n{task_text}"),
+            ]
+        )
+        message = await (prompt | llm).ainvoke(input={"task_text": task_text})
+    except Exception as e:
+        logger.exception("LLM call failed in decide_fasttrack")
+        await _record_llm_call(
+            task_id=task_id,
+            step="decide_fasttrack",
+            environment=environment,
+            message=message,
+            error=str(e),
+            model=model,
+        )
+        raise FastTrackError("Failed to decide the FastTrack flow") from None
+
+    await _record_llm_call(
+        task_id=task_id, step="decide_fasttrack", environment=environment, message=message, model=model
+    )
+    return is_fasttrack_answer(str(message.content))
 
 
 async def compose_wiki_page(

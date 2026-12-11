@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FeedbackLoops } from "../services/api";
+import { isFastTrack } from "../utils/sessions";
 
 export type FlowNodeState = "done" | "active" | "upcoming";
 
@@ -29,11 +30,6 @@ const EDGE_GAP = 4;
 const EDGE_TOLERANCE = 6;
 const EDGE_HEAD = 6;
 const EDGE_HEAD_HALF = 3.5;
-
-// The concurrent diagram (parallel agents, forward edges, the merged node) is
-// the default. A follow-up ticket compares it with the old simple chain, so the
-// switch stays exported and can also be overridden per render.
-export const SHOW_CONCURRENT_FLOW = true;
 
 export interface FlowNode {
   key: string;
@@ -548,7 +544,11 @@ interface SessionStateFlowProps {
   isResearch?: boolean;
   isChat?: boolean;
   feedbackLoops?: FeedbackLoops | null;
+  labels?: string[] | null;
   onStepClick?: (step: string | null) => void;
+  // The concurrent diagram (parallel agents, forward edges, the merged node) is
+  // the full-flow default; a FastTrack session renders the legacy single-agent
+  // chain instead, and a caller can still override the choice per render.
   concurrent?: boolean;
 }
 
@@ -558,8 +558,9 @@ export function SessionStateFlow({
   isResearch = false,
   isChat = false,
   feedbackLoops,
+  labels,
   onStepClick,
-  concurrent = SHOW_CONCURRENT_FLOW,
+  concurrent = !isFastTrack(labels),
 }: SessionStateFlowProps) {
   const showConcurrent = concurrent && !isResearch;
   const flow = useMemo(() => {

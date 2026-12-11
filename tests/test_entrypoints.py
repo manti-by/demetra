@@ -494,3 +494,90 @@ class TestMainReplanning:
             failure_step="awaiting_input",
             failure_message="Failed to write wiki page",
         )
+
+
+class TestMainFastTrackDecision:
+    """Covers the decider running before the flow and never for research."""
+
+    @pytest.fixture
+    def mock_main_deps(self):
+        with (
+            patch("main.init_db", new_callable=AsyncMock),
+            patch("main.setup_workflow", new_callable=AsyncMock) as mock_setup_workflow,
+            patch("main.setup_session_logging", new_callable=AsyncMock),
+            patch("main.verify_opencode_cli", new_callable=AsyncMock),
+            patch("main.update_ticket_status", new_callable=AsyncMock),
+            patch("demetra.services.linear.get_user_environments_decrypted", new_callable=AsyncMock, return_value={}),
+            patch("demetra.workflows.notifications.post_comment", new_callable=AsyncMock),
+            patch("main.mark_session_posted", new_callable=AsyncMock),
+            patch("main.upsert_pending_session", new_callable=AsyncMock),
+            patch("main.update_session_is_research", new_callable=AsyncMock),
+            patch("main.resolve_fasttrack", new_callable=AsyncMock) as mock_resolve_fasttrack,
+            patch("main.run_plan_step", new_callable=AsyncMock) as mock_run_plan_step,
+            patch("main.run_build_step", new_callable=AsyncMock) as mock_run_build_step,
+            patch("main.commit_and_push", new_callable=AsyncMock) as mock_commit_and_push,
+            patch("main.run_research_step", new_callable=AsyncMock) as mock_run_research_step,
+            patch("main.cleanup_workflow", new_callable=AsyncMock),
+        ):
+            mock_commit_and_push.return_value = True
+            yield {
+                "setup_workflow": mock_setup_workflow,
+                "resolve_fasttrack": mock_resolve_fasttrack,
+                "run_plan_step": mock_run_plan_step,
+                "run_build_step": mock_run_build_step,
+                "commit_and_push": mock_commit_and_push,
+                "run_research_step": mock_run_research_step,
+            }
+
+    @pytest.mark.asyncio
+    async def test_the_flow_is_decided_before_the_plan_step(self, mock_main_deps):
+        from main import main
+
+        context = _build_context(step="initial", build_plan="")
+        order: list[str] = []
+
+        async def fake_resolve(*, context):
+            order.append("fasttrack")
+            return True
+
+        async def fake_run_plan_step(*, context):
+            order.append("plan")
+            context.session.build_plan = "generated build plan"
+            return "generated build plan"
+
+        mock_main_deps["setup_workflow"].return_value = context
+        mock_main_deps["resolve_fasttrack"].side_effect = fake_resolve
+        mock_main_deps["run_plan_step"].side_effect = fake_run_plan_step
+
+        await main(project_name="demetra", auto_mode=True)
+
+        assert order == ["fasttrack", "plan"]
+        mock_main_deps["resolve_fasttrack"].assert_awaited_once_with(context=context)
+
+    @pytest.mark.asyncio
+    async def test_no_context_never_runs_the_decider(self, mock_main_deps):
+        from main import main
+
+        mock_main_deps["setup_workflow"].return_value = None
+
+        result = await main(project_name="demetra", auto_mode=True)
+
+        assert result == 1
+        mock_main_deps["resolve_fasttrack"].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_research_run_never_touches_the_decider(self, mock_main_deps):
+        from main import main
+
+        context = _build_context(step="research", build_plan="", is_research=True)
+        context.task.tags = ["Research"]
+        mock_main_deps["setup_workflow"].return_value = context
+        mock_main_deps["run_research_step"].return_value = "research report"
+
+        result = await main(project_name="demetra", auto_mode=True)
+
+        assert result == 0
+        mock_main_deps["resolve_fasttrack"].assert_not_awaited()
+        mock_main_deps["run_research_step"].assert_awaited_once_with(context=context)
+        mock_main_deps["run_plan_step"].assert_not_awaited()
+        mock_main_deps["run_build_step"].assert_not_awaited()

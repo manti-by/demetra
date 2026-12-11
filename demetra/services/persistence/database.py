@@ -821,7 +821,7 @@ async def upsert_pending_session(
                     user_id = COALESCE(EXCLUDED.user_id, sessions.user_id),
                     linear_link = COALESCE(EXCLUDED.linear_link, sessions.linear_link),
                     updated_at = EXCLUDED.updated_at
-                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, test_plan, test_plan_posted, created_at, updated_at
+                RETURNING task_id, name, session_id, build_plan, posted_to_linear, step, is_research, project_id, user_id, run_attempts, listener_attempts, review_attempts, pr_link, linear_link, research_report, test_plan, test_plan_posted, labels, created_at, updated_at
                 """
             ),
             {
@@ -867,6 +867,7 @@ async def upsert_pending_session(
         research_report=row.research_report,
         test_plan=row.test_plan,
         test_plan_posted=bool(row.test_plan_posted),
+        labels=[label for label in (row.labels or []) if isinstance(label, str)],
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1127,6 +1128,7 @@ async def get_session(task_id: str) -> Session | None:
         research_report=row.research_report,
         test_plan=row.test_plan,
         test_plan_posted=bool(row.test_plan_posted),
+        labels=[label for label in (row.labels or []) if isinstance(label, str)],
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1166,6 +1168,7 @@ async def get_session_by_pr_link(pr_link: str) -> Session | None:
         research_report=row.research_report,
         test_plan=row.test_plan,
         test_plan_posted=bool(row.test_plan_posted),
+        labels=[label for label in (row.labels or []) if isinstance(label, str)],
         created_at=row.created_at.isoformat(),
         updated_at=row.updated_at.isoformat(),
     )
@@ -1266,6 +1269,7 @@ async def save_session(
             research_report=row.research_report,
             test_plan=row.test_plan,
             test_plan_posted=bool(row.test_plan_posted),
+            labels=[label for label in (row.labels or []) if isinstance(label, str)],
             created_at=row.created_at.isoformat(),
             updated_at=row.updated_at.isoformat(),
         )
@@ -1692,6 +1696,31 @@ async def update_session_active_steps(*, task_id: str, active_steps: Sequence[st
         logger.warning(f"Failed to record the active agent steps for {task_id}: {e}")
         return
     await _broadcast_session_state(task_id=task_id)
+
+
+async def update_session_labels(*, task_id: str, labels: Sequence[str]) -> bool:
+    """Replace the flow labels a session carries.
+
+    The labels record the flow decided for the session (``FastTrack`` or
+    ``FullFlow``) and drive both the workflow and the diagram its watchers
+    render, so the new state is broadcast after the commit.
+
+    Args:
+        task_id: The Linear task identifier.
+        labels: The labels to store, replacing the current set.
+
+    Returns:
+        bool: True when a session row was updated, False when no session matched.
+    """
+    async with get_connection() as connection:
+        result = await connection.execute(
+            sessions.update()
+            .where(sessions.c.task_id == task_id)
+            .values(labels=list(labels), updated_at=datetime.now(UTC))
+        )
+        await connection.commit()
+    await _broadcast_session_state(task_id=task_id)
+    return getattr(result, "rowcount", 0) > 0
 
 
 async def _broadcast_session_state(task_id: str) -> None:
@@ -2301,7 +2330,7 @@ async def _session_state_row(task_id: str, user_id: str | None = None):
 
     Returns:
         The session row carrying the step, name, research flag, owner, task
-        kind and revision, or None when the session does not exist.
+        kind, labels and revision, or None when the session does not exist.
     """
     latest_history = (
         select(func.max(session_history.c.created_at))
@@ -2315,6 +2344,7 @@ async def _session_state_row(task_id: str, user_id: str | None = None):
             sessions.c.is_research,
             sessions.c.user_id,
             sessions.c.active_steps,
+            sessions.c.labels,
             tasks.c.kind.label("kind"),
             func.greatest(sessions.c.updated_at, func.coalesce(latest_history, sessions.c.updated_at)).label(
                 "revision"
@@ -2349,7 +2379,9 @@ def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops
     """Build the status a session row and its feedback loops describe.
 
     The concurrently active agent steps travel with the state so a watcher that
-    connects mid-run sees every running agent, not just the persisted step.
+    connects mid-run sees every running agent, not just the persisted step. The
+    session flow labels travel too, so the diagram a watcher renders matches the
+    flow the workflow runs.
 
     Args:
         row: The row returned by :func:`_session_state_row`.
@@ -2366,6 +2398,7 @@ def _session_state_from_row(row, *, task_id: str, loops: dict[str, FeedbackLoops
         is_chat=row.kind == "chat",
         feedback_loops=loops.get(task_id, empty_feedback_loops()),
         active_steps=[step for step in (row.active_steps or []) if isinstance(step, str)],
+        labels=[label for label in (row.labels or []) if isinstance(label, str)],
         revision=_session_revision(row),
     )
 
@@ -2378,8 +2411,8 @@ async def get_session_state(task_id: str, user_id: str | None = None) -> Session
         user_id: Optional user id to scope the query to.
 
     Returns:
-        SessionState | None: The step, name, research, chat and feedback-loop
-            state, or None when the session does not exist.
+        SessionState | None: The step, name, research, chat, feedback-loop and
+            label state, or None when the session does not exist.
     """
     row = await _session_state_row(task_id=task_id, user_id=user_id)
     if row is None:

@@ -43,6 +43,8 @@ class LinearConfig(TypedDict):
     feature_label_id: str
     backend_label_id: str
     frontend_label_id: str
+    fasttrack_label_id: str
+    fullflow_label_id: str
     states: LinearStates
     default_state: str
     filter_labels: list[str]
@@ -123,6 +125,7 @@ class JWTConfig(TypedDict):
 class OpenRouterConfig(TypedDict):
     api_key: str | None
     model: str
+    decider_model: str
     base_url: str
 
 
