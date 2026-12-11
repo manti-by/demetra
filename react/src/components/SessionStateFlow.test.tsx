@@ -341,6 +341,44 @@ describe('SessionStateFlow', () => {
     ]);
   });
 
+  it('labels the entry node Setup for a chat workflow', () => {
+    const { container } = render(<SessionStateFlow step="initial" isChat />);
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Draft', state: 'done' },
+      { label: 'Setup', state: 'active' },
+      { label: 'Plan', state: 'upcoming' },
+      { label: 'Build', state: 'upcoming' },
+      { label: 'Validate', state: 'upcoming' },
+      { label: 'Review', state: 'upcoming' },
+      { label: 'Lint', state: 'upcoming' },
+      { label: 'Test', state: 'upcoming' },
+      { label: 'GitHub', state: 'upcoming' },
+    ]);
+    expect(screen.getByLabelText('History for Setup')).toBeInTheDocument();
+    expect(screen.queryByLabelText('History for Linear')).not.toBeInTheDocument();
+    expect(container.querySelector('.session-flow-status')?.textContent).toBe(
+      'Current step: Setup',
+    );
+  });
+
+  it('labels the research entry node Setup for a chat workflow', () => {
+    const { container } = render(<SessionStateFlow step="research" isResearch isChat />);
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Setup', state: 'done' },
+      { label: 'Research', state: 'active' },
+      { label: 'In Review', state: 'upcoming' },
+    ]);
+  });
+
+  it('keeps the entry node Linear for a ticket workflow', () => {
+    render(<SessionStateFlow step="initial" />);
+
+    expect(screen.getByLabelText('History for Linear')).toBeInTheDocument();
+    expect(screen.queryByLabelText('History for Setup')).not.toBeInTheDocument();
+  });
+
   it('maps awaiting_input to the plan node in the build chain', () => {
     const { container } = render(<SessionStateFlow step="awaiting_input" />);
 

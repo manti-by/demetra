@@ -24,6 +24,7 @@ TERMINATION_POLL_INTERVAL = 0.05
 TERMINATION_QUIESCE_ROUNDS = 3
 TERMINATION_REAP_TIMEOUT = 1.0
 DESCENDANT_DISCOVERY_INITIAL_INTERVAL = 0.01
+DESCENDANT_SNAPSHOT_INTERVAL = 1.0
 DESCENDANT_REAP_MAX_INTERVAL = 1.0
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -159,6 +160,12 @@ def _parse_proc_stat_identity(stat: str) -> str | None:
 def _read_proc_process_table(proc_root: Path, identities: dict[int, str] | None = None) -> list[tuple[int, int, int]]:
     """Return ``(pid, ppid, pgid)`` for every process exposed under ``/proc``.
 
+    Entries are read newest pid first: freshly started children hold higher
+    pids than their parents, so reading in descending order records a child's
+    parent link before that parent can exit and reparent it. A scan of a busy
+    host takes long enough that the ascending order lost descendants spawned
+    near the end of the scan.
+
     When ``identities`` is given, each record's start-time identity is written
     into it from the same ``stat`` payload that produced the record, so a
     descendant's identity is bound to the snapshot that discovered it rather
@@ -176,14 +183,13 @@ def _read_proc_process_table(proc_root: Path, identities: dict[int, str] | None 
         entries = list(proc_root.iterdir())
     except OSError:
         return records
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
+    pids = sorted((int(entry.name) for entry in entries if entry.name.isdigit()), reverse=True)
+    for pid in pids:
         try:
-            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+            stat = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        record = _parse_proc_stat(pid=int(entry.name), stat=stat)
+        record = _parse_proc_stat(pid=pid, stat=stat)
         if record is not None:
             records.append(record)
             if identities is not None:
@@ -327,8 +333,8 @@ def _root_process_group(process: asyncio.subprocess.Process) -> int | None:
     """Return the process group the root process leads.
 
     The root is started in its own session, so its group id is its pid. The
-    process table is consulted first: it names the group even when the root
-    could not be started in a new session.
+    kernel is asked directly: a full process-table scan here delayed the
+    first descendant snapshot long enough to lose short-lived descendants.
 
     Args:
         process: The subprocess to look up.
@@ -339,9 +345,11 @@ def _root_process_group(process: asyncio.subprocess.Process) -> int | None:
     pid = process.pid
     if not isinstance(pid, int) or pid <= 0:
         return None
-    for known_pid, _ppid, pgid in read_process_table():
-        if known_pid == pid:
-            return pgid
+    if hasattr(os, "getpgid"):
+        try:
+            return os.getpgid(pid)
+        except OSError:
+            return pid
     return pid
 
 
@@ -771,6 +779,72 @@ def _start_call_descendant_tracker(process: asyncio.subprocess.Process) -> _Call
     )
 
 
+def _read_proc_child_pids(pid: int) -> list[int] | None:
+    """Return ``pid``'s direct children from ``/proc``, or None when unavailable.
+
+    Every thread is read: a child forked by a worker thread is listed under
+    that thread's ``children`` file, not the leader's. Each file costs one
+    read, unlike a full process-table scan, so the watcher can poll a running
+    tree without delaying a snapshot.
+
+    Args:
+        pid: The process whose children are read.
+
+    Returns:
+        list[int] | None: The child pids, or None when ``/proc`` does not expose them.
+    """
+    task_dir = Path(f"/proc/{pid}/task")
+    try:
+        thread_ids = [entry.name for entry in task_dir.iterdir() if entry.name.isdigit()]
+    except OSError:
+        return None
+    if not thread_ids:
+        return None
+    child_pids: list[int] = []
+    for thread_id in thread_ids:
+        try:
+            payload = (task_dir / thread_id / "children").read_text(encoding="utf-8", errors="replace")
+            child_pids.extend(int(token) for token in payload.split())
+        except (OSError, ValueError):
+            continue
+    return child_pids
+
+
+def _walk_call_descendants(tracker: _CallDescendantTracker) -> None:
+    """Record descendants reachable from ``tracker`` through ``/proc`` children entries.
+
+    This is the watcher's cheap poll: a short-lived parent can exit long before
+    a full process-table scan finishes, but each children file answers in one
+    read, so the running tree is followed at a fine interval. Without ``/proc``
+    there are no children files, so the process-table snapshot runs instead.
+    """
+    if not Path("/proc").is_dir():
+        _snapshot_call_descendants(tracker=tracker)
+        return
+    pending: list[int] = []
+    if tracker.process.returncode is None:
+        observed_root_identity = _read_process_identity(pid=tracker.root_pid)
+        if tracker.root_identity is None or observed_root_identity in (None, tracker.root_identity):
+            pending.extend(_read_proc_child_pids(pid=tracker.root_pid) or [])
+    for pid, recorded_identity in list(tracker.identities.items()):
+        if _read_process_identity(pid=pid) == recorded_identity:
+            pending.extend(_read_proc_child_pids(pid=pid) or [])
+
+    current_self_pid = os.getpid()
+    visited: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in visited or pid <= 0 or pid in (tracker.root_pid, current_self_pid) or pid in _ACTIVE_ROOT_PIDS:
+            continue
+        visited.add(pid)
+        identity = _read_process_identity(pid=pid)
+        recorded = tracker.identities.get(pid)
+        if identity is None or (recorded is not None and recorded != identity):
+            continue
+        tracker.identities[pid] = identity
+        pending.extend(_read_proc_child_pids(pid=pid) or [])
+
+
 def _snapshot_call_descendants(tracker: _CallDescendantTracker) -> None:
     """Record newly discovered descendants of ``tracker.process`` with their identities."""
     snapshot_identities: dict[int, str] = {}
@@ -827,13 +901,23 @@ def _snapshot_call_descendants(tracker: _CallDescendantTracker) -> None:
 
 
 async def _watch_call_descendants(tracker: _CallDescendantTracker) -> None:
-    """Periodically snapshot descendants of ``tracker.process`` while it runs."""
+    """Periodically poll descendants of ``tracker.process`` while it runs.
+
+    The ancestry walk runs every poll so a short-lived intermediate process is
+    followed at a fine interval. The full snapshot still runs periodically:
+    only a process-table scan can find a process that reparented into a
+    recorded detached group between polls.
+    """
     interval = DESCENDANT_DISCOVERY_INITIAL_INTERVAL
+    next_snapshot = time.monotonic() + DESCENDANT_SNAPSHOT_INTERVAL
     while tracker.process.returncode is None:
         await asyncio.sleep(interval)
         if tracker.process.returncode is not None:
             return
-        _snapshot_call_descendants(tracker=tracker)
+        _walk_call_descendants(tracker=tracker)
+        if time.monotonic() >= next_snapshot:
+            _snapshot_call_descendants(tracker=tracker)
+            next_snapshot = time.monotonic() + DESCENDANT_SNAPSHOT_INTERVAL
         interval = TERMINATION_POLL_INTERVAL
 
 
