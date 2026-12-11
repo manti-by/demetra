@@ -5046,3 +5046,494 @@ class TestAgentFailureRouting:
 
         assert mock_agent.await_count == 1
         assert "sk-proj-abcdefghijklmnop" not in str(exc_info.value)
+
+
+def _flow_context(
+    faker,
+    *,
+    labels: list[str] | None = None,
+    step: str = "initial",
+    test_plan: str | None = None,
+    auto_mode: bool = False,
+    plan_loop: bool = False,
+    task_id: str | None = None,
+    build_plan: str = "",
+) -> Context:
+    task = LinearTask(
+        id=task_id or str(uuid4()),
+        identifier="MNT-343",
+        title="Jev and FastTrack",
+        description="Decide the session flow before the workflow runs",
+        priority=1,
+        created_at=datetime.now().isoformat(),
+    )
+    project = Project(
+        id=str(uuid4()),
+        user_id=str(uuid4()),
+        linear_project_id=str(uuid4()),
+        name="demetra",
+        state="active",
+        repository_url="https://github.com/test/demetra",
+        repository_name="demetra",
+        repository_owner="test",
+        local_path=Path(f"/tmp/{faker.slug()}"),
+        created_at=datetime.now().isoformat(),
+        updated_at=datetime.now().isoformat(),
+    )
+    session = Session(
+        task_id=task.id,
+        session_id="ses-fasttrack",
+        build_plan=build_plan,
+        posted_to_linear=bool(build_plan),
+        step=step,
+        labels=list(labels or []),
+        test_plan=test_plan,
+        created_at=datetime.now().isoformat(),
+        updated_at=datetime.now().isoformat(),
+    )
+    return Context(
+        project=project,
+        auto_mode=auto_mode,
+        plan_loop=plan_loop,
+        task=task,
+        branch_name="feature/mnt-343-jev-and-fasttrack",
+        worktree_path=Path(f"/tmp/{faker.slug()}"),
+        session=session,
+    )
+
+
+def _keep_session(context: Context):
+    """Return a ``save_session`` stand-in that keeps the context's own session.
+
+    ``run_plan_step`` replaces ``context.session`` with the saved record, so a
+    bare mock would erase the flow label the gating depends on.
+
+    Args:
+        context: The workflow context whose session must survive the call.
+
+    Returns:
+        The stand-in coroutine.
+    """
+
+    async def _save(**kwargs):
+        return context.session
+
+    return _save
+
+
+class TestPlanFastTrackGating:
+    """Covers a FastTrack session planning without the Test plan agent."""
+
+    @pytest.fixture
+    def mock_plan_agent(self):
+        with patch("demetra.workflows.plan.opencode_plan_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_read_plan_file(self):
+        with patch("demetra.workflows.plan.read_plan_file", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_extract_questions(self):
+        with patch("demetra.workflows.plan.extract_questions", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_save_session(self):
+        with patch("demetra.workflows.plan.save_session", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_update_session_step(self):
+        with patch("demetra.workflows.plan.update_session_step", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_test_plan_step(self):
+        with patch("demetra.workflows.plan.run_test_plan_step", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_resolve_step(self):
+        with patch("demetra.workflows.plan.run_resolve_step", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_test_plan_agent(self):
+        with patch("demetra.workflows.test_plan.opencode_test_plan_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_plan_attempts(self):
+        with patch("demetra.workflows.plan.MAX_ATTEMPTS", {"plan": 3}):
+            yield
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_session_plans_without_the_test_plan_agent(
+        self,
+        faker,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+        mock_update_session_step,
+        mock_run_test_plan_step,
+        mock_test_plan_agent,
+    ):
+        context = _flow_context(faker, labels=["FastTrack"])
+        mock_save_session.side_effect = _keep_session(context)
+        mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
+        mock_read_plan_file.return_value = "build plan"
+        mock_extract_questions.return_value = []
+
+        result = await run_plan_step(context)
+
+        assert result == "build plan"
+        mock_run_test_plan_step.assert_not_awaited()
+        mock_test_plan_agent.assert_not_awaited()
+        steps = [call.kwargs["step"] for call in mock_update_session_step.await_args_list]
+        assert steps == ["plan"]
+        assert "test_plan" not in steps
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_plan_loop_still_skips_the_test_plan_agent(
+        self,
+        faker,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+        mock_update_session_step,
+        mock_run_test_plan_step,
+        mock_run_resolve_step,
+        mock_plan_attempts,
+    ):
+        context = _flow_context(faker, labels=["FastTrack"], auto_mode=True, plan_loop=True)
+        mock_save_session.side_effect = _keep_session(context)
+        mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
+        mock_read_plan_file.side_effect = ["build plan v1", "build plan v2"]
+        mock_extract_questions.side_effect = [["How does the flow decide?"], []]
+        mock_run_resolve_step.return_value = "resolved answers"
+
+        result = await run_plan_step(context)
+
+        assert result == "build plan v2"
+        assert mock_run_resolve_step.await_count == 1
+        mock_run_test_plan_step.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_manual_approval_still_skips_the_test_plan_agent(
+        self,
+        faker,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+        mock_update_session_step,
+        mock_run_test_plan_step,
+    ):
+        context = _flow_context(faker, labels=["FastTrack"], auto_mode=False)
+        mock_save_session.side_effect = _keep_session(context)
+        mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
+        mock_read_plan_file.return_value = "build plan"
+        mock_extract_questions.return_value = ["How does the flow decide?"]
+
+        with patch("demetra.workflows.plan.user_input", new_callable=AsyncMock) as mock_user_input:
+            mock_user_input.return_value = ("approve", "")
+            result = await run_plan_step(context)
+
+        assert result == "build plan"
+        mock_run_test_plan_step.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("labels", [["FullFlow"], []])
+    async def test_a_full_flow_session_still_runs_the_test_plan_agent(
+        self,
+        faker,
+        labels,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+        mock_update_session_step,
+        mock_run_test_plan_step,
+        mock_plan_attempts,
+        mock_run_resolve_step,
+    ):
+        context = _flow_context(faker, labels=labels, auto_mode=True, plan_loop=True)
+        mock_save_session.side_effect = _keep_session(context)
+        mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
+        mock_read_plan_file.return_value = "build plan"
+        mock_extract_questions.side_effect = [["How does the flow decide?"], []]
+        mock_run_resolve_step.return_value = "resolved answers"
+
+        result = await run_plan_step(context)
+
+        assert result == "build plan"
+        mock_run_test_plan_step.assert_awaited_once()
+        assert mock_run_test_plan_step.await_args.kwargs["context"] is context
+        task = mock_run_test_plan_step.await_args.kwargs["task"]
+        assert context.task.text in task
+        assert "Resolved Answers:\nresolved answers" in task
+
+    @pytest.mark.asyncio
+    async def test_an_unlabelled_session_without_questions_passes_the_ticket_text(
+        self,
+        faker,
+        mock_plan_agent,
+        mock_read_plan_file,
+        mock_extract_questions,
+        mock_save_session,
+        mock_update_session_step,
+        mock_run_test_plan_step,
+    ):
+        context = _flow_context(faker, labels=[])
+        mock_save_session.side_effect = _keep_session(context)
+        mock_plan_agent.return_value = (0, "## Implementation Plan\nsteps", "")
+        mock_read_plan_file.return_value = "build plan"
+        mock_extract_questions.return_value = []
+
+        await run_plan_step(context)
+
+        mock_run_test_plan_step.assert_awaited_once_with(context=context, task=context.task.text)
+
+
+class TestBuildFastTrackGating:
+    """Covers a FastTrack build running one agent and keeping the CI loop."""
+
+    @pytest.fixture
+    def mock_build_agent(self):
+        with patch("demetra.workflows.build.opencode_build_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_tests_agent(self):
+        with patch("demetra.workflows.build.opencode_tests_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_build_fix_agent(self):
+        with patch("demetra.workflows.build.opencode_build_fix_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_tests_fix_agent(self):
+        with patch("demetra.workflows.build.opencode_tests_fix_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_build_fix_pass(self):
+        with patch("demetra.workflows.build.run_build_fix_pass", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_git_add_all(self):
+        with patch("demetra.workflows.build.git_add_all", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_validate_agent(self):
+        with patch("demetra.workflows.build.run_validate_agent", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_review_agents(self):
+        with patch("demetra.workflows.build.run_review_agents", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_run_lint_and_test(self):
+        with patch("demetra.workflows.build.run_lint_and_test", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_bump_version(self):
+        with patch("demetra.workflows.build.bump_project_version", return_value="1.16.0") as m:
+            yield m
+
+    @pytest.fixture
+    def mock_origin_step(self):
+        with patch(
+            "demetra.workflows.build.get_primary_agent_session_origin_step",
+            new_callable=AsyncMock,
+            return_value="build",
+        ) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_promote_session(self):
+        with patch("demetra.workflows.build.promote_agent_session", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_published_status(self):
+        with patch("demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_build_runs_one_agent(
+        self,
+        faker,
+        db_task_id,
+        db_session_id,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_origin_step,
+        mock_promote_session,
+        mock_published_status,
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        context = _flow_context(faker, labels=["FastTrack"], task_id=db_task_id, step="build")
+        mock_build_agent.return_value = (0, "", "")
+
+        await run_feature_and_tests_agents(context=context, build_plan="build plan", is_first_build=True)
+
+        mock_build_agent.assert_awaited_once()
+        mock_tests_agent.assert_not_awaited()
+        published = [call.kwargs["state"] for call in mock_published_status.await_args_list]
+        assert all("tests" not in state.active_steps for state in published)
+        assert context.session is not None
+        assert context.session.test_plan is None
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_build_ignores_a_plan_left_from_the_full_flow(
+        self,
+        faker,
+        db_task_id,
+        db_session_id,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_origin_step,
+        mock_promote_session,
+        mock_published_status,
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        context = _flow_context(
+            faker,
+            labels=["FastTrack"],
+            task_id=db_task_id,
+            step="build",
+            test_plan="## Test Plan\n- case",
+        )
+        mock_build_agent.return_value = (0, "", "")
+
+        await run_feature_and_tests_agents(context=context, build_plan="build plan", is_first_build=True)
+
+        mock_build_agent.assert_awaited_once()
+        mock_tests_agent.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_build_with_a_stale_test_plan_never_runs_the_tests_agents(
+        self,
+        faker,
+        db_task_id,
+        db_session_id,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_build_fix_agent,
+        mock_tests_fix_agent,
+        mock_run_build_fix_pass,
+        mock_git_add_all,
+        mock_run_validate_agent,
+        mock_run_review_agents,
+        mock_run_lint_and_test,
+        mock_bump_version,
+        mock_origin_step,
+        mock_promote_session,
+        mock_published_status,
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        context = _flow_context(
+            faker,
+            labels=["FastTrack"],
+            task_id=db_task_id,
+            step="build",
+            test_plan="## Test Plan\n- case",
+            auto_mode=True,
+        )
+        mock_build_agent.return_value = (0, "", "")
+        mock_run_validate_agent.return_value = None
+        mock_run_review_agents.return_value = None
+        mock_run_lint_and_test.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
+
+        await run_build_step("build plan", context)
+
+        mock_tests_agent.assert_not_awaited()
+        mock_tests_fix_agent.assert_not_awaited()
+        mock_run_build_fix_pass.assert_not_awaited()
+        mock_git_add_all.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_build_skips_the_test_agents_and_staging(
+        self,
+        faker,
+        db_task_id,
+        db_session_id,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_build_fix_agent,
+        mock_tests_fix_agent,
+        mock_run_build_fix_pass,
+        mock_git_add_all,
+        mock_run_validate_agent,
+        mock_run_review_agents,
+        mock_run_lint_and_test,
+        mock_bump_version,
+        mock_origin_step,
+        mock_promote_session,
+        mock_published_status,
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        context = _flow_context(faker, labels=["FastTrack"], task_id=db_task_id, step="build", auto_mode=True)
+        mock_build_agent.return_value = (0, "", "")
+        mock_run_validate_agent.return_value = None
+        mock_run_review_agents.return_value = None
+        mock_run_lint_and_test.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
+
+        await run_build_step("build plan", context)
+
+        mock_run_build_fix_pass.assert_not_awaited()
+        mock_tests_fix_agent.assert_not_awaited()
+        mock_tests_agent.assert_not_awaited()
+        mock_git_add_all.assert_not_awaited()
+        mock_run_validate_agent.assert_awaited_once()
+        mock_run_review_agents.assert_awaited_once()
+        mock_run_lint_and_test.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_fasttrack_build_keeps_the_lint_and_test_feedback_loop(
+        self,
+        faker,
+        db_task_id,
+        db_session_id,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_build_fix_agent,
+        mock_tests_fix_agent,
+        mock_run_build_fix_pass,
+        mock_git_add_all,
+        mock_run_validate_agent,
+        mock_run_review_agents,
+        mock_run_lint_and_test,
+        mock_bump_version,
+        mock_origin_step,
+        mock_promote_session,
+        mock_published_status,
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id)
+        context = _flow_context(faker, labels=["FastTrack"], task_id=db_task_id, step="build", auto_mode=True)
+        mock_build_agent.return_value = (0, "", "")
+        mock_run_validate_agent.return_value = None
+        mock_run_review_agents.return_value = None
+        mock_run_lint_and_test.side_effect = [
+            LintTestResult(has_errors=True, errors="E   assert False", ran_pytest=True),
+            LintTestResult(has_errors=False, errors=None, ran_pytest=True),
+        ]
+
+        await run_build_step("build plan", context)
+
+        assert mock_build_agent.await_count == 2
+        second_task = mock_build_agent.await_args_list[1].kwargs["task"]
+        assert "E   assert False" in second_task
+        assert mock_run_lint_and_test.await_count == 2

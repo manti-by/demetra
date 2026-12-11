@@ -579,4 +579,63 @@ describe('LogConsole active agent steps', () => {
       'active',
     );
   });
+
+  function FlowLabelHarness() {
+    const [status, setStatus] = useState<{
+      step?: string;
+      labels?: string[];
+    }>({});
+
+    return (
+      <LogConsole
+        taskId="task-123"
+        step={status.step ?? null}
+        labels={status.labels ?? null}
+        onSessionStatus={(_taskId, data) => {
+          setStatus({ step: data.step, labels: data.labels });
+        }}
+      />
+    );
+  }
+
+  it('draws the simple chain for a FastTrack status envelope', () => {
+    const wsMock = createMockWebSocket();
+    vi.stubGlobal('WebSocket', vi.fn(() => wsMock.mockWebSocket));
+
+    const { container } = render(<FlowLabelHarness />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({
+          type: 'status',
+          data: { step: 'build', name: 'Test', labels: ['FastTrack'] },
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-node="plan"]')).not.toBeNull();
+    expect(container.querySelector('[data-node="test-plan"]')).toBeNull();
+    expect(container.querySelector('[data-node="tests"]')).toBeNull();
+    expect(container.querySelector('[data-node="merged"]')).toBeNull();
+  });
+
+  it('draws the complex chain for a FullFlow status envelope', () => {
+    const wsMock = createMockWebSocket();
+    vi.stubGlobal('WebSocket', vi.fn(() => wsMock.mockWebSocket));
+
+    const { container } = render(<FlowLabelHarness />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({
+          type: 'status',
+          data: { step: 'build', name: 'Test', labels: ['FullFlow'] },
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-node="test-plan"]')).not.toBeNull();
+    expect(container.querySelector('[data-node="tests"]')).not.toBeNull();
+    expect(container.querySelector('[data-node="merged"]')).not.toBeNull();
+  });
 });

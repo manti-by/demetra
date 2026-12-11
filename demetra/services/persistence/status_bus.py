@@ -87,6 +87,21 @@ def _decode_active_steps(raw: Any) -> list[str]:
     return [step for step in raw if isinstance(step, str)]
 
 
+def _decode_labels(raw: Any) -> list[str]:
+    """Coerce a published label list, dropping entries that are not labels.
+
+    Args:
+        raw: The value the payload carried under ``labels``.
+
+    Returns:
+        list[str]: The session flow labels, or an empty list when the value is
+            not a list.
+    """
+    if not isinstance(raw, list):
+        return []
+    return [label for label in raw if isinstance(label, str)]
+
+
 def _decode_revision(raw: Any) -> int:
     """Coerce a published revision, defaulting to zero when it is unusable.
 
@@ -125,6 +140,7 @@ def _decode_state(raw: Any) -> SessionState | None:
             is_chat=bool(raw.get("is_chat", False)),
             feedback_loops=_decode_feedback_loops(raw.get("feedback_loops")),
             active_steps=_decode_active_steps(raw.get("active_steps")),
+            labels=_decode_labels(raw.get("labels")),
             revision=_decode_revision(raw.get("revision")),
         )
     except (KeyError, TypeError, ValueError):

@@ -52,6 +52,7 @@ from demetra.services.persistence.database import (
     save_session,
     update_chat,
     update_session_active_steps,
+    update_session_labels,
     update_session_step,
 )
 from demetra.settings import DATABASE
@@ -591,6 +592,16 @@ class TestChatAPI:
         session = response.json()["session"]
         assert session["step"] == "build"
         assert session["active_steps"] == ["build", "tests"]
+
+    @pytest.mark.asyncio
+    async def test_detail_carries_the_session_labels(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_labels(task_id=chat.id, labels=["FastTrack"])
+
+        response = authenticated_client.get(f"/api/v1/chats/{chat.id}")
+
+        assert response.status_code == 200
+        session = response.json()["session"]
+        assert session["labels"] == ["FastTrack"]
 
     @pytest.mark.asyncio
     async def test_detail_is_user_scoped(self, cross_user_client: TestClient, chat: Chat):

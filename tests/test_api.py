@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi import WebSocket
@@ -17,6 +18,7 @@ from demetra.api.watcher import watcher_logs
 from demetra.app import app
 from demetra.library.models import SessionHistory, SessionState, ToolUsage, UserResponse
 from demetra.services.linear import create_linear_ticket
+from demetra.services.persistence.database import update_session_labels, upsert_pending_session
 from demetra.services.persistence.status_bus import deleted_session_state
 
 
@@ -1321,3 +1323,42 @@ class TestSessionHistoryEndpoint:
             assert data["history"][0]["tool_usage"] == [
                 {"name": "bash", "calls": 9, "succeeded": 9, "failed": 0, "duration_ms": 0}
             ]
+
+
+class TestSessionListLabels:
+    """Covers the flow verdict exposed by the session list payload."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("setup_test_db")
+    async def test_the_listed_session_carries_its_labels(self, authenticated_client: TestClient):
+        task_id = f"task-{uuid4().hex[:8]}"
+        await upsert_pending_session(
+            task_id=task_id,
+            session_id=f"session-{uuid4().hex[:8]}",
+            user_id="test_user_id",
+            name="MNT-343: Labels",
+        )
+        await update_session_labels(task_id=task_id, labels=["FastTrack"])
+
+        response = authenticated_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        session = next(row for row in response.json() if row["task_id"] == task_id)
+        assert session["labels"] == ["FastTrack"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("setup_test_db")
+    async def test_an_unlabelled_session_lists_an_empty_label_set(self, authenticated_client: TestClient):
+        task_id = f"task-{uuid4().hex[:8]}"
+        await upsert_pending_session(
+            task_id=task_id,
+            session_id=f"session-{uuid4().hex[:8]}",
+            user_id="test_user_id",
+            name="MNT-343: Unlabelled",
+        )
+
+        response = authenticated_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        session = next(row for row in response.json() if row["task_id"] == task_id)
+        assert session["labels"] == []

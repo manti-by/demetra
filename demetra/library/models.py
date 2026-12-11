@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from slugify import slugify
 
+from demetra.library.constants import FASTTRACK_LABEL
 from demetra.library.exceptions import AgentFailureError, EnvironmentConfigError
 from demetra.library.types import FeedbackLoops, OpenRouterConfig, WaitlistStatus
 
@@ -349,6 +350,19 @@ class Session:
     research_report: str | None = None
     test_plan: str | None = None
     test_plan_posted: bool = False
+    labels: list[str] = field(default_factory=list)
+
+    @property
+    def is_fasttrack(self) -> bool:
+        """Return whether the session runs the FastTrack flow.
+
+        A FastTrack session skips the test-plan and tests agents, so the plan
+        and build agents implement the change and its tests on their own.
+
+        Returns:
+            bool: True when the session carries the FastTrack label.
+        """
+        return any(label.casefold() == FASTTRACK_LABEL.casefold() for label in self.labels)
 
 
 @dataclass(frozen=True)
@@ -495,6 +509,7 @@ class SessionState:
     is_chat: bool = False
     feedback_loops: FeedbackLoops = field(default_factory=empty_feedback_loops)
     active_steps: list[str] = field(default_factory=list)
+    labels: list[str] = field(default_factory=list)
     revision: int = field(default=0, compare=False)
 
 
@@ -677,6 +692,8 @@ def settings_default(key: str) -> str | None:
             return OPENROUTER["api_key"]
         case "OPENROUTER_MODEL":
             return OPENROUTER["model"]
+        case "OPENROUTER_DECIDER_MODEL":
+            return OPENROUTER["decider_model"]
         case "OPENROUTER_BASE_URL":
             return OPENROUTER["base_url"]
 
@@ -901,6 +918,15 @@ class SessionEnvironment:
             str: The resolved region, ``us`` by default.
         """
         return self.get("CODERABBIT_REGION")
+
+    @property
+    def openrouter_decider_model(self) -> str:
+        """Return the OpenRouter model that decides the session flow.
+
+        Returns:
+            str: The resolved decider model.
+        """
+        return self.get("OPENROUTER_DECIDER_MODEL")
 
     @property
     def openrouter_config(self) -> OpenRouterConfig:

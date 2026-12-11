@@ -178,6 +178,8 @@ LINEAR: LinearConfig = {
     "feature_label_id": env_get_str("LINEAR_FEATURE_LABEL_ID", "242cd332-e78c-42db-acc2-34441db373ab"),
     "backend_label_id": env_get_str("LINEAR_BACKEND_LABEL_ID", ""),
     "frontend_label_id": env_get_str("LINEAR_FRONTEND_LABEL_ID", ""),
+    "fasttrack_label_id": env_get_str("LINEAR_FASTTRACK_LABEL_ID", ""),
+    "fullflow_label_id": env_get_str("LINEAR_FULLFLOW_LABEL_ID", ""),
     "states": {
         "prd": env_get_str("LINEAR_STATE_PRD_ID", "c2c0b1b6-3fe0-4e60-aa04-1a1ed834f0ed"),
         "todo": env_get_str("LINEAR_STATE_TODO_ID", "9f3c586f-640a-4f78-8170-90217270a0c5"),
@@ -262,6 +264,7 @@ JWT: JWTConfig = {
 OPENROUTER: OpenRouterConfig = {
     "api_key": env_get_str("OPENROUTER_API_KEY", None),
     "model": env_get_str("OPENROUTER_MODEL", "openai/gpt-oss-120b"),
+    "decider_model": env_get_str("OPENROUTER_DECIDER_MODEL", "openrouter/perplexity/pplx-decider-flash-v1.3"),
     "base_url": validate_llm_base_url(env_get_str("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")),
 }
 

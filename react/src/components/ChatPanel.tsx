@@ -252,6 +252,7 @@ export function ChatPanel({
   const isResearch = detail?.session?.is_research ?? false;
   const feedbackLoops = detail?.session?.feedback_loops ?? null;
   const activeSteps = detail?.session?.active_steps ?? null;
+  const labels = detail?.session?.labels ?? null;
   const isDraft = step === "draft";
   const canRerun = RERUN_STEPS.includes(step);
   const questionIds = new Set(
@@ -322,6 +323,7 @@ export function ChatPanel({
                 isResearch={isResearch}
                 isChat={detail.session?.is_chat ?? true}
                 feedbackLoops={feedbackLoops}
+                labels={labels}
               />
             </div>
 
@@ -454,6 +456,7 @@ export function ChatPanel({
             isResearch={isResearch}
             feedbackLoops={feedbackLoops}
             activeSteps={activeSteps}
+            labels={labels}
             onDeleteSession={onDeleteSession ? handleDeleteSession : undefined}
             onSessionStatus={onSessionStatus}
             onFlowStepClick={onFlowStepClick}

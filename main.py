@@ -47,6 +47,7 @@ from demetra.workflows.failure import (
     process_pr_failure,
     process_wiki_failure,
 )
+from demetra.workflows.fasttrack import resolve_fasttrack
 from demetra.workflows.notifications import notify_message
 from demetra.workflows.plan import run_plan_step
 from demetra.workflows.research import is_research_ticket, run_research_step
@@ -161,6 +162,8 @@ async def main(project_name: str, auto_mode: bool = True, plan_loop: bool = Fals
             is_success = True
             should_update_linear_status = False
             return 0
+
+        await resolve_fasttrack(context=context)
 
         if not context.session or not context.session.build_plan:
             if not await run_plan_step(context=context):

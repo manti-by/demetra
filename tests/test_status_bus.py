@@ -230,6 +230,66 @@ class TestDecodeActiveSteps:
         assert decode_status(payload) is None
 
 
+class TestSessionLabelsRoundTrip:
+    """Covers the flow verdict travelling over the status bus."""
+
+    def test_round_trips_the_labels(self):
+        state = SessionState(step="build", name="S", labels=["FastTrack"])
+
+        decoded = decode_status(encode_status(task_id="TASK-1", user_id="user-1", state=state))
+
+        assert decoded is not None
+        assert decoded[2].labels == ["FastTrack"]
+        assert decoded[2].step == "build"
+
+
+class TestDecodeLabels:
+    """Covers reading the flow verdict from an arbitrary publisher."""
+
+    def test_a_publisher_without_the_field_decodes_to_an_empty_set(self):
+        payload = json.dumps({"task_id": "TASK-1", "user_id": "user-1", "state": {"step": "build", "name": "S"}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].labels) == []
+        assert decoded[2].step == "build"
+
+    def test_a_null_labels_value_decodes_to_an_empty_set(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "labels": None}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].labels) == []
+
+    def test_a_non_list_labels_value_never_raises(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"step": "build", "labels": "FastTrack"}})
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert list(decoded[2].labels) == []
+
+    def test_unusable_entries_are_dropped_from_the_list(self):
+        payload = json.dumps(
+            {
+                "task_id": "TASK-1",
+                "state": {"step": "build", "labels": ["FastTrack", None, 3, {"a": 1}, "FullFlow"]},
+            }
+        )
+
+        decoded = decode_status(payload)
+
+        assert decoded is not None
+        assert decoded[2].labels == ["FastTrack", "FullFlow"]
+
+    def test_a_state_without_a_step_is_still_discarded(self):
+        payload = json.dumps({"task_id": "TASK-1", "state": {"labels": ["FastTrack"]}})
+
+        assert decode_status(payload) is None
+
+
 class TestConnectionTimeouts:
     def test_the_publisher_client_bounds_both_socket_operations(self):
         kwargs = connection.connection_pool.connection_kwargs

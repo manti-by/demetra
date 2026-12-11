@@ -1,4 +1,5 @@
 from demetra.services.linear.graphql import get_query, graphql_request
+from demetra.services.linear.labels import LinearLabel, fetch_team_labels, resolve_label_id
 from demetra.services.linear.mirror import (
     extract_comment_rows,
     extract_comment_threads,
@@ -10,6 +11,7 @@ from demetra.services.linear.mirror import (
     store_linear_issue,
 )
 from demetra.services.linear.mutations import (
+    add_issue_label,
     create_issue_relation,
     create_linear_ticket,
     create_research_ticket,
@@ -36,8 +38,10 @@ from demetra.settings import LINEAR
 
 __all__ = [
     "LINEAR",
+    "LinearLabel",
     "LinearState",
     "SyncReport",
+    "add_issue_label",
     "create_issue_relation",
     "create_linear_ticket",
     "create_research_ticket",
@@ -49,6 +53,7 @@ __all__ = [
     "fetch_issue_comments",
     "fetch_linear_project_id",
     "fetch_project_issues",
+    "fetch_team_labels",
     "fetch_team_states",
     "get_connection",
     "get_issue_ids_by_state",
@@ -64,6 +69,7 @@ __all__ = [
     "post_comment",
     "print_message",
     "record_linear_comment",
+    "resolve_label_id",
     "resolve_state_id",
     "store_linear_issue",
     "sync_cli",
