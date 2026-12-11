@@ -24,6 +24,7 @@ TERMINATION_POLL_INTERVAL = 0.05
 TERMINATION_QUIESCE_ROUNDS = 3
 TERMINATION_REAP_TIMEOUT = 1.0
 DESCENDANT_DISCOVERY_INITIAL_INTERVAL = 0.01
+DESCENDANT_SNAPSHOT_INTERVAL = 1.0
 DESCENDANT_REAP_MAX_INTERVAL = 1.0
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -781,8 +782,10 @@ def _start_call_descendant_tracker(process: asyncio.subprocess.Process) -> _Call
 def _read_proc_child_pids(pid: int) -> list[int] | None:
     """Return ``pid``'s direct children from ``/proc``, or None when unavailable.
 
-    The per-pid ``children`` file costs one read, unlike a full process-table
-    scan, so the watcher can poll a running tree without delaying a snapshot.
+    Every thread is read: a child forked by a worker thread is listed under
+    that thread's ``children`` file, not the leader's. Each file costs one
+    read, unlike a full process-table scan, so the watcher can poll a running
+    tree without delaying a snapshot.
 
     Args:
         pid: The process whose children are read.
@@ -790,14 +793,21 @@ def _read_proc_child_pids(pid: int) -> list[int] | None:
     Returns:
         list[int] | None: The child pids, or None when ``/proc`` does not expose them.
     """
+    task_dir = Path(f"/proc/{pid}/task")
     try:
-        payload = Path(f"/proc/{pid}/task/{pid}/children").read_text(encoding="utf-8", errors="replace")
+        thread_ids = [entry.name for entry in task_dir.iterdir() if entry.name.isdigit()]
     except OSError:
         return None
-    try:
-        return [int(token) for token in payload.split()]
-    except ValueError:
+    if not thread_ids:
         return None
+    child_pids: list[int] = []
+    for thread_id in thread_ids:
+        try:
+            payload = (task_dir / thread_id / "children").read_text(encoding="utf-8", errors="replace")
+            child_pids.extend(int(token) for token in payload.split())
+        except (OSError, ValueError):
+            continue
+    return child_pids
 
 
 def _walk_call_descendants(tracker: _CallDescendantTracker) -> None:
@@ -805,8 +815,12 @@ def _walk_call_descendants(tracker: _CallDescendantTracker) -> None:
 
     This is the watcher's cheap poll: a short-lived parent can exit long before
     a full process-table scan finishes, but each children file answers in one
-    read, so the running tree is followed at a fine interval.
+    read, so the running tree is followed at a fine interval. Without ``/proc``
+    there are no children files, so the process-table snapshot runs instead.
     """
+    if not Path("/proc").is_dir():
+        _snapshot_call_descendants(tracker=tracker)
+        return
     pending: list[int] = []
     if tracker.process.returncode is None:
         observed_root_identity = _read_process_identity(pid=tracker.root_pid)
@@ -887,13 +901,23 @@ def _snapshot_call_descendants(tracker: _CallDescendantTracker) -> None:
 
 
 async def _watch_call_descendants(tracker: _CallDescendantTracker) -> None:
-    """Periodically poll descendants of ``tracker.process`` while it runs."""
+    """Periodically poll descendants of ``tracker.process`` while it runs.
+
+    The ancestry walk runs every poll so a short-lived intermediate process is
+    followed at a fine interval. The full snapshot still runs periodically:
+    only a process-table scan can find a process that reparented into a
+    recorded detached group between polls.
+    """
     interval = DESCENDANT_DISCOVERY_INITIAL_INTERVAL
+    next_snapshot = time.monotonic() + DESCENDANT_SNAPSHOT_INTERVAL
     while tracker.process.returncode is None:
         await asyncio.sleep(interval)
         if tracker.process.returncode is not None:
             return
         _walk_call_descendants(tracker=tracker)
+        if time.monotonic() >= next_snapshot:
+            _snapshot_call_descendants(tracker=tracker)
+            next_snapshot = time.monotonic() + DESCENDANT_SNAPSHOT_INTERVAL
         interval = TERMINATION_POLL_INTERVAL
 
 

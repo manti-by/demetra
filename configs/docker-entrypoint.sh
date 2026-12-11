@@ -6,17 +6,34 @@ export HOME=/home/demetra
 # The image stages the OpenCode agent definitions and skills in /opt because
 # /home/demetra is a persistent volume that shadows anything baked into it.
 # Copy them into the config on every start so the volume never serves a stale
-# revision.
-for kind in agents skills; do
-    source_dir=/opt/demetra/opencode/$kind
-    target_dir=/home/demetra/.config/opencode/$kind
-    [ -d "$source_dir" ] || continue
-    mkdir -p "$target_dir"
-    cp -a "$source_dir"/. "$target_dir"/
-    if [ "$(id -u)" = "0" ]; then
-        chown -R demetra:demetra "$target_dir"
-    fi
-done
+# revision. Every replica shares that volume, so the copies are serialized
+# through a lock file: the kernel drops the lock when a container dies, and the
+# file is opened read-only so it does not matter which user created it.
+copy_opencode_assets() {
+    for kind in agents skills; do
+        source_dir=/opt/demetra/opencode/$kind
+        target_dir=/home/demetra/.config/opencode/$kind
+        [ -d "$source_dir" ] || continue
+        mkdir -p "$target_dir"
+        cp -a "$source_dir"/. "$target_dir"/
+        if [ "$(id -u)" = "0" ]; then
+            chown -R demetra:demetra "$target_dir"
+        fi
+    done
+}
+
+opencode_config_dir=/home/demetra/.config/opencode
+lock_file=$opencode_config_dir/.entrypoint.lock
+mkdir -p "$opencode_config_dir"
+: >> "$lock_file" 2>/dev/null || true
+if command -v flock >/dev/null 2>&1 && [ -r "$lock_file" ]; then
+    (
+        flock -w 60 9 || true
+        copy_opencode_assets
+    ) 9<"$lock_file"
+else
+    copy_opencode_assets
+fi
 
 providers_config=/home/demetra/.config/opencode/providers.json
 opencode_config=/home/demetra/.config/opencode/opencode.json
