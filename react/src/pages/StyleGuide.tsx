@@ -97,17 +97,42 @@ const MOCK_TOOL_USAGE: SessionToolUsage[] = [
 const BUILD_STEP_VARIANTS: { label: string; step: string | null }[] = [
   { label: "No step yet", step: null },
   { label: "initial", step: "initial" },
-  { label: "plan", step: "plan" },
-  { label: "awaiting_input → plan node", step: "awaiting_input" },
-  { label: "build", step: "build" },
+  { label: "plan → Plan cell", step: "plan" },
+  { label: "awaiting_input → Plan cell", step: "awaiting_input" },
+  { label: "test_plan → Test Plan cell", step: "test_plan" },
+  { label: "build → Build cell", step: "build" },
+  { label: "tests → Tests cell", step: "tests" },
   { label: "validate", step: "validate" },
   { label: "review", step: "review" },
   { label: "lint", step: "lint" },
   { label: "test", step: "test" },
   { label: "wiki / push → github node", step: "wiki" },
-  { label: "completed → whole chain done", step: "completed" },
+  { label: "completed → github done, merged pending", step: "completed" },
   { label: "merged → whole chain done", step: "merged" },
   { label: "failed → whole chain greyed", step: "failed" },
+];
+
+const CONCURRENT_AGENT_VARIANTS: { label: string; step: string; activeSteps: string[] }[] = [
+  {
+    label: "Build and tests agents — one chip each",
+    step: "build",
+    activeSteps: ["build", "tests"],
+  },
+  {
+    label: "Two validate agents — duplicate chips",
+    step: "validate",
+    activeSteps: ["validate", "validate"],
+  },
+  {
+    label: "Three review agents — one per model",
+    step: "review",
+    activeSteps: ["review", "review", "review"],
+  },
+  {
+    label: "Test plan running — plan finished",
+    step: "test_plan",
+    activeSteps: ["test_plan"],
+  },
 ];
 
 const RESEARCH_STEP_VARIANTS: { label: string; step: string | null }[] = [
@@ -417,8 +442,11 @@ const hello = "world";`}</pre>
         <h2 className="sg-section-title">Session State Flow</h2>
         <p className="sg-section-desc">
           Live <code>SessionStateFlow</code> above the log console. Node states are <code>done</code> /
-          <code> active</code> / <code> upcoming</code>; a step that ends the flow completes every node so
-          nothing blinks on <code>completed</code>. Feedback brackets return to <code>build</code>, read
+          <code> active</code> / <code> upcoming</code>; a terminal step (<code>merged</code>) completes
+          every node, while <code>completed</code> finishes the GitHub node and leaves Merged pending.
+          The plan and build stages hold two parallel agents — Plan with Test Plan, Build with Tests —
+          joined by a connector, and the Test Plan cell feeds the Tests cell through a drawn edge.
+          Feedback brackets return to <code>build</code>, read
           dashed while no loop happened, blink while the workflow is running, and stay bright without
           blinking once it finishes or waits for input — the counts are restored from session history,
           so a finished or reloaded session keeps its loops.
@@ -432,6 +460,24 @@ const hello = "world";`}</pre>
               <SessionStateFlow step={variant.step} />
             </div>
           ))}
+        </div>
+
+        <h3 className="sg-h3">Concurrent agents</h3>
+        <p className="sg-section-desc">
+          <code>active_steps</code> carries every agent step running at the same time; one chip is drawn
+          per entry, duplicates included. The last cell renders the flag-off simple chain for comparison.
+        </p>
+        <div className="sg-flow-grid">
+          {CONCURRENT_AGENT_VARIANTS.map((variant) => (
+            <div className="sg-flow-cell" key={variant.label}>
+              <span className="sg-flow-caption">{variant.label}</span>
+              <SessionStateFlow step={variant.step} activeSteps={variant.activeSteps} />
+            </div>
+          ))}
+          <div className="sg-flow-cell">
+            <span className="sg-flow-caption">Flag off — simple chain</span>
+            <SessionStateFlow step="build" concurrent={false} />
+          </div>
         </div>
 
         <h3 className="sg-h3">Research chain steps</h3>

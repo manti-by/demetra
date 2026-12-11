@@ -34,6 +34,7 @@ from demetra.services.persistence.database import (
     reset_review_attempts,
     reset_run_attempts,
     save_session,
+    update_session_active_steps,
     update_session_is_research,
     update_session_step,
     update_session_step_with_history,
@@ -832,6 +833,62 @@ class TestGetSessionState:
 
         result = await get_session_state(task_id=db_task_id, user_id="other-user")
         assert result is None
+
+
+class TestSessionStateActiveSteps:
+    """Covers the concurrent agent steps carried by the session status."""
+
+    @pytest.mark.asyncio
+    async def test_the_read_snapshot_agrees_with_the_published_active_agents(self, db_task_id: str, db_session_id: str):
+        await upsert_pending_session(
+            task_id=db_task_id,
+            session_id=db_session_id,
+            user_id="owner-user",
+            name="Owner Session",
+        )
+        await update_session_step(task_id=db_task_id, step="build")
+        await update_session_active_steps(task_id=db_task_id, active_steps=["build", "tests"])
+
+        state = await get_session_state(task_id=db_task_id)
+
+        assert state is not None
+        assert state.step == "build"
+        assert state.active_steps == ["build", "tests"]
+
+    @pytest.mark.asyncio
+    async def test_the_read_snapshot_stays_user_scoped(self, db_task_id: str, db_session_id: str):
+        await upsert_pending_session(
+            task_id=db_task_id,
+            session_id=db_session_id,
+            user_id="owner-user",
+            name="Owner Session",
+        )
+        await update_session_step(task_id=db_task_id, step="build")
+        await update_session_active_steps(task_id=db_task_id, active_steps=["build", "tests"])
+
+        assert await get_session_state(task_id=db_task_id, user_id="other-user") is None
+
+    @pytest.mark.asyncio
+    async def test_a_later_step_write_clears_the_concurrent_agents(self, db_task_id: str, db_session_id: str):
+        await create_session(db_task_id, db_session_id)
+        await update_session_step(task_id=db_task_id, step="build")
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_publish:
+            await update_session_active_steps(task_id=db_task_id, active_steps=["build", "tests"])
+            await update_session_step(task_id=db_task_id, step="validate")
+
+        published = [call.kwargs["state"] for call in mock_publish.await_args_list]
+        assert len(published) == 2
+        assert published[0].active_steps == ["build", "tests"]
+        assert published[1].step == "validate"
+        assert list(published[1].active_steps) == []
+
+        state = await get_session_state(task_id=db_task_id)
+        assert state is not None
+        assert state.step == "validate"
+        assert list(state.active_steps) == []
 
 
 class TestUpdateSessionIsResearch:

@@ -690,6 +690,90 @@
   letter-spacing: 0.04em;
 }
 
+.session-flow-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+@media (min-width: 769px) {
+  .session-flow-track.concurrent {
+    align-items: flex-start;
+  }
+
+  .session-flow-track.concurrent .session-flow-separator {
+    margin-top: 0.6rem;
+  }
+}
+
+.session-flow-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.session-flow-cell + .session-flow-cell::before {
+  content: "";
+  position: absolute;
+  top: -0.35rem;
+  left: 50%;
+  width: 1px;
+  height: 0.35rem;
+  background: var(--color-border);
+}
+
+.session-flow-agents {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  min-height: 0.4rem;
+}
+
+.session-flow-agent {
+  width: 0.35rem;
+  height: 0.35rem;
+  border-radius: 50%;
+  animation: session-flow-blink 1s ease-in-out infinite;
+}
+
+.session-flow-agent.tone-warning {
+  background: var(--color-warning);
+}
+
+.session-flow-agent.tone-accent {
+  background: var(--color-accent);
+}
+
+.session-flow-agent.tone-success {
+  background: var(--color-success);
+}
+
+.session-flow-edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.session-flow-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  color: var(--color-border);
+}
+
+.session-flow-edge path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
 @keyframes session-flow-blink {
   0%,
   100% {
@@ -712,7 +796,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .session-flow-node.active,
-  .session-flow-loop.active {
+  .session-flow-loop.active,
+  .session-flow-agent {
     animation: none;
   }
 }
@@ -2044,6 +2129,24 @@ textarea:focus:not(:focus-visible) {
     justify-content: center;
     width: 100%;
     min-height: 30px;
+  }
+
+  .session-flow-stage {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  .session-flow-cell {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .session-flow-cell + .session-flow-cell::before {
+    top: 50%;
+    left: -0.5rem;
+    width: 0.5rem;
+    height: 1px;
   }
 
   .session-flow-separator {

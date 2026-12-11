@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from demetra.library.exceptions import BuildError
+from demetra.services.persistence.database import update_session_step, upsert_pending_session
 from demetra.workflows.validate import run_validate_agent
 
 
@@ -56,3 +57,35 @@ class TestWorkflowValidate:
         result = await run_validate_agent(target_path, "build plan")
 
         assert result == "Plan step 2: Wire tests — not implemented (no corresponding change in diff)"
+
+
+class TestValidateActiveSteps:
+    """Covers the validate agent advertising itself while it runs."""
+
+    @pytest.mark.asyncio
+    async def test_the_run_advertises_one_validate_entry_and_clears_it(
+        self, faker, db_task_id: str, db_session_id: str
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, user_id="owner-user")
+        await update_session_step(task_id=db_task_id, step="validate")
+        target_path = Path(f"/tmp/{faker.slug()}")
+        in_flight: list[list[str]] = []
+
+        with (
+            patch("demetra.workflows.validate.opencode_validate_agent", new_callable=AsyncMock) as mock_agent,
+            patch(
+                "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+            ) as mock_publish,
+        ):
+
+            async def validate(**kwargs):
+                in_flight.append(list(mock_publish.await_args.kwargs["state"].active_steps))
+                return (0, "", "")
+
+            mock_agent.side_effect = validate
+
+            await run_validate_agent(target_path, "build plan", task_id=db_task_id)
+
+        assert in_flight == [["validate"]]
+        assert mock_publish.await_args.kwargs["state"].step == "validate"
+        assert list(mock_publish.await_args.kwargs["state"].active_steps) == []

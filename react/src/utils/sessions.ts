@@ -25,6 +25,15 @@ export const sameFeedbackLoops = (
   (left?.review ?? 0) === (right?.review ?? 0) &&
   (left?.test ?? 0) === (right?.test ?? 0);
 
+// The concurrently active agent steps, in publish order, so a session is only
+// considered unchanged when the same agents still run.
+export const sameActiveSteps = (
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): boolean =>
+  (left?.length ?? 0) === (right?.length ?? 0) &&
+  (left ?? []).every((step, index) => step === (right ?? [])[index]);
+
 export const sameSessions = (left: Session[], right: Session[]): boolean =>
   left.length === right.length &&
   left.every(

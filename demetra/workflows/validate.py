@@ -5,6 +5,7 @@ from pathlib import Path
 from demetra.library.exceptions import BuildError
 from demetra.library.models import SessionEnvironment
 from demetra.services.agents.opencode import agent_failure_error, capture_agent_session, opencode_validate_agent
+from demetra.services.persistence.database import update_session_active_steps
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import NO_ISSUE_TOKENS_CASE
 
@@ -26,7 +27,10 @@ async def run_validate_agent(
     Invokes the read-only validate agent against the staged diff and the build
     plan, dropping no-issue lines and blank output. An empty result means every
     plan step has a corresponding change in the diff. Each run's session is
-    attributed to the ``validate`` step.
+    attributed to the ``validate`` step. When a task id is supplied, the run is
+    advertised as the single active agent step for its stage so the session
+    diagram shows the validate agent while it works; the set is cleared when the
+    run ends, including when it fails.
 
     Args:
         target_path: Directory to run the validate agent in.
@@ -48,30 +52,36 @@ async def run_validate_agent(
     print_message(message="Running VALIDATE agent", style="heading")
 
     invoked_at = int(time.time() * 1000)
-    exit_code, stdout, stderr = await opencode_validate_agent(
-        target_path=target_path,
-        build_plan=build_plan,
-        task_title=task_title,
-        project_id=project_id,
-        environment=environment,
-    )
-    if exit_code != 0:
-        raise agent_failure_error(
-            agent="validate-agent",
-            exit_code=exit_code,
-            stdout=stdout,
-            stderr=stderr,
-            fallback=BuildError,
+    if task_id is not None:
+        await update_session_active_steps(task_id=task_id, active_steps=["validate"])
+    try:
+        exit_code, stdout, stderr = await opencode_validate_agent(
+            target_path=target_path,
+            build_plan=build_plan,
+            task_title=task_title,
+            project_id=project_id,
+            environment=environment,
         )
+        if exit_code != 0:
+            raise agent_failure_error(
+                agent="validate-agent",
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                fallback=BuildError,
+            )
 
-    await capture_agent_session(
-        task_id=task_id,
-        step="validate",
-        target_path=target_path,
-        task_title=task_title,
-        environment=environment,
-        invoked_at=invoked_at,
-    )
+        await capture_agent_session(
+            task_id=task_id,
+            step="validate",
+            target_path=target_path,
+            task_title=task_title,
+            environment=environment,
+            invoked_at=invoked_at,
+        )
+    finally:
+        if task_id is not None:
+            await update_session_active_steps(task_id=task_id, active_steps=[])
 
     parts: list[str] = []
     for line in stdout.splitlines():

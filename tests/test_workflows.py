@@ -30,11 +30,17 @@ from demetra.library.models import (
     Session,
     SessionEnvironment,
     SessionHistory,
+    SessionState,
     TokenUsage,
 )
 from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS, RESEARCH_HEADER_STRING
 from demetra.services.linear.states import LinearState
 from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS
+from demetra.services.persistence.database import (
+    get_session_state,
+    update_session_step,
+    upsert_pending_session,
+)
 from demetra.services.runtime.plan_file import plan_file_path
 from demetra.services.vcs.git import (
     git_add_all,
@@ -2336,6 +2342,230 @@ class TestPrimarySessionPromotion:
             await run_feature_and_tests_agents(context=context, build_plan="plan", is_first_build=True)
 
         mock_promote.assert_awaited_once_with(task_id=context.task.id, session_id="ses_fork")
+
+
+class TestConcurrentAgentStatus:
+    """Covers the active-agent steps the concurrent workflows publish."""
+
+    def make_context(self, faker, *, test_plan: str | None = "plan") -> Context:
+        return Context(
+            project=Project(
+                id=str(uuid4()),
+                user_id=str(uuid4()),
+                linear_project_id=str(uuid4()),
+                name="demetra",
+                state="active",
+                repository_url="https://github.com/test/demetra",
+                repository_name="demetra",
+                repository_owner="test",
+                local_path=Path(f"/tmp/{faker.slug()}"),
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+            auto_mode=True,
+            task=LinearTask(
+                id=str(uuid4()),
+                identifier="MNT-123",
+                title=faker.sentence(),
+                description=faker.text(),
+                priority=1,
+                created_at=datetime.now().isoformat(),
+            ),
+            branch_name="feature/test",
+            worktree_path=Path(f"/tmp/{faker.slug()}"),
+            session=Session(
+                task_id="TASK-1",
+                session_id="ses_primary",
+                build_plan="plan",
+                posted_to_linear=False,
+                step="build",
+                test_plan=test_plan,
+                created_at=datetime.now().isoformat(),
+                updated_at=datetime.now().isoformat(),
+            ),
+        )
+
+    @pytest.fixture
+    def mock_build_agent(self):
+        with patch("demetra.workflows.build.opencode_build_agent", new_callable=AsyncMock) as m:
+            m.return_value = (0, "", "")
+            yield m
+
+    @pytest.fixture
+    def mock_tests_agent(self):
+        with patch("demetra.workflows.build.opencode_tests_agent", new_callable=AsyncMock) as m:
+            m.return_value = (0, "", "")
+            yield m
+
+    @pytest.fixture
+    def mock_status_publish(self):
+        with patch("demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock) as m:
+            yield m
+
+    @pytest.fixture
+    def mock_promote_session(self):
+        with (
+            patch("demetra.workflows.build.promote_agent_session", new_callable=AsyncMock),
+            patch(
+                "demetra.workflows.build.get_primary_agent_session_origin_step",
+                new_callable=AsyncMock,
+                return_value="plan",
+            ),
+        ):
+            yield
+
+    @staticmethod
+    def published_states(mock_status_publish) -> list[SessionState]:
+        return [call.kwargs["state"] for call in mock_status_publish.await_args_list]
+
+    async def _seed_build_session(self, context: Context) -> None:
+        await upsert_pending_session(
+            task_id=context.task.id,
+            session_id="ses_primary",
+            user_id="owner-user",
+            name="Concurrent build",
+        )
+        await update_session_step(task_id=context.task.id, step="build")
+
+    @pytest.mark.asyncio
+    async def test_the_concurrent_run_publishes_both_agents_and_clears_them(
+        self,
+        faker,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_promote_session,
+    ):
+        context = self.make_context(faker)
+        await self._seed_build_session(context)
+        in_flight: list[list[str]] = []
+
+        async def build(**kwargs):
+            in_flight.append(list(mock_status.await_args.kwargs["state"].active_steps))
+            return (0, "", "")
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_status:
+            mock_build_agent.side_effect = build
+            await run_feature_and_tests_agents(context=context, build_plan="plan", is_first_build=True)
+
+        assert in_flight == [["build", "tests"]]
+        published = self.published_states(mock_status)
+        assert published, "the concurrent build published no session status"
+        assert published[0].step == "build"
+        assert published[0].active_steps == ["build", "tests"]
+        assert published[-1].step == "build"
+        assert list(published[-1].active_steps) == []
+        assert not any("tests" in state.active_steps for state in published[1:])
+
+    @pytest.mark.asyncio
+    async def test_a_run_without_a_test_plan_never_advertises_the_tests_agent(
+        self,
+        faker,
+        mock_build_agent,
+        mock_tests_agent,
+        mock_promote_session,
+    ):
+        context = self.make_context(faker, test_plan=None)
+        await self._seed_build_session(context)
+
+        with patch(
+            "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+        ) as mock_status:
+            await run_feature_and_tests_agents(context=context, build_plan="plan", is_first_build=True)
+
+        mock_tests_agent.assert_not_awaited()
+        published = self.published_states(mock_status)
+        assert not any("tests" in state.active_steps for state in published)
+        assert all(state.active_steps in ([], ["build"]) for state in published)
+
+        state = await get_session_state(task_id=context.task.id)
+        assert state is not None
+        assert state.step == "build"
+        assert list(state.active_steps) == []
+
+    @pytest.mark.asyncio
+    async def test_two_review_models_publish_two_entries_and_clear_them(
+        self, faker, mock_status_publish, db_task_id: str, db_session_id: str
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, user_id="owner-user")
+        await update_session_step(task_id=db_task_id, step="review")
+        environment = SessionEnvironment(
+            project_environment={"OPENCODE_REVIEW_MODELS": "project/a,project/b"},
+            user_environment={},
+        )
+        in_flight: list[list[str]] = []
+
+        async def review(**kwargs):
+            in_flight.append(list(mock_status_publish.await_args.kwargs["state"].active_steps))
+            return (0, "Raw review output from agent.", "")
+
+        with (
+            patch("demetra.workflows.review.opencode_review_agent", new_callable=AsyncMock) as mock_review,
+            patch("demetra.workflows.review.summarize_review", new_callable=AsyncMock, return_value=[]),
+            patch("demetra.workflows.review.should_run_coderabbit", return_value=False),
+        ):
+            mock_review.side_effect = review
+            await run_review_agents(Path(f"/tmp/{faker.slug()}"), task_id=db_task_id, environment=environment)
+
+        assert in_flight == [["review", "review"], ["review", "review"]]
+        assert list(mock_status_publish.await_args.kwargs["state"].active_steps) == []
+
+    @pytest.mark.asyncio
+    async def test_a_single_review_model_publishes_one_entry(
+        self, faker, mock_status_publish, db_task_id: str, db_session_id: str
+    ):
+        await upsert_pending_session(task_id=db_task_id, session_id=db_session_id, user_id="owner-user")
+        await update_session_step(task_id=db_task_id, step="review")
+        environment = SessionEnvironment(
+            project_environment={"OPENCODE_REVIEW_MODELS": "project/a"},
+            user_environment={},
+        )
+        in_flight: list[list[str]] = []
+
+        async def review(**kwargs):
+            in_flight.append(list(mock_status_publish.await_args.kwargs["state"].active_steps))
+            return (0, "Raw review output from agent.", "")
+
+        with (
+            patch("demetra.workflows.review.opencode_review_agent", new_callable=AsyncMock) as mock_review,
+            patch("demetra.workflows.review.summarize_review", new_callable=AsyncMock, return_value=[]),
+            patch("demetra.workflows.review.should_run_coderabbit", return_value=False),
+        ):
+            mock_review.side_effect = review
+            await run_review_agents(Path(f"/tmp/{faker.slug()}"), task_id=db_task_id, environment=environment)
+
+        assert in_flight == [["review"]]
+        assert list(mock_status_publish.await_args.kwargs["state"].active_steps) == []
+
+    @pytest.mark.asyncio
+    async def test_the_fix_pass_stays_a_single_build_mapped_step(self, faker):
+        context = self.make_context(faker)
+        await self._seed_build_session(context)
+        lint_result = LintTestResult(has_errors=True, errors="assert 1 == 2", ran_pytest=True)
+        passing = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
+
+        with (
+            patch("demetra.workflows.build.run_lint_and_test", new_callable=AsyncMock) as mock_lint,
+            patch("demetra.workflows.build.opencode_build_fix_agent", new_callable=AsyncMock) as mock_fix,
+            patch("demetra.workflows.build.opencode_tests_fix_agent", new_callable=AsyncMock) as mock_tests_fix,
+            patch("demetra.workflows.build.is_package_installed", new_callable=AsyncMock, return_value=True),
+            patch.dict("demetra.workflows.build.FEATURES", {"is_pytest_enabled": True}),
+            patch(
+                "demetra.services.persistence.database.publish_session_status", new_callable=AsyncMock
+            ) as mock_status,
+        ):
+            mock_lint.side_effect = [lint_result, passing]
+            mock_fix.return_value = (0, "", "")
+
+            assert await run_build_fix_pass(context=context) is True
+
+        mock_tests_fix.assert_not_awaited()
+        published = self.published_states(mock_status)
+        assert published, "the fix pass published no session status"
+        assert all(len(state.active_steps) <= 1 for state in published)
+        assert not any("tests" in state.active_steps for state in published)
+        assert published[-1].step == "fix"
 
 
 class TestContextCompaction:

@@ -8,6 +8,7 @@ from demetra.library.types import CodeRabbitFinding
 from demetra.services.agents.coderabbit import coderabbit_review_agent, format_findings_for_review
 from demetra.services.agents.opencode import capture_agent_session, opencode_review_agent
 from demetra.services.llm.openrouter import summarize_review
+from demetra.services.persistence.database import update_session_active_steps
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import NO_ISSUE_TOKENS_CASE
 from demetra.settings import CODERABBIT, FEATURES, OPENCODE
@@ -148,6 +149,10 @@ async def run_review_agents(
     keeps its own propagation and cancels only the remaining OpenCode reviews
     (and the CodeRabbit one).
 
+    When a task id is supplied, the round advertises one review entry per
+    concurrently running reviewer (CodeRabbit included) so the session diagram
+    can draw every active agent; the set is cleared when the round ends.
+
     Args:
         target_path: Directory to run the reviews in.
         task_id: Optional task id used to record each review invocation.
@@ -180,55 +185,67 @@ async def run_review_agents(
         )
         for model, title in zip(models, titles, strict=True)
     ]
-    tasks = [asyncio.ensure_future(agent) for agent in review_agents]
-    coderabbit_task = None
-    if should_run_coderabbit(round_index=round_index, environment=environment):
-        coderabbit_task = asyncio.ensure_future(
-            _run_coderabbit_review(target_path=target_path, project_id=project_id, environment=environment)
-        )
+    runs_coderabbit = should_run_coderabbit(round_index=round_index, environment=environment)
     results: list[tuple[int, str, str]] = []
     coderabbit_findings: list[CodeRabbitFinding] = []
     failure: BaseException | None = None
-    if tasks:
-        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-
-        for task in tasks:
-            if task.cancelled():
-                continue
-            exception = task.exception()
-            if exception is not None:
-                if failure is None:
-                    failure = exception
-                continue
-            results.append(task.result())
-
-    if coderabbit_task is not None:
-        if failure is not None:
-            coderabbit_task.cancel()
-            await asyncio.gather(coderabbit_task, return_exceptions=True)
-        else:
-            outcome = (await asyncio.gather(coderabbit_task, return_exceptions=True))[0]
-            if isinstance(outcome, BaseException):
-                logger.warning(f"CodeRabbit review failed: {outcome}")
-            else:
-                exit_code, findings, stderr = outcome
-                if exit_code != 0:
-                    logger.warning(f"CodeRabbit review incomplete (exit code {exit_code}): {stderr.strip()[:500]}")
-                else:
-                    coderabbit_findings = findings
-
-    for title in titles:
-        await capture_agent_session(
-            task_id=task_id,
-            step="review",
-            target_path=target_path,
-            task_title=title,
-            environment=environment,
-            invoked_at=invoked_at,
+    if task_id is not None:
+        # Every reviewer runs at the same time, so the session advertises one
+        # review entry per agent until the round ends: the diagram draws one
+        # chip per concurrently active agent.
+        await update_session_active_steps(
+            task_id=task_id, active_steps=["review"] * (len(models) + (1 if runs_coderabbit else 0))
         )
+    try:
+        tasks = [asyncio.ensure_future(agent) for agent in review_agents]
+        coderabbit_task = None
+        if runs_coderabbit:
+            coderabbit_task = asyncio.ensure_future(
+                _run_coderabbit_review(target_path=target_path, project_id=project_id, environment=environment)
+            )
+        if tasks:
+            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+            for task in tasks:
+                if task.cancelled():
+                    continue
+                exception = task.exception()
+                if exception is not None:
+                    if failure is None:
+                        failure = exception
+                    continue
+                results.append(task.result())
+
+        if coderabbit_task is not None:
+            if failure is not None:
+                coderabbit_task.cancel()
+                await asyncio.gather(coderabbit_task, return_exceptions=True)
+            else:
+                outcome = (await asyncio.gather(coderabbit_task, return_exceptions=True))[0]
+                if isinstance(outcome, BaseException):
+                    logger.warning(f"CodeRabbit review failed: {outcome}")
+                else:
+                    exit_code, findings, stderr = outcome
+                    if exit_code != 0:
+                        logger.warning(f"CodeRabbit review incomplete (exit code {exit_code}): {stderr.strip()[:500]}")
+                    else:
+                        coderabbit_findings = findings
+
+        for title in titles:
+            await capture_agent_session(
+                task_id=task_id,
+                step="review",
+                target_path=target_path,
+                task_title=title,
+                environment=environment,
+                invoked_at=invoked_at,
+            )
+    finally:
+        if task_id is not None:
+            await update_session_active_steps(task_id=task_id, active_steps=[])
 
     if failure is not None:
         raise failure

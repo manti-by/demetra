@@ -11,6 +11,7 @@ from demetra.library.models import (
     Project,
     Session,
     SessionHistory,
+    SessionState,
     StepType,
     is_sensitive_key,
 )
@@ -104,6 +105,36 @@ class TestModels:
     def test_linear_issue_default_messages_is_empty_list(self, linear_task: LinearTask):
         assert linear_task.messages == []
         assert linear_task.message_bodies == []
+
+
+class TestSessionStateActiveSteps:
+    """Covers the set of agent steps a session can run at the same time."""
+
+    def test_a_status_carries_two_active_agent_steps(self):
+        state = SessionState(step="build", name="S", active_steps=["build", "tests"])
+
+        assert state.active_steps == ["build", "tests"]
+        assert "build" in state.active_steps
+        assert "tests" in state.active_steps
+        assert state.step == "build"
+
+    def test_the_active_steps_default_to_an_empty_set(self):
+        state = SessionState(step="build", name="S")
+
+        assert list(state.active_steps) == []
+        assert state.step == "build"
+
+    def test_a_change_limited_to_the_active_steps_is_a_real_change(self):
+        concurrent = SessionState(step="build", name="S", active_steps=["build", "tests"])
+        single = SessionState(step="build", name="S", active_steps=["build"])
+
+        assert concurrent != single
+
+    def test_the_revision_stays_out_of_equality(self):
+        first = SessionState(step="build", name="S", active_steps=["build", "tests"], revision=1)
+        second = SessionState(step="build", name="S", active_steps=["build", "tests"], revision=2)
+
+        assert first == second
 
 
 class TestEnvironment:

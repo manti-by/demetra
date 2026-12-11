@@ -62,7 +62,9 @@ async def list_sessions(
     filters the list to chat sessions carrying that tag. Every session whose
     project still exists exposes the project's display name under
     ``project_name``, and the review/test feedback loops taken during the run
-    under ``feedback_loops``.
+    under ``feedback_loops``. The agent steps a session currently runs at the
+    same time are returned under ``active_steps``, so the UI can draw two
+    concurrently active agents instead of a single step.
     """
     if step is not None and step not in VALID_STEPS:
         raise HTTPException(status_code=400, detail=f"Invalid step. Must be one of: {', '.join(VALID_STEPS)}")

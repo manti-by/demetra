@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { useState } from 'react';
 import { render, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { LogConsole } from './LogConsole';
@@ -477,5 +478,105 @@ describe('LogConsole', () => {
 
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('LogConsole active agent steps', () => {
+  beforeEach(() => {
+    localStorage.setItem('auth_token', 'test-token');
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    vi.unstubAllGlobals();
+  });
+
+  it('passes the active steps of a status envelope to onSessionStatus', () => {
+    const wsMock = createMockWebSocket();
+    vi.stubGlobal('WebSocket', vi.fn(() => wsMock.mockWebSocket));
+    const onSessionStatus = vi.fn();
+
+    render(<LogConsole taskId="task-123" onSessionStatus={onSessionStatus} />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({
+          type: 'status',
+          data: { step: 'build', name: 'Test', active_steps: ['build', 'tests'] },
+        }),
+      );
+    });
+
+    expect(onSessionStatus).toHaveBeenCalledWith(
+      'task-123',
+      expect.objectContaining({
+        step: 'build',
+        name: 'Test',
+        active_steps: ['build', 'tests'],
+      }),
+    );
+  });
+
+  it('keeps the envelope without active steps working', () => {
+    const wsMock = createMockWebSocket();
+    vi.stubGlobal('WebSocket', vi.fn(() => wsMock.mockWebSocket));
+    const onSessionStatus = vi.fn();
+
+    render(<LogConsole taskId="task-123" onSessionStatus={onSessionStatus} />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({ type: 'status', data: { step: 'plan', name: 'Test' } }),
+      );
+    });
+
+    expect(onSessionStatus).toHaveBeenCalledWith(
+      'task-123',
+      expect.objectContaining({ step: 'plan', name: 'Test' }),
+    );
+  });
+
+  function StatusHarness() {
+    const [status, setStatus] = useState<{
+      step?: string;
+      active_steps?: string[];
+    }>({});
+
+    return (
+      <LogConsole
+        taskId="task-123"
+        step={status.step ?? null}
+        activeSteps={status.active_steps ?? null}
+        onSessionStatus={(_taskId, data) => {
+          setStatus({ step: data.step, active_steps: data.active_steps });
+        }}
+      />
+    );
+  }
+
+  it('draws both agents once the status envelope arrives', () => {
+    const wsMock = createMockWebSocket();
+    vi.stubGlobal('WebSocket', vi.fn(() => wsMock.mockWebSocket));
+
+    const { container } = render(<StatusHarness />);
+
+    act(() => {
+      wsMock.triggerMessage(
+        JSON.stringify({
+          type: 'status',
+          data: { step: 'build', name: 'Test', active_steps: ['build', 'tests'] },
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-node="build"]')).toHaveAttribute(
+      'data-state',
+      'active',
+    );
+    expect(container.querySelector('[data-node="tests"]')).toHaveAttribute(
+      'data-state',
+      'active',
+    );
   });
 });
