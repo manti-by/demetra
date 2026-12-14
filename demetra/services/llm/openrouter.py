@@ -412,6 +412,8 @@ async def process_text_with_openrouter(
 
 FASTTRACK_ANSWER = "FASTTRACK"
 
+FASTTRACK_DECIDER_MAX_TOKENS = 512
+
 
 def is_fasttrack_answer(answer: str) -> bool:
     """Return whether a decider answer selects the FastTrack flow.
@@ -458,7 +460,9 @@ async def decide_fasttrack(
     try:
         resolver = environment or SessionEnvironment(project_environment={}, user_environment={})
         model = resolver.openrouter_decider_model
-        llm = await build_llm(temperature=0.0, max_tokens=16, environment=environment, model=model)
+        llm = await build_llm(
+            temperature=0.0, max_tokens=FASTTRACK_DECIDER_MAX_TOKENS, environment=environment, model=model
+        )
         prompt = ChatPromptTemplate.from_messages(
             messages=[
                 ("system", await get_prompt(name="decide_fasttrack")),
@@ -466,6 +470,11 @@ async def decide_fasttrack(
             ]
         )
         message = await (prompt | llm).ainvoke(input={"task_text": task_text})
+        metadata = getattr(message, "response_metadata", None) or {}
+        if not str(message.content).strip():
+            raise FastTrackError("The decider returned no answer")
+        if isinstance(metadata, dict) and metadata.get("finish_reason") == "length":
+            raise FastTrackError("The decider answer was truncated by the token limit")
     except Exception as e:
         logger.exception("LLM call failed in decide_fasttrack")
         await _record_llm_call(

@@ -63,6 +63,11 @@ async def fetch_team_labels(team_id: str) -> list[LinearLabel]:
             logger.warning(f"Failed to load the Linear labels of team {team_id}: {e}")
             return []
 
+        errors = result.get("errors")
+        if errors:
+            logger.warning(f"Failed to load the Linear labels of team {team_id}: {errors}")
+            return []
+
         team = (result.get("data") or {}).get("team") or {}
         connection = team.get("labels") or {}
         labels.extend(
