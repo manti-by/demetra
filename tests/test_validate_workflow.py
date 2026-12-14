@@ -79,6 +79,7 @@ class TestValidateActiveSteps:
         ):
 
             async def validate(**kwargs):
+                assert mock_publish.await_args is not None
                 in_flight.append(list(mock_publish.await_args.kwargs["state"].active_steps))
                 return (0, "", "")
 
@@ -87,5 +88,6 @@ class TestValidateActiveSteps:
             await run_validate_agent(target_path, "build plan", task_id=db_task_id)
 
         assert in_flight == [["validate"]]
+        assert mock_publish.await_args is not None
         assert mock_publish.await_args.kwargs["state"].step == "validate"
         assert list(mock_publish.await_args.kwargs["state"].active_steps) == []

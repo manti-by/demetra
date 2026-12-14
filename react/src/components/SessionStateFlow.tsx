@@ -335,7 +335,12 @@ export function historyStepForNode(
   state: FlowNodeState,
   currentStep: string | null | undefined,
 ): string | null {
-  const candidates = node.steps.filter((step) => step !== "awaiting_input");
+  // A final step such as "merged" belongs to the node declaring it, so it is
+  // a candidate too; the legacy GitHub node keeps the merged step instead of
+  // falling back to its doneStep.
+  const candidates = [...new Set([...node.steps, ...(node.finalSteps ?? [])])].filter(
+    (step) => step !== "awaiting_input",
+  );
   if (candidates.length === 0) return null;
   if (state === "done") {
     const index = candidates.indexOf(currentStep ?? "");
@@ -682,12 +687,6 @@ export function SessionStateFlow({
     };
   }, [flow, showConcurrent]);
 
-  const currentNode = step
-    ? flow.find((node) => node.steps.includes(step))
-    : undefined;
-  const currentLabel = step
-    ? (STEP_LABELS[step] ?? (currentNode && nodeLabel(currentNode, isChat)))
-    : undefined;
   const finished =
     step === "completed" ||
     step === "merged" ||
@@ -706,29 +705,77 @@ export function SessionStateFlow({
         className={`session-flow-track-wrap${isResearch ? " no-loops" : ""}`}
         ref={trackRef}
       >
-        <div className="session-flow-track">
-          {flow.map((node, index) => (
-            <Fragment key={node.key}>
-              {index > 0 && (
-                <span className="session-flow-separator" aria-hidden="true" />
-              )}
-              <button
-                type="button"
-                className={`session-flow-node tone-${node.tone} ${states[index]}${onStepClick ? " clickable" : ""}`}
-                data-state={states[index]}
-                data-node={node.key}
-                onClick={() =>
-                  onStepClickRef.current?.(
-                    historyStepForNode(node, states[index], step),
-                  )
-                }
-                aria-label={`History for ${nodeLabel(node, isChat)}`}
-              >
-                {nodeLabel(node, isChat)}
-              </button>
-            </Fragment>
-          ))}
-        </div>
+        {showConcurrent ? (
+          <div className="session-flow-track concurrent">
+            {stages.map((stage, stageIndex) => (
+              <Fragment key={stage.key}>
+                {stageIndex > 0 && (
+                  <span className="session-flow-separator" aria-hidden="true" />
+                )}
+                <div className="session-flow-stage" data-stage={stage.key}>
+                  {stage.nodes.map((node) => {
+                    const state = stateByKey[node.key] ?? "upcoming";
+                    return (
+                      <div className="session-flow-cell" key={node.key}>
+                        <button
+                          type="button"
+                          className={`session-flow-node tone-${node.tone} ${state}${onStepClick ? " clickable" : ""}`}
+                          data-state={state}
+                          data-node={node.key}
+                          onClick={() =>
+                            onStepClickRef.current?.(
+                              historyStepForNode(node, state, step),
+                            )
+                          }
+                          aria-label={`History for ${node.label}`}
+                        >
+                          {node.label}
+                        </button>
+                        <div className="session-flow-agents" aria-hidden="true">
+                          {agentsFor(node).map((activeStep, index) => (
+                            <span
+                              className={`session-flow-agent tone-${node.tone}`}
+                              data-step={activeStep}
+                              key={`${activeStep}-${index}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Fragment>
+            ))}
+          </div>
+        ) : (
+          <div className="session-flow-track">
+            {flow.map((node, index) => (
+              <Fragment key={node.key}>
+                {index > 0 && (
+                  <span className="session-flow-separator" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  className={`session-flow-node tone-${node.tone} ${stateByKey[node.key] ?? "upcoming"}${onStepClick ? " clickable" : ""}`}
+                  data-state={stateByKey[node.key] ?? "upcoming"}
+                  data-node={node.key}
+                  onClick={() =>
+                    onStepClickRef.current?.(
+                      historyStepForNode(
+                        node,
+                        stateByKey[node.key] ?? "upcoming",
+                        step,
+                      ),
+                    )
+                  }
+                  aria-label={`History for ${nodeLabel(node, isChat)}`}
+                >
+                  {nodeLabel(node, isChat)}
+                </button>
+              </Fragment>
+            ))}
+          </div>
+        )}
         {!isResearch && (
           <>
             <div className="session-flow-loops">

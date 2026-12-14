@@ -430,12 +430,15 @@ describe('SessionStateFlow', () => {
       { label: 'Draft', state: 'done' },
       { label: 'Setup', state: 'active' },
       { label: 'Plan', state: 'upcoming' },
+      { label: 'Test Plan', state: 'upcoming' },
       { label: 'Build', state: 'upcoming' },
+      { label: 'Tests', state: 'upcoming' },
       { label: 'Validate', state: 'upcoming' },
       { label: 'Review', state: 'upcoming' },
       { label: 'Lint', state: 'upcoming' },
       { label: 'Test', state: 'upcoming' },
       { label: 'GitHub', state: 'upcoming' },
+      { label: 'Merged', state: 'upcoming' },
     ]);
     expect(screen.getByLabelText('History for Setup')).toBeInTheDocument();
     expect(screen.queryByLabelText('History for Linear')).not.toBeInTheDocument();
@@ -1012,7 +1015,8 @@ describe('SessionStateFlow research and chat chains', () => {
 
     const labels = nodeStates(container).map((node) => node.label);
 
-    expect(labels[0]).toBe('Setup');
+    expect(labels[0]).toBe('Draft');
+    expect(labels[1]).toBe('Setup');
     expect(labels).not.toContain('Linear');
     expect(nodesLabelled(container, 'test plan')).toHaveLength(1);
     expect(nodesLabelled(container, 'tests')).toHaveLength(1);

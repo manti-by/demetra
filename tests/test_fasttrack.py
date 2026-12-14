@@ -9,13 +9,15 @@ from langchain_core.runnables import RunnableLambda
 
 from demetra.library.constants import FASTTRACK_LABEL, FULLFLOW_LABEL
 from demetra.library.exceptions import FastTrackError, LinearError
-from demetra.library.models import Chat, Context, LinearTask, Project, Session, SessionEnvironment
+from demetra.library.models import Chat, Context, LinearTask, Project, Session, SessionEnvironment, StepType
+from demetra.services.linear.labels import _TEAM_LABELS
 from demetra.services.llm.openrouter import decide_fasttrack
 from demetra.services.persistence.database import get_session, get_session_history, upsert_pending_session
+from demetra.settings import LINEAR as LINEAR_SETTINGS
 from demetra.workflows.fasttrack import resolve_fasttrack
 
 
-DEFAULT_DECIDER_MODEL = "openrouter/perplexity/pplx-decider-flash-v1.3"
+DEFAULT_DECIDER_MODEL = "openai/gpt-oss-20b"
 
 FASTTRACK_LABEL_ID = "label-fasttrack"
 
@@ -40,7 +42,7 @@ def _project() -> Project:
     )
 
 
-def _session(*, task_id: str, labels: list[str] | None = None, step: str = "initial", **kwargs) -> Session:
+def _session(*, task_id: str, labels: list[str] | None = None, step: StepType = "initial", **kwargs) -> Session:
     return Session(
         task_id=task_id,
         build_plan=kwargs.pop("build_plan", ""),
@@ -56,7 +58,7 @@ def _session(*, task_id: str, labels: list[str] | None = None, step: str = "init
 def _linear_context(
     *,
     labels: list[str] | None = None,
-    step: str = "initial",
+    step: StepType = "initial",
     session: Session | None = None,
     task_id: str | None = None,
     **session_kwargs,
@@ -79,7 +81,7 @@ def _linear_context(
     )
 
 
-def _chat_context(*, labels: list[str] | None = None, step: str = "initial") -> Context:
+def _chat_context(*, labels: list[str] | None = None, step: StepType = "initial") -> Context:
     chat = Chat(id="CH-1", identifier="CH-1", title="Add auth", description="Implement password login")
     return Context(
         project=_project(),
@@ -104,8 +106,9 @@ def mock_publish():
 
 @pytest.fixture(autouse=True)
 def configured_linear_labels():
-    with patch(
-        "demetra.workflows.fasttrack.LINEAR",
+    _TEAM_LABELS.clear()
+    with patch.dict(
+        LINEAR_SETTINGS,
         {"fasttrack_label_id": FASTTRACK_LABEL_ID, "fullflow_label_id": FULLFLOW_LABEL_ID},
     ):
         yield
@@ -254,8 +257,9 @@ class TestFastTrackDeciderRuns:
         assert FASTTRACK_LABEL in persisted.labels
         assert FULLFLOW_LABEL not in persisted.labels
 
-        assert mock_linear_graphql_request.await_count == 1
-        issued = mock_linear_graphql_request.await_args.kwargs["variables"]
+        label_calls = _label_calls(mock_linear_graphql_request)
+        assert len(label_calls) == 1
+        issued = label_calls[0]
         assert issued["id"] == db_task_id
         assert issued["input"]["addedLabelIds"] == [FASTTRACK_LABEL_ID]
 

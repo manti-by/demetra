@@ -28,7 +28,7 @@ This implementation adds a FastTrack workflow that:
 
 Key components:
 - New `sessions.labels` JSONB column for verdict persistence
-- OpenRouter/LangChain decider model (default `openrouter/perplexity/pplx-decider-flash-v1.3`)
+- OpenRouter/LangChain decider model (default `openai/gpt-oss-20b`)
 - Linear label sync for visibility
 - Flow-specific workflow branching
 

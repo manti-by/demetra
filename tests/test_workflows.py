@@ -31,6 +31,7 @@ from demetra.library.models import (
     SessionEnvironment,
     SessionHistory,
     SessionState,
+    StepType,
     TokenUsage,
 )
 from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS, RESEARCH_HEADER_STRING
@@ -2440,6 +2441,7 @@ class TestConcurrentAgentStatus:
         in_flight: list[list[str]] = []
 
         async def build(**kwargs):
+            assert mock_status.await_args is not None
             in_flight.append(list(mock_status.await_args.kwargs["state"].active_steps))
             return (0, "", "")
 
@@ -5052,7 +5054,7 @@ def _flow_context(
     faker,
     *,
     labels: list[str] | None = None,
-    step: str = "initial",
+    step: StepType = "initial",
     test_plan: str | None = None,
     auto_mode: bool = False,
     plan_loop: bool = False,

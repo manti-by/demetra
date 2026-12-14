@@ -1126,6 +1126,7 @@ class TestUpdateSessionLabels:
         assert state.labels == ["FastTrack"]
 
         mock_publish.assert_awaited_once()
+        assert mock_publish.await_args is not None
         published = mock_publish.await_args.kwargs["state"]
         assert isinstance(published, SessionState)
         assert published.labels == ["FastTrack"]
