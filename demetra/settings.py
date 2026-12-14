@@ -13,7 +13,7 @@ from demetra.library.types import (
     LangSmithConfig,
     LinearConfig,
     OpenCodeConfig,
-    OpenRouterConfig,
+    OpenRouterSettings,
     PathConfig,
 )
 from demetra.services.runtime.utils import (
@@ -261,10 +261,10 @@ JWT: JWTConfig = {
     "expiration_days": 14,
 }
 
-OPENROUTER: OpenRouterConfig = {
+OPENROUTER: OpenRouterSettings = {
     "api_key": env_get_str("OPENROUTER_API_KEY", None),
     "model": env_get_str("OPENROUTER_MODEL", "openai/gpt-oss-120b"),
-    "decider_model": env_get_str("OPENROUTER_DECIDER_MODEL", "openrouter/perplexity/pplx-decider-flash-v1.3"),
+    "decider_model": env_get_str("OPENROUTER_DECIDER_MODEL", "openai/gpt-oss-20b"),
     "base_url": validate_llm_base_url(env_get_str("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")),
 }
 

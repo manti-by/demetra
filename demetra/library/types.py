@@ -125,8 +125,11 @@ class JWTConfig(TypedDict):
 class OpenRouterConfig(TypedDict):
     api_key: str | None
     model: str
-    decider_model: str
     base_url: str
+
+
+class OpenRouterSettings(OpenRouterConfig):
+    decider_model: str
 
 
 class LangSmithConfig(TypedDict):

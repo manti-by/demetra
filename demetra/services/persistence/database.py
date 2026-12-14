@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from demetra.library.constants import FASTTRACK_LABEL, FULLFLOW_LABEL
 from demetra.library.models import (
     Chat,
     ChatMessage,
@@ -1698,26 +1699,35 @@ async def update_session_active_steps(*, task_id: str, active_steps: Sequence[st
     await _broadcast_session_state(task_id=task_id)
 
 
-async def update_session_labels(*, task_id: str, labels: Sequence[str]) -> bool:
+async def update_session_labels(*, task_id: str, labels: Sequence[str], keep_existing: bool = False) -> bool:
     """Replace the flow labels a session carries.
 
     The labels record the flow decided for the session (``FastTrack`` or
     ``FullFlow``) and drive both the workflow and the diagram its watchers
     render, so the new state is broadcast after the commit.
 
+    When ``keep_existing`` is set, the write only lands on a session that carries
+    no flow label yet. Two jobs deciding the same ticket therefore keep the
+    first stored verdict instead of overwriting each other's.
+
     Args:
         task_id: The Linear task identifier.
         labels: The labels to store, replacing the current set.
+        keep_existing: Whether a flow label already stored wins over ``labels``.
 
     Returns:
-        bool: True when a session row was updated, False when no session matched.
+        bool: True when a session row was updated, False when no session matched
+            or, with ``keep_existing``, a flow label was already stored.
     """
-    async with get_connection() as connection:
-        result = await connection.execute(
-            sessions.update()
-            .where(sessions.c.task_id == task_id)
-            .values(labels=list(labels), updated_at=datetime.now(UTC))
+    statement = (
+        sessions.update().where(sessions.c.task_id == task_id).values(labels=list(labels), updated_at=datetime.now(UTC))
+    )
+    if keep_existing:
+        statement = statement.where(
+            ~sessions.c.labels.contains([FASTTRACK_LABEL]) & ~sessions.c.labels.contains([FULLFLOW_LABEL])
         )
+    async with get_connection() as connection:
+        result = await connection.execute(statement)
         await connection.commit()
     await _broadcast_session_state(task_id=task_id)
     return getattr(result, "rowcount", 0) > 0

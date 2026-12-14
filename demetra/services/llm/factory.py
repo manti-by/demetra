@@ -12,6 +12,9 @@ def api_model_name(model: str) -> str:
     OpenRouter serves bare ``vendor/model`` ids, while a configured model may
     carry the ``openrouter/`` provider prefix used for pricing and history. The
     prefix is stripped here only, so recorded and priced names stay unchanged.
+    A native ``openrouter/`` slug such as ``openrouter/auto`` has no vendor
+    segment after the prefix, so it is passed through unchanged instead of being
+    truncated to a model id OpenRouter does not serve.
 
     Args:
         model: The resolved model name.
@@ -19,8 +22,9 @@ def api_model_name(model: str) -> str:
     Returns:
         str: The model id to send to OpenRouter.
     """
-    if model.lower().startswith(OPENROUTER_MODEL_PREFIX):
-        return model[len(OPENROUTER_MODEL_PREFIX) :]
+    stripped = model[len(OPENROUTER_MODEL_PREFIX) :]
+    if model.lower().startswith(OPENROUTER_MODEL_PREFIX) and "/" in stripped:
+        return stripped
     return model
 
 

@@ -412,29 +412,22 @@ async def process_text_with_openrouter(
 
 FASTTRACK_ANSWER = "FASTTRACK"
 
-FULLFLOW_ANSWER = "FULLFLOW"
-
 
 def is_fasttrack_answer(answer: str) -> bool:
     """Return whether a decider answer selects the FastTrack flow.
 
-    The decider is asked for one verdict token, but a model occasionally pads
-    the answer, so the verdict named first wins and anything unreadable falls
-    back to the full flow: a wrong FastTrack would skip the tests a change
-    needs.
+    The decider is asked for one verdict token and nothing else, so only that
+    exact token counts. A padded, negated or otherwise ambiguous answer such as
+    ``"NOT FASTTRACK"`` falls back to the full flow: a wrong FastTrack would
+    skip the tests a change needs.
 
     Args:
         answer: The raw decider output.
 
     Returns:
-        bool: True only when the answer names FastTrack before FullFlow.
+        bool: True only when the answer is the FastTrack verdict token.
     """
-    normalized = answer.upper()
-    fasttrack_at = normalized.find(FASTTRACK_ANSWER)
-    if fasttrack_at == -1:
-        return False
-    fullflow_at = normalized.find(FULLFLOW_ANSWER)
-    return fullflow_at == -1 or fasttrack_at < fullflow_at
+    return answer.strip().upper() == FASTTRACK_ANSWER
 
 
 async def decide_fasttrack(

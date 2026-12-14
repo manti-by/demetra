@@ -712,6 +712,10 @@ def settings_default(key: str) -> str | None:
             return LINEAR["api_key"]
         case "LINEAR_DEFAULT_STATE_ID":
             return LINEAR["default_state"]
+        case "LINEAR_FASTTRACK_LABEL_ID":
+            return LINEAR["fasttrack_label_id"]
+        case "LINEAR_FULLFLOW_LABEL_ID":
+            return LINEAR["fullflow_label_id"]
 
         case "OPENCODE_REVIEW_MODELS":
             return ",".join(OPENCODE["review_models"])

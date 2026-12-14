@@ -5,12 +5,29 @@ from demetra.library.exceptions import EnvironmentConfigError, FastTrackError, L
 from demetra.library.models import Context
 from demetra.services.linear import add_issue_label, resolve_label_id
 from demetra.services.llm.openrouter import decide_fasttrack
-from demetra.services.persistence.database import update_session_labels
+from demetra.services.persistence.database import get_session, update_session_labels
 from demetra.services.runtime.tui import print_message
 from demetra.settings import LINEAR
 
 
 UNDECIDED_STEPS = ("initial", "draft", "plan")
+
+
+def _flow_label_in(labels: list[str]) -> str | None:
+    """Return the flow label a label set carries, if any.
+
+    Args:
+        labels: The labels stored on a session.
+
+    Returns:
+        str | None: ``FastTrack`` or ``FullFlow`` when one of them is present,
+            otherwise None.
+    """
+    flow_labels = {FASTTRACK_LABEL.casefold(), FULLFLOW_LABEL.casefold()}
+    for label in labels:
+        if label.casefold() in flow_labels:
+            return label
+    return None
 
 
 def _flow_label(context: Context) -> str | None:
@@ -25,25 +42,29 @@ def _flow_label(context: Context) -> str | None:
     """
     if context.session is None:
         return None
-    flow_labels = {FASTTRACK_LABEL.casefold(), FULLFLOW_LABEL.casefold()}
-    for label in context.session.labels:
-        if label.casefold() in flow_labels:
-            return label
-    return None
+    return _flow_label_in(context.session.labels)
 
 
-def _configured_label_id(label: str) -> str:
+def _configured_label_id(context: Context, label: str) -> str:
     """Return the Linear label id configured for a flow label.
 
+    The project and user-shared env layers come first, so a project can point
+    at the labels of its own workspace, and the platform settings are the
+    fallback.
+
     Args:
+        context: The workflow context carrying the env layers.
         label: The flow label name, ``FastTrack`` or ``FullFlow``.
 
     Returns:
         str: The configured label id, or an empty string when unconfigured.
     """
-    if label.casefold() == FASTTRACK_LABEL.casefold():
-        return LINEAR["fasttrack_label_id"]
-    return LINEAR["fullflow_label_id"]
+    is_fasttrack = label.casefold() == FASTTRACK_LABEL.casefold()
+    key = "LINEAR_FASTTRACK_LABEL_ID" if is_fasttrack else "LINEAR_FULLFLOW_LABEL_ID"
+    configured = context.environment.lookup(key)
+    if configured:
+        return configured
+    return LINEAR["fasttrack_label_id"] if is_fasttrack else LINEAR["fullflow_label_id"]
 
 
 async def _sync_linear_label(context: Context, label: str) -> None:
@@ -63,12 +84,14 @@ async def _sync_linear_label(context: Context, label: str) -> None:
     except EnvironmentConfigError:
         team_id = None
     try:
-        label_id = await resolve_label_id(name=label, configured_id=_configured_label_id(label), team_id=team_id)
+        label_id = await resolve_label_id(
+            name=label, configured_id=_configured_label_id(context, label), team_id=team_id
+        )
         if label_id is None:
             print_message(f"Linear label '{label}' is not configured, skipping the ticket label.", style="warning")
             return
         opposite_id = await resolve_label_id(
-            name=opposite, configured_id=_configured_label_id(opposite), team_id=team_id
+            name=opposite, configured_id=_configured_label_id(context, opposite), team_id=team_id
         )
         remove_label_id = opposite_id if opposite_id != label_id else None
         if not await add_issue_label(task_id=context.task.id, label_id=label_id, remove_label_id=remove_label_id):
@@ -86,8 +109,12 @@ async def resolve_fasttrack(context: Context) -> bool:
     moved past the plan step keeps its flow: a resumed build is never flipped to
     FastTrack mid-session. A failed decider call runs the full flow without
     recording a verdict, so a transient provider outage cannot pin the session
-    to one flow. The verdict is mirrored onto the Linear ticket when the task is
-    Linear-backed; chat tasks keep it on the session only.
+    to one flow. The first stored verdict wins, so a ticket picked twice while
+    the first job decides never has its flow overwritten, and this job routes by
+    the stored label. A failed label write runs the full flow instead of routing
+    by a verdict that was never persisted. The verdict is mirrored onto the
+    Linear ticket when the task is Linear-backed; chat tasks keep it on the
+    session only.
 
     Args:
         context: The workflow context.
@@ -119,12 +146,16 @@ async def resolve_fasttrack(context: Context) -> bool:
 
     label = FASTTRACK_LABEL if is_fasttrack else FULLFLOW_LABEL
     try:
-        await update_session_labels(task_id=context.task.id, labels=[label])
+        updated = await update_session_labels(task_id=context.task.id, labels=[label], keep_existing=True)
+        persisted = None if updated else await get_session(task_id=context.task.id)
     except SQLAlchemyError as e:
-        print_message(f"Failed to record the session flow: {e}, continuing.", style="warning")
+        print_message(f"Failed to record the session flow: {e}; running the full flow.", style="warning")
+        return False
+    if persisted is not None:
+        label = _flow_label_in(persisted.labels) or label
     session.labels = [label]
     print_message(f"Session flow: {label}.", style="result")
 
     if not context.is_chat:
         await _sync_linear_label(context=context, label=label)
-    return is_fasttrack
+    return label.casefold() == FASTTRACK_LABEL.casefold()

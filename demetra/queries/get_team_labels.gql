@@ -1,9 +1,13 @@
-query GetTeamLabels($teamId: String!) {
+query GetTeamLabels($teamId: String!, $after: String) {
   team(id: $teamId) {
-    labels(first: 100) {
+    labels(first: 100, after: $after) {
       nodes {
         id
         name
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
       }
     }
   }

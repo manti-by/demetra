@@ -48,11 +48,19 @@ async def send_log(websocket: WebSocket, line: str) -> None:
 async def send_status(websocket: WebSocket, state: SessionState) -> None:
     """Send a session status update over the websocket as a "status" envelope.
 
+    A state without labels leaves the field out of the envelope: a publisher
+    from an older revision omits it, so forwarding an empty list instead would
+    clear the flow labels the client already shows. The client keeps its current
+    value whenever the field is absent.
+
     Args:
         websocket: The connected websocket.
         state: The session state to send.
     """
-    await websocket.send_json({"type": "status", "data": asdict(state)})
+    data = asdict(state)
+    if not state.labels:
+        data.pop("labels")
+    await websocket.send_json({"type": "status", "data": data})
 
 
 async def send_deploy_status(websocket: WebSocket, status: DeployStatus) -> None:

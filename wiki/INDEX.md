@@ -8,7 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
-- [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack flow for small changes that skips test planning and testing agents, using a decider model to classify tickets and storing verdicts in sessions.labels while mirroring to Linear, with UI updates to show different flow diagrams. (2026-12-11)
+- [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — The FastTrack flow was implemented to optimize small changes by classifying tickets with a decider model, skipping test-plan and tests agents, and updating the UI and Linear labels accordingly. (2026-12-14)
 - [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
 - [MNT-336: Split plan and build into independent build and test agents](pages/2026-12-03-mnt-336-split-plan-and-build-into-independent-build-and-test-agents.md) — The session successfully split the monolithic plan→build workflow into independent build and test agents by adding a test-plan agent, running feature-code and tests agents concurrently with enforced edit ownership, and implementing a fix pass for test failures while maintaining existing workflow structure. (2026-12-08)
