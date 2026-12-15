@@ -107,6 +107,25 @@ async def move_to_awaiting_input(context: Context, reason: str | None = None) ->
     raise AutoCancelledError(reason)
 
 
+async def _run_test_plan_if_full_flow(context: Context, task: str, *, is_fasttrack: bool) -> None:
+    """Run the test-plan agent unless the session runs the FastTrack flow.
+
+    A FastTrack session implements the change and the tests it needs with the
+    single build agent, so neither the test plan nor the tests agent runs.
+
+    Args:
+        context: The workflow context.
+        task: The task text handed to the test-plan agent.
+        is_fasttrack: Whether the session runs the FastTrack flow. The decision
+            is taken when the plan step starts, because saving the plan replaces
+            the context session with the saved record.
+    """
+    if is_fasttrack:
+        print_message("FastTrack session: skipping the test-plan agent.", style="info")
+        return
+    await run_test_plan_step(context=context, task=task)
+
+
 async def run_plan_step(context: Context) -> str | None:
     """Run the plan agent and finalize a build plan for the task.
 
@@ -133,6 +152,9 @@ async def run_plan_step(context: Context) -> str | None:
         InfiniteLoopError: When the plan loop attempt budget is exhausted.
     """
     current_task: str = context.task.text
+    # The flow decision is taken once here: saving the plan below replaces the
+    # context session with the saved record.
+    is_fasttrack = context.session is not None and context.session.is_fasttrack
     # The test-plan agent receives the clarified requirements (ticket plus the
     # answers resolved during planning) without the plan-revision instructions
     # the resolve path appends to ``current_task``.
@@ -251,7 +273,7 @@ async def run_plan_step(context: Context) -> str | None:
         questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
-            await run_test_plan_step(context=context, task=test_plan_task)
+            await _run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -302,5 +324,5 @@ async def run_plan_step(context: Context) -> str | None:
             test_plan_task = f"{test_plan_task}\n\nAdditional requirements:\n{comment}"
             continue
 
-        await run_test_plan_step(context=context, task=test_plan_task)
+        await _run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
         return build_plan

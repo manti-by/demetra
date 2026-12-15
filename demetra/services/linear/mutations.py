@@ -25,6 +25,35 @@ async def update_ticket_status(task_id: str, state_id: str) -> bool:
     return data.get("issueUpdate", {}).get("success", False)
 
 
+async def add_issue_label(*, task_id: str, label_id: str, remove_label_id: str | None = None) -> bool:
+    """Add a label to a Linear issue without touching its other labels.
+
+    The delta form is used instead of the full ``labelIds`` set, so a label
+    somebody adds concurrently is never clobbered. The opposite flow label is
+    removed in the same call when it resolves, so a ticket never carries both
+    flow labels at once.
+
+    Args:
+        task_id: The Linear issue id.
+        label_id: The id of the label to add.
+        remove_label_id: Optional id of the opposite flow label to remove.
+
+    Returns:
+        bool: True when the update succeeded.
+    """
+    query = await service.get_query(name="update_issue")
+    label_input: dict[str, Any] = {"addedLabelIds": [label_id]}
+    if remove_label_id:
+        label_input["removedLabelIds"] = [remove_label_id]
+    result = await service.graphql_request(query=query, variables={"id": task_id, "input": label_input})
+    if result is None:
+        return False
+    data = result.get("data")
+    if data is None:
+        return False
+    return data.get("issueUpdate", {}).get("success", False)
+
+
 async def create_issue_relation(task_id: str, related_task_id: str, relation_type: str = "related") -> bool:
     """Create a relation between two Linear issues.
 

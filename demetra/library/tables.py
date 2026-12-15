@@ -107,6 +107,7 @@ sessions = Table(
     Column("test_plan", Text(), nullable=True),
     Column("test_plan_posted", Boolean(), nullable=False, server_default="false"),
     Column("active_steps", JSONB(), nullable=False, server_default="[]"),
+    Column("labels", JSONB(), nullable=False, server_default="[]"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

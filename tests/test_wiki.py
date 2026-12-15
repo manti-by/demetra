@@ -843,3 +843,42 @@ class TestOkf:
         second = await service.migrate_bundle(wiki_root=bundle_root, description_fn=describe)
         assert second["skipped"] == ["2026-08-04-page.md"]
         assert second["migrated"] == []
+
+
+class TestFastTrackWikiPage:
+    """Covers the MNT-343 wiki acceptance criterion on the real bundle."""
+
+    @staticmethod
+    def _wiki_root() -> Path:
+        return Path(__file__).resolve().parents[1] / "wiki"
+
+    def _pages(self) -> list[Path]:
+        return sorted((self._wiki_root() / "pages").glob("*mnt-343*.md"))
+
+    def test_a_page_for_the_session_exists(self):
+        assert self._pages(), "MNT-343 must ship a wiki page under wiki/pages"
+
+    def test_the_page_conforms_to_the_bundle_conventions(self):
+        pages = self._pages()
+        assert pages
+
+        for path in pages:
+            text = path.read_text(encoding="utf-8")
+            assert service.validate_page(text, path=path) == []
+
+    def test_the_bundle_reports_no_violation_for_the_page(self):
+        pages = self._pages()
+        assert pages
+
+        report = service.validate_bundle(wiki_root=self._wiki_root())
+
+        offending = [name for name in report["violations"] if any(page.stem in name for page in pages)]
+        assert offending == []
+
+    def test_the_index_links_the_page(self):
+        pages = self._pages()
+        assert pages
+
+        index = (self._wiki_root() / "INDEX.md").read_text(encoding="utf-8")
+        for path in pages:
+            assert f"pages/{path.name}" in index

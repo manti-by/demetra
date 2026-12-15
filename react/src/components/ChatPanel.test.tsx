@@ -143,6 +143,51 @@ describe('ChatPanel', () => {
     );
   });
 
+  it('draws the simple chain for a FastTrack chat session', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: {
+          step: 'build',
+          name: 'Add authentication',
+          is_research: false,
+          is_chat: true,
+          labels: ['FastTrack'],
+        },
+      }),
+    );
+
+    const { container } = render(<ChatPanel taskId="CH-1" showLogs={false} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-node="plan"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-node="test-plan"]')).toBeNull();
+    expect(container.querySelector('[data-node="tests"]')).toBeNull();
+    expect(container.querySelector('[data-node="merged"]')).toBeNull();
+  });
+
+  it('draws the complex chain for a FullFlow chat session', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: {
+          step: 'build',
+          name: 'Add authentication',
+          is_research: false,
+          is_chat: true,
+          labels: ['FullFlow'],
+        },
+      }),
+    );
+
+    const { container } = render(<ChatPanel taskId="CH-1" showLogs={false} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-node="test-plan"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-node="tests"]')).not.toBeNull();
+    expect(container.querySelector('[data-node="merged"]')).not.toBeNull();
+  });
+
   it('shows the logs toggle only when a handler is provided', async () => {
     vi.mocked(getChat).mockResolvedValue(makeDetail());
 

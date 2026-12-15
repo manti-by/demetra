@@ -465,7 +465,8 @@ const hello = "world";`}</pre>
         <h3 className="sg-h3">Concurrent agents</h3>
         <p className="sg-section-desc">
           <code>active_steps</code> carries every agent step running at the same time; one chip is drawn
-          per entry, duplicates included. The last cell renders the flag-off simple chain for comparison.
+          per entry, duplicates included. The last two cells render the flag-off simple chain and the
+          FastTrack chain a <code>FastTrack</code> session label selects.
         </p>
         <div className="sg-flow-grid">
           {CONCURRENT_AGENT_VARIANTS.map((variant) => (
@@ -477,6 +478,10 @@ const hello = "world";`}</pre>
           <div className="sg-flow-cell">
             <span className="sg-flow-caption">Flag off — simple chain</span>
             <SessionStateFlow step="build" concurrent={false} />
+          </div>
+          <div className="sg-flow-cell">
+            <span className="sg-flow-caption">FastTrack label — simple chain</span>
+            <SessionStateFlow step="build" labels={["FastTrack"]} />
           </div>
         </div>
 

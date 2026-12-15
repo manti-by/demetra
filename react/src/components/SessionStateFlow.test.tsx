@@ -430,12 +430,15 @@ describe('SessionStateFlow', () => {
       { label: 'Draft', state: 'done' },
       { label: 'Setup', state: 'active' },
       { label: 'Plan', state: 'upcoming' },
+      { label: 'Test Plan', state: 'upcoming' },
       { label: 'Build', state: 'upcoming' },
+      { label: 'Tests', state: 'upcoming' },
       { label: 'Validate', state: 'upcoming' },
       { label: 'Review', state: 'upcoming' },
       { label: 'Lint', state: 'upcoming' },
       { label: 'Test', state: 'upcoming' },
       { label: 'GitHub', state: 'upcoming' },
+      { label: 'Merged', state: 'upcoming' },
     ]);
     expect(screen.getByLabelText('History for Setup')).toBeInTheDocument();
     expect(screen.queryByLabelText('History for Linear')).not.toBeInTheDocument();
@@ -1012,7 +1015,8 @@ describe('SessionStateFlow research and chat chains', () => {
 
     const labels = nodeStates(container).map((node) => node.label);
 
-    expect(labels[0]).toBe('Setup');
+    expect(labels[0]).toBe('Draft');
+    expect(labels[1]).toBe('Setup');
     expect(labels).not.toContain('Linear');
     expect(nodesLabelled(container, 'test plan')).toHaveLength(1);
     expect(nodesLabelled(container, 'tests')).toHaveLength(1);
@@ -1291,5 +1295,77 @@ describe('SessionStateFlow status announcement with agents', () => {
     render(<SessionStateFlow step="nonsense" />);
 
     expect(screen.getByRole('status')).toHaveTextContent('');
+  });
+});
+
+describe('SessionStateFlow flow labels', () => {
+  it('draws the simple FastTrack chain without the test agents or the merged node', () => {
+    const { container } = render(
+      <SessionStateFlow step="build" labels={['FastTrack']} />,
+    );
+
+    const labels = nodeStates(container).map((node) => (node.label ?? '').trim());
+    expect(labels).toContain('Plan');
+    expect(labels).toContain('Build');
+    expect(labels).not.toContain('Test Plan');
+    expect(labels).not.toContain('Tests');
+    expect(labels).not.toContain('Merged');
+    expect(container.querySelector('[data-node="test-plan"]')).toBeNull();
+    expect(container.querySelector('[data-node="tests"]')).toBeNull();
+    expect(container.querySelector('[data-node="merged"]')).toBeNull();
+    expect(container.querySelector('[data-edge="test-plan-tests"]')).toBeNull();
+  });
+
+  it('draws the complex FullFlow chain with the test agents and the merged node', () => {
+    const { container } = render(
+      <SessionStateFlow step="build" labels={['FullFlow']} />,
+    );
+
+    for (const label of ['Test Plan', 'Tests', 'Merged']) {
+      expect(nodesLabelled(container, label)).toHaveLength(1);
+    }
+    expect(container.querySelector('[data-edge="test-plan-tests"]')).not.toBeNull();
+  });
+
+  it('keeps the complex chain for a session without a decided label', () => {
+    for (const labels of [undefined, null, [] as string[], ['Unknown']]) {
+      const { container, unmount } = render(
+        <SessionStateFlow step="build" labels={labels} />,
+      );
+
+      for (const label of ['Test Plan', 'Tests', 'Merged']) {
+        expect(nodesLabelled(container, label)).toHaveLength(1);
+      }
+      unmount();
+    }
+  });
+
+  it('keeps the research chain unchanged for a labelled session', () => {
+    const { container } = render(
+      <SessionStateFlow step="research" isResearch labels={['FastTrack']} />,
+    );
+
+    expect(nodeStates(container)).toEqual([
+      { label: 'Linear', state: 'done' },
+      { label: 'Research', state: 'active' },
+      { label: 'In Review', state: 'upcoming' },
+    ]);
+  });
+
+  it('labels the chat entry node Setup in both chains', () => {
+    const fastTrack = render(
+      <SessionStateFlow step="initial" isChat labels={['FastTrack']} />,
+    );
+    expect(fastTrack.container.querySelector('[data-node="linear"]')?.textContent).toBe(
+      'Setup',
+    );
+    fastTrack.unmount();
+
+    const fullFlow = render(
+      <SessionStateFlow step="initial" isChat labels={['FullFlow']} />,
+    );
+    expect(fullFlow.container.querySelector('[data-node="linear"]')?.textContent).toBe(
+      'Setup',
+    );
   });
 });

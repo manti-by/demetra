@@ -41,6 +41,7 @@ export interface SessionStatusData {
   is_research?: boolean;
   feedback_loops?: FeedbackLoops;
   active_steps?: string[];
+  labels?: string[];
 }
 
 interface LogConsoleProps {
@@ -50,6 +51,7 @@ interface LogConsoleProps {
   isResearch?: boolean;
   feedbackLoops?: FeedbackLoops | null;
   activeSteps?: string[] | null;
+  labels?: string[] | null;
   onDeleteSession?: (taskId: string) => void;
   onSessionStatus?: (taskId: string, data: SessionStatusData) => void;
   onFlowStepClick?: (step: string | null) => void;
@@ -63,6 +65,7 @@ export function LogConsole({
   isResearch,
   feedbackLoops,
   activeSteps,
+  labels,
   onDeleteSession,
   onSessionStatus,
   onFlowStepClick,
@@ -128,6 +131,7 @@ export function LogConsole({
                 is_research: data?.is_research,
                 feedback_loops: data?.feedback_loops,
                 active_steps: data?.active_steps,
+                labels: data?.labels,
               });
             }
             break;
@@ -249,6 +253,7 @@ export function LogConsole({
           activeSteps={activeSteps}
           isResearch={isResearch}
           feedbackLoops={feedbackLoops}
+          labels={labels}
           onStepClick={onFlowStepClick}
         />
       )}

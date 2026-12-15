@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FeedbackLoops } from "../services/api";
+import { isFastTrack } from "../utils/sessions";
 
 export type FlowNodeState = "done" | "active" | "upcoming";
 
@@ -29,11 +30,6 @@ const EDGE_GAP = 4;
 const EDGE_TOLERANCE = 6;
 const EDGE_HEAD = 6;
 const EDGE_HEAD_HALF = 3.5;
-
-// The concurrent diagram (parallel agents, forward edges, the merged node) is
-// the default. A follow-up ticket compares it with the old simple chain, so the
-// switch stays exported and can also be overridden per render.
-export const SHOW_CONCURRENT_FLOW = true;
 
 export interface FlowNode {
   key: string;
@@ -339,7 +335,12 @@ export function historyStepForNode(
   state: FlowNodeState,
   currentStep: string | null | undefined,
 ): string | null {
-  const candidates = node.steps.filter((step) => step !== "awaiting_input");
+  // A final step such as "merged" belongs to the node declaring it, so it is
+  // a candidate too; the legacy GitHub node keeps the merged step instead of
+  // falling back to its doneStep.
+  const candidates = [...new Set([...node.steps, ...(node.finalSteps ?? [])])].filter(
+    (step) => step !== "awaiting_input",
+  );
   if (candidates.length === 0) return null;
   if (state === "done") {
     const index = candidates.indexOf(currentStep ?? "");
@@ -548,7 +549,11 @@ interface SessionStateFlowProps {
   isResearch?: boolean;
   isChat?: boolean;
   feedbackLoops?: FeedbackLoops | null;
+  labels?: string[] | null;
   onStepClick?: (step: string | null) => void;
+  // The concurrent diagram (parallel agents, forward edges, the merged node) is
+  // the full-flow default; a FastTrack session renders the legacy single-agent
+  // chain instead, and a caller can still override the choice per render.
   concurrent?: boolean;
 }
 
@@ -558,8 +563,9 @@ export function SessionStateFlow({
   isResearch = false,
   isChat = false,
   feedbackLoops,
+  labels,
   onStepClick,
-  concurrent = SHOW_CONCURRENT_FLOW,
+  concurrent = !isFastTrack(labels),
 }: SessionStateFlowProps) {
   const showConcurrent = concurrent && !isResearch;
   const flow = useMemo(() => {
@@ -681,12 +687,6 @@ export function SessionStateFlow({
     };
   }, [flow, showConcurrent]);
 
-  const currentNode = step
-    ? flow.find((node) => node.steps.includes(step))
-    : undefined;
-  const currentLabel = step
-    ? (STEP_LABELS[step] ?? (currentNode && nodeLabel(currentNode, isChat)))
-    : undefined;
   const finished =
     step === "completed" ||
     step === "merged" ||
@@ -705,29 +705,77 @@ export function SessionStateFlow({
         className={`session-flow-track-wrap${isResearch ? " no-loops" : ""}`}
         ref={trackRef}
       >
-        <div className="session-flow-track">
-          {flow.map((node, index) => (
-            <Fragment key={node.key}>
-              {index > 0 && (
-                <span className="session-flow-separator" aria-hidden="true" />
-              )}
-              <button
-                type="button"
-                className={`session-flow-node tone-${node.tone} ${states[index]}${onStepClick ? " clickable" : ""}`}
-                data-state={states[index]}
-                data-node={node.key}
-                onClick={() =>
-                  onStepClickRef.current?.(
-                    historyStepForNode(node, states[index], step),
-                  )
-                }
-                aria-label={`History for ${nodeLabel(node, isChat)}`}
-              >
-                {nodeLabel(node, isChat)}
-              </button>
-            </Fragment>
-          ))}
-        </div>
+        {showConcurrent ? (
+          <div className="session-flow-track concurrent">
+            {stages.map((stage, stageIndex) => (
+              <Fragment key={stage.key}>
+                {stageIndex > 0 && (
+                  <span className="session-flow-separator" aria-hidden="true" />
+                )}
+                <div className="session-flow-stage" data-stage={stage.key}>
+                  {stage.nodes.map((node) => {
+                    const state = stateByKey[node.key] ?? "upcoming";
+                    return (
+                      <div className="session-flow-cell" key={node.key}>
+                        <button
+                          type="button"
+                          className={`session-flow-node tone-${node.tone} ${state}${onStepClick ? " clickable" : ""}`}
+                          data-state={state}
+                          data-node={node.key}
+                          onClick={() =>
+                            onStepClickRef.current?.(
+                              historyStepForNode(node, state, step),
+                            )
+                          }
+                          aria-label={`History for ${node.label}`}
+                        >
+                          {node.label}
+                        </button>
+                        <div className="session-flow-agents" aria-hidden="true">
+                          {agentsFor(node).map((activeStep, index) => (
+                            <span
+                              className={`session-flow-agent tone-${node.tone}`}
+                              data-step={activeStep}
+                              key={`${activeStep}-${index}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Fragment>
+            ))}
+          </div>
+        ) : (
+          <div className="session-flow-track">
+            {flow.map((node, index) => (
+              <Fragment key={node.key}>
+                {index > 0 && (
+                  <span className="session-flow-separator" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  className={`session-flow-node tone-${node.tone} ${stateByKey[node.key] ?? "upcoming"}${onStepClick ? " clickable" : ""}`}
+                  data-state={stateByKey[node.key] ?? "upcoming"}
+                  data-node={node.key}
+                  onClick={() =>
+                    onStepClickRef.current?.(
+                      historyStepForNode(
+                        node,
+                        stateByKey[node.key] ?? "upcoming",
+                        step,
+                      ),
+                    )
+                  }
+                  aria-label={`History for ${nodeLabel(node, isChat)}`}
+                >
+                  {nodeLabel(node, isChat)}
+                </button>
+              </Fragment>
+            ))}
+          </div>
+        )}
         {!isResearch && (
           <>
             <div className="session-flow-loops">

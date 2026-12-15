@@ -35,6 +35,13 @@ from demetra.workflows.review import run_review_agents
 from demetra.workflows.validate import run_validate_agent
 
 
+SOLO_BUILD_NOTE = "\n\nNo test plan was produced for this build: also write the tests it implies."
+
+FASTTRACK_BUILD_NOTE = (
+    "\n\nThis session runs the FastTrack flow: implement the change and the tests it needs in one pass."
+)
+
+
 async def check_and_compact_context(context: Context, context_tokens: int | None = None) -> None:
     """Compact the build session when its context snapshot exceeds the threshold.
 
@@ -106,14 +113,15 @@ async def run_feature_and_tests_agents(
     result is inspected; a non-zero exit from either raises a typed agent error.
     Without a test plan the fallback ``build-solo-agent`` implements the feature
     and its tests together, so test ownership stays with an agent that can edit
-    test files and the regular build agent still never writes them. On a later
-    iteration the tests agent receives the active feedback on top of the test
-    plan, so a review or validate comment that asks for a test change reaches the
-    agent allowed to make it. ``feedback`` carries first-iteration feedback (such
-    as a CodeRabbit review summary) straight to the tests agent without exposing
-    the initial implementation plan to it. The feature session only becomes the
-    task's primary session once both agents succeeded, so a failed run is never
-    the session the next run resumes.
+    test files and the regular build agent still never writes them. A FastTrack
+    session has no test plan by definition, so it always takes that solo path.
+    On a later iteration the tests agent receives the active feedback on top of
+    the test plan, so a review or validate comment that asks for a test change
+    reaches the agent allowed to make it. ``feedback`` carries first-iteration
+    feedback (such as a CodeRabbit review summary) straight to the tests agent
+    without exposing the initial implementation plan to it. The feature session
+    only becomes the task's primary session once both agents succeeded, so a
+    failed run is never the session the next run resumes.
 
     Args:
         context: The workflow context.
@@ -144,7 +152,11 @@ async def run_feature_and_tests_agents(
     )
     invoked_at = int(time.time() * 1000)
     tests_title = f"{context.task.full_title} - tests"
-    test_plan = context.session.test_plan if context.session is not None else None
+    is_fasttrack = context.session is not None and context.session.is_fasttrack
+    # A FastTrack session runs the plan and build agents only: the change and
+    # the tests it needs come from the single solo build agent below, so any
+    # plan left on the session from an earlier full-flow run is ignored.
+    test_plan = None if is_fasttrack else (context.session.test_plan if context.session is not None else None)
     if not is_first_build:
         build_plan = f"{build_plan}{FEEDBACK_POLICY}"
 
@@ -153,9 +165,10 @@ async def run_feature_and_tests_agents(
         # implement, so the fallback solo agent implements the feature and its
         # tests together; the feature-only build agent never writes tests.
         print_message("Running BUILD agent", style="heading")
+        solo_note = FASTTRACK_BUILD_NOTE if is_fasttrack else SOLO_BUILD_NOTE
         exit_code, stdout, stderr = await opencode_build_agent(
             target_path=context.worktree_path,
-            task=f"{build_plan}\n\nNo test plan was produced for this build: also write the tests it implies.",
+            task=f"{build_plan}{solo_note}",
             session_id=context.session_id,
             task_title=context.task.full_title,
             project_id=context.project.id,
@@ -499,7 +512,9 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
 
         await check_and_compact_context(context, context_tokens)
 
-        has_test_plan = context.session is not None and bool(context.session.test_plan)
+        has_test_plan = (
+            context.session is not None and bool(context.session.test_plan) and not context.session.is_fasttrack
+        )
         if has_test_plan and not fix_pass_done:
             fix_pass_done = True
             await run_build_fix_pass(context=context)

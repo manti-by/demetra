@@ -1,6 +1,12 @@
+import importlib
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
 import sqlalchemy as sa
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 
 from migrations.versions.b0c1d2e3f4a5_normalize_empty_session_ids import (
     upgrade as normalize_session_ids,
@@ -9,6 +15,11 @@ from migrations.versions.e5f6a7b8c9d0_seed_linear_defaults_into_user_environment
     _linear_default_rows,
     downgrade,
 )
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
+SESSIONS_ACTIVE_STEPS_REVISION = "a5b6c7d8e9f0"
 
 
 def _seed_table(connection) -> None:
@@ -98,3 +109,49 @@ class TestNormalizeEmptySessionIds:
             ("null", None),
             ("real", "ses_1"),
         ]
+
+
+class TestSessionsLabelsMigration:
+    """Covers the Alembic revision that ships ``sessions.labels``."""
+
+    @staticmethod
+    def _labels_migration():
+        matches = sorted((REPOSITORY_ROOT / "migrations" / "versions").glob("*_add_sessions_labels_column.py"))
+        assert len(matches) == 1, "expected exactly one add_sessions_labels_column migration"
+        return importlib.import_module(f"migrations.versions.{matches[0].stem}")
+
+    def test_the_revision_follows_the_active_steps_head(self):
+        migration = self._labels_migration()
+
+        assert migration.down_revision == SESSIONS_ACTIVE_STEPS_REVISION
+
+    def test_the_script_directory_reports_a_single_head(self):
+        migration = self._labels_migration()
+        config = Config(str(REPOSITORY_ROOT / "alembic.ini"))
+
+        script = ScriptDirectory.from_config(config)
+
+        heads = script.get_heads()
+        assert len(heads) == 1
+        assert heads[0] == migration.revision
+
+    def test_upgrade_adds_the_labels_column(self):
+        migration = self._labels_migration()
+        op = MagicMock()
+
+        with patch.object(migration, "op", op):
+            migration.upgrade()
+
+        assert op.add_column.call_count == 1
+        table_name, column = op.add_column.call_args.args
+        assert table_name == "sessions"
+        assert column.name == "labels"
+
+    def test_downgrade_drops_the_labels_column(self):
+        migration = self._labels_migration()
+        op = MagicMock()
+
+        with patch.object(migration, "op", op):
+            migration.downgrade()
+
+        op.drop_column.assert_called_once_with("sessions", "labels")

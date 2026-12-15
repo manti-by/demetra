@@ -137,6 +137,26 @@ class TestSessionStateActiveSteps:
         assert first == second
 
 
+class TestSessionLabels:
+    """Covers the flow verdict a session and its status carry."""
+
+    def test_a_session_built_without_labels_is_unlabelled(self):
+        session = Session(
+            task_id="TASK-1",
+            build_plan="plan",
+            posted_to_linear=False,
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+
+        assert session.labels == []
+
+    def test_a_status_built_without_labels_is_unlabelled(self):
+        state = SessionState(step="build", name="S")
+
+        assert state.labels == []
+
+
 class TestEnvironment:
     def test_environment_defaults_to_project_scope(self):
         env = Environment(key="MY_KEY", value="my_value")

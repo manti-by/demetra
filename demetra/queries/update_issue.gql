@@ -1,4 +1,4 @@
-mutation UpdateIssue($id: ID!, $input: IssueUpdateInput!) {
+mutation UpdateIssue($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) {
     success
     issue {

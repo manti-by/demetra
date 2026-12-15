@@ -14,6 +14,11 @@ from demetra.library.exceptions import (
 CODERABBIT_AUTHOR_LOGINS: tuple[str, ...] = ("coderabbitai[bot]", "coderabbitai")
 
 
+FASTTRACK_LABEL = "FastTrack"
+
+FULLFLOW_LABEL = "FullFlow"
+
+
 SEARCH_STOP_WORDS: frozenset[str] = frozenset(
     {
         "a",
