@@ -8,7 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
-- [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — The version bump service was extended to support Rust projects by adding `Cargo.toml` version updates alongside existing `pyproject.toml` handling, reusing section-splicing logic and introducing a manifest/section table while maintaining the existing API and test coverage. (2026-12-17)
+- [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — The version-bump service was extended to support Rust projects by adding `Cargo.toml` version bumping with proper semver validation, handling both `[package]` and `[workspace.package]` sections while refreshing `Cargo.lock` when present, alongside maintaining existing Python `pyproject.toml` support, with all tests passing except one pre-existing conflict. (2026-12-17)
 - [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack workflow for small changes that uses a session-scoped labels column and LLM decider to skip test planning and testing agents, with verdicts mirrored to Linear tickets and appropriate flow diagrams rendered. (2026-12-14)
 - [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
