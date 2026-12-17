@@ -327,46 +327,98 @@ async def cleanup_project_resources(project: dict[str, Any]) -> None:
 # Matches MAJOR.MINOR.PATCH with optional PEP 440 pre-release / build suffix.
 PROJECT_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)(.*)$")
 
+# Cargo versions reject a trailing numeric component such as 1.2.3.4.
+CARGO_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)((?!\.\d).*)$")
+
+MANIFEST_VERSION_SECTIONS: tuple[
+    tuple[str, re.Pattern[str], tuple[tuple[str, ...], ...]], ...
+] = (
+    ("pyproject.toml", PROJECT_VERSION_PATTERN, (("project",),)),
+    ("Cargo.toml", CARGO_VERSION_PATTERN, (("package",), ("workspace", "package"))),
+)
+
+BumpRecord = tuple[tuple[str, ...], str, str]
+
+_TOML_VERSION_ASSIGNMENT_PATTERN = re.compile(
+    r'^(?P<indent>[ \t]*)(?P<key>'
+    r'"(?:[^"\\\n]|\\.)*"|'
+    r"'[^'\n]*'|"
+    r"[A-Za-z0-9_-]+)"
+    r"(?P<separator>[ \t]*=[ \t]*)(?P<quote>[\"'])(?P<value>[^\"'\n]*)(?P=quote)"
+    r"(?P<rest>[^\r\n]*)(?P<newline>\r?\n?)$"
+)
+
 
 def bump_project_version(
     target_path: Path, is_major: bool = False, is_minor: bool = False, is_patch: bool = True
 ) -> str | None:
-    """Bump the ``[project]`` version in pyproject.toml and write it back.
+    """Bump the manifest version in pyproject.toml or Cargo.toml and write it back.
 
-    Every feature/bugfix workflow bumps the minor version; the major version
-    is preserved and bumped manually only. The patch component is reset. The
-    file is rewritten atomically via a temp file.
+    A feature/bugfix workflow bumps the patch version by default; the major
+    version is preserved and bumped manually only. ``pyproject.toml``
+    ``[project]`` and ``Cargo.toml`` ``[package]`` and ``[workspace.package]``
+    are each bumped from their own current version when present. Every
+    manifest is rewritten atomically via a temp file; a missing, unreadable or
+    versionless manifest is logged and skipped instead of raised. An existing
+    ``Cargo.lock`` is refreshed when a ``Cargo.toml`` version is bumped.
 
     Args:
-        target_path: Directory containing ``pyproject.toml``.
+        target_path: Directory containing the manifest files.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
 
     Returns:
-        str | None: The new version string, or None when the version could
-            not be read or bumped.
+        str | None: The first new version string, or None when no manifest
+            declared a bumpable version.
     """
-    try:
-        pyproject_file = target_path / "pyproject.toml"
-        content = pyproject_file.read_text(encoding="utf-8")
-        data = tomllib.loads(content)
-    except FileNotFoundError:
-        logger.warning(f"The configuration file was not found at {target_path}")
-        return None
-    except PermissionError:
-        logger.warning("You do not have permission to read pyproject.toml")
-        return None
-    except tomllib.TOMLDecodeError as e:
-        logger.warning(f"Invalid TOML syntax - {e}")
-        return None
+    new_version: str | None = None
+    for file_name, version_pattern, section_paths in MANIFEST_VERSION_SECTIONS:
+        manifest_file = target_path / file_name
+        if not manifest_file.is_file():
+            continue
+        bumped = _bump_manifest_versions(
+            manifest_file=manifest_file,
+            section_paths=section_paths,
+            version_pattern=version_pattern,
+            is_major=is_major,
+            is_minor=is_minor,
+            is_patch=is_patch,
+        )
+        for _section_path, _, bumped_version in bumped:
+            logger.info(msg=f"Bumped {file_name} version to {bumped_version}")
+            if new_version is None:
+                new_version = bumped_version
+        if file_name == "Cargo.toml" and bumped:
+            _refresh_cargo_lock(cargo_file=manifest_file, bumps=bumped)
+    if new_version is None:
+        logger.warning(msg=f"No supported version manifest was bumped in {target_path}")
+    return new_version
 
-    try:
-        current_version = data["project"]["version"]
-    except KeyError:
-        logger.warning("Project version not found in pyproject.toml")
-        return None
 
-    match = PROJECT_VERSION_PATTERN.match(current_version)
+def _next_version(
+    current_version: str,
+    is_major: bool,
+    is_minor: bool,
+    is_patch: bool,
+    pattern: re.Pattern[str] = PROJECT_VERSION_PATTERN,
+) -> str | None:
+    """Increment one version axis, preserving the components below it and any suffix.
+
+    Args:
+        current_version: The version declared in the manifest.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
+        pattern: The version pattern accepted for the manifest format.
+
+    Returns:
+        str | None: The new version string, or None when the current version
+            does not start with MAJOR.MINOR.PATCH.
+    """
+    match = pattern.match(current_version)
     if not match:
-        logger.warning(f"Invalid version format: {current_version!r}")
+        logger.warning(msg=f"Invalid version format: {current_version!r}")
         return None
 
     major = int(match.group(1))
@@ -383,67 +435,499 @@ def bump_project_version(
     if is_patch:
         patch += 1
 
-    suffix = match.group(4)  # PEP 440 suffix, empty for plain semver
-    new_version = f"{major}.{minor}.{patch}{suffix}"
+    suffix = match.group(4)
+    return f"{major}.{minor}.{patch}{suffix}"
+
+
+def _bump_manifest_versions(
+    manifest_file: Path,
+    section_paths: tuple[tuple[str, ...], ...],
+    version_pattern: re.Pattern[str],
+    is_major: bool,
+    is_minor: bool,
+    is_patch: bool,
+) -> list[BumpRecord]:
+    """Bump the version declared in each present section of one manifest.
+
+    Args:
+        manifest_file: The manifest to rewrite, e.g. ``pyproject.toml``.
+        section_paths: TOML section paths that may declare the version, e.g.
+            ``(("package",), ("workspace", "package"))``.
+        version_pattern: The version pattern accepted for the manifest format.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
+
+    Returns:
+        list[BumpRecord]: The section path, previous version and new version
+            for each bumped section; empty when the manifest could not be read
+            or declared no bumpable version.
+    """
+    try:
+        content = manifest_file.read_text(encoding="utf-8")
+        data = tomllib.loads(content)
+    except FileNotFoundError:
+        logger.warning(msg=f"The configuration file was not found at {manifest_file.parent}")
+        return []
+    except PermissionError:
+        logger.warning(msg=f"You do not have permission to read {manifest_file.name}")
+        return []
+    except tomllib.TOMLDecodeError as e:
+        logger.warning(msg=f"Invalid TOML syntax in {manifest_file.name} - {e}")
+        return []
 
     lines = content.splitlines(keepends=True)
-    project_start = _find_section_start(lines, "[project]")
-    if project_start is None:
-        logger.warning("Project section not found in pyproject.toml")
-        return None
+    replacements: list[tuple[int, str]] = []
+    bumps: list[BumpRecord] = []
 
-    project_end = _find_next_section_start(lines, project_start + 1)
-    if project_end is None:
-        project_end = len(lines)
+    for section_path in section_paths:
+        section: Any = data
+        for key in section_path:
+            section = section.get(key) if isinstance(section, dict) else None
+        if not isinstance(section, dict):
+            continue
 
-    # Extract the [project] section body, apply regex, then splice it back.
-    project_lines = lines[project_start:project_end]
-    project_text = "".join(project_lines)
+        header = f"[{'.'.join(section_path)}]"
+        current_version = section.get("version")
+        if not isinstance(current_version, str):
+            logger.warning(msg=f"Version not found in {header} section of {manifest_file.name}")
+            continue
 
-    new_project_text, count = re.subn(
-        r'^(\s*version\s*=\s*)(["\'])([^"\']+)(["\'])(.*)',
-        rf"\g<1>\g<2>{new_version}\g<2>\g<5>",
-        project_text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if count == 0:
-        logger.warning("Project version field not found in [project] section")
-        return None
+        new_version = _next_version(
+            current_version=current_version,
+            is_major=is_major,
+            is_minor=is_minor,
+            is_patch=is_patch,
+            pattern=version_pattern,
+        )
+        if new_version is None:
+            continue
 
-    lines[project_start:project_end] = [new_project_text]
+        section_start = _find_section_start(lines=lines, target=section_path)
+        if section_start is None:
+            logger.warning(msg=f"{header} section not found in {manifest_file.name}")
+            continue
 
-    # Atomic write via temp file + rename.
+        section_end = _find_next_section_start(lines=lines, start=section_start + 1)
+        if section_end is None:
+            section_end = len(lines)
+
+        version_line = _find_version_assignment(lines=lines, start=section_start + 1, end=section_end)
+        match = _match_version_assignment(lines[version_line]) if version_line is not None else None
+        if version_line is None or match is None or match.group("value") != current_version:
+            logger.warning(msg=f"Version field not found in {header} section of {manifest_file.name}")
+            continue
+
+        replacements.append((version_line, _replace_assignment_value(match=match, new_version=new_version)))
+        bumps.append((section_path, current_version, new_version))
+
+    if not bumps:
+        return []
+
+    for line_index, new_line in sorted(replacements, key=lambda item: item[0], reverse=True):
+        lines[line_index] = new_line
+
+    updated_content = "".join(lines)
+    try:
+        updated_data = tomllib.loads(updated_content)
+    except tomllib.TOMLDecodeError as e:
+        logger.warning(msg=f"Bumped manifest has invalid TOML in {manifest_file.name} - {e}")
+        return []
+
+    for section_path, _, new_version in bumps:
+        section: Any = updated_data
+        for key in section_path:
+            section = section.get(key) if isinstance(section, dict) else None
+        if not isinstance(section, dict) or section.get("version") != new_version:
+            logger.warning(
+                msg=f"Version field was not rewritten in [{'.'.join(section_path)}] section of {manifest_file.name}"
+            )
+            return []
+
+    _atomic_write_text(path=manifest_file, content=updated_content)
+    return bumps
+
+
+def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
+    """Refresh local package versions in an existing ``Cargo.lock``.
+
+    Args:
+        cargo_file: The bumped ``Cargo.toml`` path.
+        bumps: The section bumps applied to the manifest.
+    """
+    lock_file = cargo_file.with_name("Cargo.lock")
+    if not lock_file.is_file():
+        return
+
+    try:
+        lock_content = lock_file.read_text(encoding="utf-8")
+        tomllib.loads(lock_content)
+        cargo_data = tomllib.loads(cargo_file.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        logger.warning(msg=f"Failed to prepare Cargo.lock refresh - {e}")
+        return
+
+    named_updates: dict[str, str] = {}
+    workspace_updates: list[tuple[str, str]] = []
+    for section_path, old_version, new_version in bumps:
+        if section_path == ("package",):
+            package = cargo_data.get("package")
+            name = package.get("name") if isinstance(package, dict) else None
+            if isinstance(name, str):
+                named_updates[name] = new_version
+        elif section_path == ("workspace", "package"):
+            workspace_updates.append((old_version, new_version))
+
+    if not named_updates and not workspace_updates:
+        return
+
+    lines = lock_content.splitlines(keepends=True)
+    replacements: list[tuple[int, str]] = []
+    expected_versions: dict[str, str] = {}
+    headers = _iter_section_headers(lines=lines)
+    for header_index, (line_index, (is_array, path)) in enumerate(headers):
+        if not is_array or path != ("package",):
+            continue
+        block_end = headers[header_index + 1][0] if header_index + 1 < len(headers) else len(lines)
+        try:
+            block_data = tomllib.loads("".join(lines[line_index:block_end]))
+        except tomllib.TOMLDecodeError:
+            continue
+        package_entries = block_data.get("package")
+        if not isinstance(package_entries, list) or len(package_entries) != 1:
+            continue
+        package = package_entries[0]
+        if not isinstance(package, dict) or "source" in package:
+            continue
+        name = package.get("name")
+        current_version = package.get("version")
+        if not isinstance(name, str) or not isinstance(current_version, str):
+            continue
+        new_version: str | None = None
+        if name in named_updates:
+            new_version = named_updates[name]
+        else:
+            for old_version, candidate in workspace_updates:
+                if current_version == old_version:
+                    new_version = candidate
+        if new_version is None:
+            continue
+
+        version_line = _find_version_assignment(lines=lines, start=line_index + 1, end=block_end)
+        match = _match_version_assignment(lines[version_line]) if version_line is not None else None
+        if version_line is None or match is None or match.group("value") != current_version:
+            logger.warning(msg=f"Version field not found for Cargo.lock package {name}")
+            return
+
+        replacements.append((version_line, _replace_assignment_value(match=match, new_version=new_version)))
+        expected_versions[name] = new_version
+
+    if not replacements:
+        return
+
+    for line_index, new_line in sorted(replacements, key=lambda item: item[0], reverse=True):
+        lines[line_index] = new_line
+
+    updated_content = "".join(lines)
+    try:
+        updated_data = tomllib.loads(updated_content)
+    except tomllib.TOMLDecodeError as e:
+        logger.warning(msg=f"Refreshed Cargo.lock has invalid TOML - {e}")
+        return
+
+    locked_versions = {
+        package.get("name"): package.get("version")
+        for package in updated_data.get("package", [])
+        if isinstance(package, dict) and "source" not in package
+    }
+    for name, expected_version in expected_versions.items():
+        if locked_versions.get(name) != expected_version:
+            logger.warning(msg=f"Cargo.lock version was not rewritten for package {name}")
+            return
+
+    _atomic_write_text(path=lock_file, content=updated_content)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write text to a file atomically via a temp file and rename.
+
+    Args:
+        path: The destination file.
+        content: The full new file content.
+    """
     with tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
-        dir=pyproject_file.parent,
+        dir=path.parent,
         delete=False,
     ) as tmp:
-        tmp.write("".join(lines))
+        tmp.write(content)
         tmp_path = tmp.name
-    os.replace(tmp_path, pyproject_file)
-
-    return new_version
+    os.replace(tmp_path, path)
 
 
-def _find_section_start(lines: list[str], target: str) -> int | None:
+def _match_version_assignment(line: str) -> re.Match[str] | None:
+    """Match a simple TOML ``version`` assignment line, including quoted keys.
+
+    Args:
+        line: The TOML source line.
+
+    Returns:
+        re.Match[str] | None: The match, or None when the line does not assign
+            the simple key ``version``.
+    """
+    match = _TOML_VERSION_ASSIGNMENT_PATTERN.match(line)
+    if match is None:
+        return None
+    if _decode_toml_key_token(match.group("key")) != "version":
+        return None
+    return match
+
+
+def _replace_assignment_value(match: re.Match[str], new_version: str) -> str:
+    """Rewrite the quoted value of a matched version assignment line.
+
+    Args:
+        match: The assignment line match.
+        new_version: The version string to insert.
+
+    Returns:
+        str: The rewritten line with all formatting preserved.
+    """
+    return (
+        f"{match.group('indent')}{match.group('key')}{match.group('separator')}"
+        f"{match.group('quote')}{new_version}{match.group('quote')}"
+        f"{match.group('rest')}{match.group('newline')}"
+    )
+
+
+def _find_version_assignment(lines: list[str], start: int, end: int) -> int | None:
+    """Return the index of the ``version`` assignment line in a TOML section.
+
+    Lines inside multiline strings and comments are skipped.
+
+    Args:
+        lines: The file lines.
+        start: The line index to begin searching from.
+        end: The exclusive line index to stop searching at.
+
+    Returns:
+        int | None: The index of the matching assignment line, or None.
+    """
+    state: str | None = None
+    for i in range(start, end):
+        line = lines[i]
+        if state is None and _match_version_assignment(line) is not None:
+            return i
+        state = _advance_multiline_state(line=line, state=state)
+    return None
+
+
+def _advance_multiline_state(line: str, state: str | None) -> str | None:
+    """Track TOML multiline string state across a line.
+
+    Args:
+        line: The TOML source line.
+        state: The open multiline string delimiter, or None.
+
+    Returns:
+        str | None: The open multiline string delimiter after this line.
+    """
+    i = 0
+    while i < len(line):
+        if state is not None:
+            if line.startswith(state * 3, i):
+                state = None
+                i += 3
+            else:
+                i += 1
+            continue
+        ch = line[i]
+        if ch == "#":
+            break
+        if line.startswith('"""', i):
+            state = '"'
+            i += 3
+        elif line.startswith("'''", i):
+            state = "'"
+            i += 3
+        elif ch == '"':
+            i += 1
+            while i < len(line):
+                if line[i] == "\\":
+                    i += 2
+                elif line[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+        elif ch == "'":
+            i += 1
+            while i < len(line) and line[i] != "'":
+                i += 1
+            if i < len(line):
+                i += 1
+        else:
+            i += 1
+    return state
+
+
+def _iter_section_headers(lines: list[str]) -> list[tuple[int, tuple[bool, tuple[str, ...]]]]:
+    """Return table header locations and their parsed paths.
+
+    Args:
+        lines: The TOML file lines.
+
+    Returns:
+        list[tuple[int, tuple[bool, tuple[str, ...]]]]: Each header line index
+            paired with whether it is an array table and its key path.
+    """
+    headers: list[tuple[int, tuple[bool, tuple[str, ...]]]] = []
+    state: str | None = None
+    for i, line in enumerate(lines):
+        if state is None:
+            parsed = _parse_toml_header(line)
+            if parsed is not None:
+                headers.append((i, parsed))
+        state = _advance_multiline_state(line=line, state=state)
+    return headers
+
+
+def _parse_toml_header(line: str) -> tuple[bool, tuple[str, ...]] | None:
+    """Parse a TOML table or array-of-tables header line.
+
+    Args:
+        line: The TOML source line.
+
+    Returns:
+        tuple[bool, tuple[str, ...]] | None: Whether the header is an array
+            table and its key path, or None when the line is not a header.
+    """
+    stripped = line.lstrip()
+    if not stripped.startswith("["):
+        return None
+    is_array = stripped.startswith("[[")
+    open_len = 2 if is_array else 1
+    quote: str | None = None
+    escaped = False
+    close_index: int | None = None
+    i = open_len
+    while i < len(stripped):
+        ch = stripped[i]
+        if quote is not None:
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif is_array and stripped.startswith("]]", i):
+            close_index = i
+            break
+        elif not is_array and ch == "]":
+            close_index = i
+            break
+        i += 1
+    if close_index is None:
+        return None
+    tail = stripped[close_index + (2 if is_array else 1) :].strip()
+    if tail and not tail.startswith("#"):
+        return None
+    path = _parse_toml_key_path(stripped[open_len:close_index])
+    if path is None:
+        return None
+    return is_array, path
+
+
+def _parse_toml_key_path(raw: str) -> tuple[str, ...] | None:
+    """Parse a dotted TOML key path with optional quoted keys and whitespace.
+
+    Args:
+        raw: The raw key path text.
+
+    Returns:
+        tuple[str, ...] | None: The decoded key parts, or None when invalid.
+    """
+    raw = raw.strip()
+    if not raw:
+        return None
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in raw:
+        if quote is not None:
+            current.append(ch)
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            current.append(ch)
+        elif ch == ".":
+            tokens.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    if quote is not None:
+        return None
+    tokens.append("".join(current).strip())
+    decoded: list[str] = []
+    for token in tokens:
+        key = _decode_toml_key_token(token)
+        if key is None:
+            return None
+        decoded.append(key)
+    return tuple(decoded)
+
+
+def _decode_toml_key_token(token: str) -> str | None:
+    """Decode one TOML key token, quoted or bare.
+
+    Args:
+        token: The key token without surrounding whitespace.
+
+    Returns:
+        str | None: The decoded key, or None when the token is invalid.
+    """
+    if not token:
+        return None
+    if token.startswith("'") and token.endswith("'") and len(token) >= 2:
+        inner = token[1:-1]
+        if "'" in inner:
+            return None
+        return inner
+    if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+        try:
+            parsed = tomllib.loads(f"{token} = 1")
+        except tomllib.TOMLDecodeError:
+            return None
+        if len(parsed) != 1:
+            return None
+        return str(next(iter(parsed)))
+    if re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        return token
+    return None
+
+
+def _find_section_start(lines: list[str], target: tuple[str, ...]) -> int | None:
     """Return the index of the line containing a TOML section header.
 
     Args:
         lines: The file lines.
-        target: The section header to find, e.g. ``"[project]"``.
+        target: The section path to find, e.g. ``("project",)``.
 
     Returns:
         int | None: The index of the matching header, or None.
     """
-    for i, line in enumerate(lines):
-        stripped = line.lstrip()
-        # Match lines like [project], [project]  # comment, etc.
-        if stripped.startswith("[") and "]" in stripped:
-            header = stripped.split("]")[0] + "]"
-            if header == target:
-                return i
+    for line_index, (is_array, path) in _iter_section_headers(lines=lines):
+        if not is_array and path == target:
+            return line_index
     return None
 
 
@@ -457,8 +941,9 @@ def _find_next_section_start(lines: list[str], start: int) -> int | None:
     Returns:
         int | None: The index of the next header, or None.
     """
+    state: str | None = None
     for i in range(start, len(lines)):
-        stripped = lines[i].lstrip()
-        if stripped.startswith("[") and "]" in stripped:
+        if state is None and _parse_toml_header(lines[i]) is not None:
             return i
+        state = _advance_multiline_state(line=lines[i], state=state)
     return None
