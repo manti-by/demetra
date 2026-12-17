@@ -324,46 +324,71 @@ async def cleanup_project_resources(project: dict[str, Any]) -> None:
         logger.exception(f"Failed to cleanup project directory: {e}")
 
 
-# Matches MAJOR.MINOR.PATCH with optional PEP 440 pre-release / build suffix.
-PROJECT_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)(.*)$")
+# Matches MAJOR.MINOR.PATCH with optional PEP 440 pre-release / build suffix; a
+# trailing numeric component such as 1.2.3.4 is not a valid version.
+PROJECT_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)((?!\.\d).*)$")
+
+MANIFEST_VERSION_SECTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
+    ("pyproject.toml", (("project",),)),
+    ("Cargo.toml", (("package",), ("workspace", "package"))),
+)
 
 
 def bump_project_version(
     target_path: Path, is_major: bool = False, is_minor: bool = False, is_patch: bool = True
 ) -> str | None:
-    """Bump the ``[project]`` version in pyproject.toml and write it back.
+    """Bump the manifest version in pyproject.toml or Cargo.toml and write it back.
 
-    Every feature/bugfix workflow bumps the minor version; the major version
-    is preserved and bumped manually only. The patch component is reset. The
-    file is rewritten atomically via a temp file.
+    A feature/bugfix workflow bumps the patch version by default; the major
+    version is preserved and bumped manually only. ``pyproject.toml``
+    ``[project]`` and ``Cargo.toml`` ``[package]`` and ``[workspace.package]``
+    are each bumped from their own current version when present. Every
+    manifest is rewritten atomically via a temp file; a missing, unreadable or
+    versionless manifest is logged and skipped instead of raised.
 
     Args:
-        target_path: Directory containing ``pyproject.toml``.
+        target_path: Directory containing the manifest files.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
 
     Returns:
-        str | None: The new version string, or None when the version could
-            not be read or bumped.
+        str | None: The first new version string, or None when no manifest
+            declared a bumpable version.
     """
-    try:
-        pyproject_file = target_path / "pyproject.toml"
-        content = pyproject_file.read_text(encoding="utf-8")
-        data = tomllib.loads(content)
-    except FileNotFoundError:
-        logger.warning(f"The configuration file was not found at {target_path}")
-        return None
-    except PermissionError:
-        logger.warning("You do not have permission to read pyproject.toml")
-        return None
-    except tomllib.TOMLDecodeError as e:
-        logger.warning(f"Invalid TOML syntax - {e}")
-        return None
+    new_version: str | None = None
+    for file_name, section_paths in MANIFEST_VERSION_SECTIONS:
+        manifest_file = target_path / file_name
+        if not manifest_file.is_file():
+            continue
+        for bumped_version in _bump_manifest_versions(
+            manifest_file=manifest_file,
+            section_paths=section_paths,
+            is_major=is_major,
+            is_minor=is_minor,
+            is_patch=is_patch,
+        ):
+            logger.info(f"Bumped {file_name} version to {bumped_version}")
+            if new_version is None:
+                new_version = bumped_version
+    if new_version is None:
+        logger.warning(f"No supported version manifest was bumped in {target_path}")
+    return new_version
 
-    try:
-        current_version = data["project"]["version"]
-    except KeyError:
-        logger.warning("Project version not found in pyproject.toml")
-        return None
 
+def _next_version(current_version: str, is_major: bool, is_minor: bool, is_patch: bool) -> str | None:
+    """Increment one version axis, preserving the components below it and any suffix.
+
+    Args:
+        current_version: The version declared in the manifest.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
+
+    Returns:
+        str | None: The new version string, or None when the current version
+            does not start with MAJOR.MINOR.PATCH.
+    """
     match = PROJECT_VERSION_PATTERN.match(current_version)
     if not match:
         logger.warning(f"Invalid version format: {current_version!r}")
@@ -383,48 +408,113 @@ def bump_project_version(
     if is_patch:
         patch += 1
 
-    suffix = match.group(4)  # PEP 440 suffix, empty for plain semver
-    new_version = f"{major}.{minor}.{patch}{suffix}"
+    suffix = match.group(4)
+    return f"{major}.{minor}.{patch}{suffix}"
+
+
+def _bump_manifest_versions(
+    manifest_file: Path,
+    section_paths: tuple[tuple[str, ...], ...],
+    is_major: bool,
+    is_minor: bool,
+    is_patch: bool,
+) -> list[str]:
+    """Bump the version declared in each present section of one manifest.
+
+    Args:
+        manifest_file: The manifest to rewrite, e.g. ``pyproject.toml``.
+        section_paths: TOML section paths that may declare the version, e.g.
+            ``(("package",), ("workspace", "package"))``.
+        is_major: Bump the major component.
+        is_minor: Bump the minor component.
+        is_patch: Bump the patch component.
+
+    Returns:
+        list[str]: The new versions, one per bumped section; empty when the
+            manifest could not be read or declared no bumpable version.
+    """
+    try:
+        content = manifest_file.read_text(encoding="utf-8")
+        data = tomllib.loads(content)
+    except FileNotFoundError:
+        logger.warning(f"The configuration file was not found at {manifest_file.parent}")
+        return []
+    except PermissionError:
+        logger.warning(f"You do not have permission to read {manifest_file.name}")
+        return []
+    except tomllib.TOMLDecodeError as e:
+        logger.warning(f"Invalid TOML syntax in {manifest_file.name} - {e}")
+        return []
 
     lines = content.splitlines(keepends=True)
-    project_start = _find_section_start(lines, "[project]")
-    if project_start is None:
-        logger.warning("Project section not found in pyproject.toml")
-        return None
+    replacements: list[tuple[int, int, str]] = []
+    new_versions: list[str] = []
 
-    project_end = _find_next_section_start(lines, project_start + 1)
-    if project_end is None:
-        project_end = len(lines)
+    for section_path in section_paths:
+        section: Any = data
+        for key in section_path:
+            section = section.get(key) if isinstance(section, dict) else None
+        if not isinstance(section, dict):
+            continue
 
-    # Extract the [project] section body, apply regex, then splice it back.
-    project_lines = lines[project_start:project_end]
-    project_text = "".join(project_lines)
+        header = f"[{'.'.join(section_path)}]"
+        current_version = section.get("version")
+        if not isinstance(current_version, str):
+            logger.warning(f"Version not found in {header} section of {manifest_file.name}")
+            continue
 
-    new_project_text, count = re.subn(
-        r'^(\s*version\s*=\s*)(["\'])([^"\']+)(["\'])(.*)',
-        rf"\g<1>\g<2>{new_version}\g<2>\g<5>",
-        project_text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if count == 0:
-        logger.warning("Project version field not found in [project] section")
-        return None
+        new_version = _next_version(
+            current_version=current_version,
+            is_major=is_major,
+            is_minor=is_minor,
+            is_patch=is_patch,
+        )
+        if new_version is None:
+            continue
 
-    lines[project_start:project_end] = [new_project_text]
+        section_start = _find_section_start(lines=lines, target=header)
+        if section_start is None:
+            logger.warning(f"{header} section not found in {manifest_file.name}")
+            continue
+
+        section_end = _find_next_section_start(lines=lines, start=section_start + 1)
+        if section_end is None:
+            section_end = len(lines)
+
+        # Extract the section body, apply regex, then splice it back.
+        section_text = "".join(lines[section_start:section_end])
+        new_section_text, count = re.subn(
+            r'^(\s*version\s*=\s*)(["\'])([^"\']+)(["\'])(.*)',
+            rf"\g<1>\g<2>{new_version}\g<2>\g<5>",
+            section_text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if count == 0:
+            logger.warning(f"Version field not found in {header} section of {manifest_file.name}")
+            continue
+
+        replacements.append((section_start, section_end, new_section_text))
+        new_versions.append(new_version)
+
+    if not new_versions:
+        return []
+
+    for section_start, section_end, new_section_text in sorted(replacements, key=lambda item: item[0], reverse=True):
+        lines[section_start:section_end] = [new_section_text]
 
     # Atomic write via temp file + rename.
     with tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
-        dir=pyproject_file.parent,
+        dir=manifest_file.parent,
         delete=False,
     ) as tmp:
         tmp.write("".join(lines))
         tmp_path = tmp.name
-    os.replace(tmp_path, pyproject_file)
+    os.replace(tmp_path, manifest_file)
 
-    return new_version
+    return new_versions
 
 
 def _find_section_start(lines: list[str], target: str) -> int | None:
