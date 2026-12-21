@@ -10,7 +10,9 @@ from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import NO_ISSUE_TOKENS_CASE
 
 
-MISSING_ITEM_RE = re.compile(r"^Plan step \d+:", re.IGNORECASE)
+MISSING_ITEM_RE = re.compile(
+    r"^(?:\d+[.)]|[-*])?\s*`?(Plan step \d+:.*?\bnot\s+(?:yet\s+)?implemented\b.*?)`?$", re.IGNORECASE
+)
 
 
 async def run_validate_agent(
@@ -90,9 +92,8 @@ async def run_validate_agent(
             continue
         if stripped.casefold() in NO_ISSUE_TOKENS_CASE:
             continue
-        if not MISSING_ITEM_RE.match(stripped):
-            continue
-        parts.append(stripped)
+        if match := MISSING_ITEM_RE.match(stripped):
+            parts.append(match.group(1))
     if not parts:
         print_message(message="All plan steps are covered, continuing the workflow.", style="result")
         return None

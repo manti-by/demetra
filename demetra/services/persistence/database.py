@@ -1905,7 +1905,7 @@ async def record_llm_call(
     Unlike ``kind='invocation'`` rows, a direct LLM call reports its own exact
     token usage, so there is no cumulative cursor to diff against and no
     ``agent_sessions`` row to attribute it to. ``step`` carries the prompt name
-    (e.g. ``summarize_plan``) so the call keeps its timeline position, and
+    (e.g. ``summarize_review``) so the call keeps its timeline position, and
     ``message`` carries the failure reason for a failed call. ``cost`` is
     derived from the usage and the rate snapshot in ``price`` when a price is
     published for the model; both stay NULL otherwise.

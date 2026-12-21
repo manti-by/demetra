@@ -80,4 +80,3 @@ All tests passed with the updated label expectations. The changes were verified 
 ## References
 
 - Related: [2026-09-27-mnt-225-add-copy-button](/pages/2026-09-27-mnt-225-add-copy-button.md)
-- External: <linear ticket URL>

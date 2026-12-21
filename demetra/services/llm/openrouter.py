@@ -32,9 +32,30 @@ ERRORS_OUTPUT_MAX_CHARS = 16_000
 
 ERRORS_MAX_TOKENS = 8192
 
+WIKI_DESCRIPTION_MAX_TOKENS = 512
+
+QUESTIONS_MAX_TOKENS = 4096
+
+REVIEW_SUMMARY_MAX_TOKENS = 8192
+
+PR_DESCRIPTION_MAX_TOKENS = 4096
+
 ErrorSource = Literal["ruff", "pytest"]
 
 TICKET_FIELDS = ("title", "description", "technical_requirements", "acceptance_criteria", "project_name")
+
+
+def _is_truncated(message: object) -> bool:
+    """Return whether an LLM response stopped at its token limit.
+
+    Args:
+        message: The chat completion returned by the chain.
+
+    Returns:
+        bool: True when the provider reports ``finish_reason == "length"``.
+    """
+    metadata = getattr(message, "response_metadata", None) or {}
+    return isinstance(metadata, dict) and metadata.get("finish_reason") == "length"
 
 
 def _exclusive(total: object, detail: object) -> int:
@@ -172,10 +193,9 @@ async def extract_questions(
     if PLAN_HAS_QUESTIONS not in plan_output:
         return []
 
-    result = []
     message = None
     try:
-        llm = await build_llm(temperature=0.1, max_tokens=1024, environment=environment)
+        llm = await build_llm(temperature=0.1, max_tokens=QUESTIONS_MAX_TOKENS, environment=environment)
         prompt = ChatPromptTemplate.from_messages(
             messages=[
                 ("system", await get_prompt(name="extract_questions")),
@@ -186,11 +206,11 @@ async def extract_questions(
 
         chain = prompt | llm
         message = await chain.ainvoke(input={"input_text": plan_output})
+        if _is_truncated(message=message):
+            raise PlanError("The question extraction was truncated by the token limit")
         parsed = output_parser.parse(text=str(message.content))
 
-        for item in parsed:
-            if question := str(item):
-                result.append(question)
+        result = [question for item in parsed if (question := str(item).strip()).endswith("?")]
     except Exception as e:
         logger.exception("LLM call failed in extract_questions")
         await _record_llm_call(
@@ -231,7 +251,7 @@ async def summarize_review(
     result: list[str] = []
     message = None
     try:
-        llm = await build_llm(temperature=0.1, max_tokens=1024, environment=environment)
+        llm = await build_llm(temperature=0.1, max_tokens=REVIEW_SUMMARY_MAX_TOKENS, environment=environment)
         prompt = ChatPromptTemplate.from_messages(
             messages=[
                 ("system", await get_prompt(name="summarize_review")),
@@ -242,6 +262,8 @@ async def summarize_review(
 
         chain = prompt | llm
         message = await chain.ainvoke(input={"input_text": review_output})
+        if _is_truncated(message=message):
+            raise ReviewError("The review summary was truncated by the token limit")
         parsed = output_parser.parse(text=str(message.content))
 
         for item in parsed:
@@ -327,8 +349,7 @@ async def extract_errors(
 
         chain = prompt | llm
         message = await chain.ainvoke(input={"source": source, "errors_output": errors_output})
-        metadata = getattr(message, "response_metadata", None) or {}
-        if isinstance(metadata, dict) and metadata.get("finish_reason") == "length":
+        if _is_truncated(message=message):
             raise LintError("The error extraction was truncated by the token limit")
         parsed = output_parser.parse(text=str(message.content))
 
@@ -470,10 +491,9 @@ async def decide_fasttrack(
             ]
         )
         message = await (prompt | llm).ainvoke(input={"task_text": task_text})
-        metadata = getattr(message, "response_metadata", None) or {}
         if not str(message.content).strip():
             raise FastTrackError("The decider returned no answer")
-        if isinstance(metadata, dict) and metadata.get("finish_reason") == "length":
+        if _is_truncated(message=message):
             raise FastTrackError("The decider answer was truncated by the token limit")
     except Exception as e:
         logger.exception("LLM call failed in decide_fasttrack")
@@ -498,7 +518,6 @@ async def compose_wiki_page(
     title: str,
     page_type: str,
     ticket_text: str,
-    description: str,
     build_plan: str,
     diff_summary: str,
     diff_excerpt: str,
@@ -519,8 +538,8 @@ async def compose_wiki_page(
     Args:
         title: The page title, rendered as the H1 above the returned body.
         page_type: The page type driving the section presets.
-        ticket_text: The Linear ticket body formatted for LLM consumption.
-        description: The Linear ticket description.
+        ticket_text: The task body formatted for LLM consumption, including
+            its description.
         build_plan: The session build plan, or an empty string.
         diff_summary: The git diff stat text, or an empty string.
         diff_excerpt: A bounded excerpt of the unified diff holding the changed
@@ -541,8 +560,9 @@ async def compose_wiki_page(
         str: The page body Markdown, starting at the first ``##`` heading.
 
     Raises:
-        WikiError: When the LLM call fails, returns no usable body, or returns a
-            body that does not carry every ``WIKI_REQUIRED_SECTIONS`` heading.
+        WikiError: When the LLM call fails, is truncated by the token limit,
+            returns no usable body, or returns a body that does not carry every
+            ``WIKI_REQUIRED_SECTIONS`` heading.
     """
     related_block = (
         "\n".join(related_links)
@@ -553,7 +573,6 @@ async def compose_wiki_page(
         "title": title,
         "page_type": page_type,
         "ticket_text": ticket_text,
-        "description": description,
         "build_plan": build_plan,
         "diff_summary": diff_summary,
         "diff_excerpt": diff_excerpt,
@@ -561,6 +580,7 @@ async def compose_wiki_page(
         "linear_url": linear_url,
         "related": related_block,
     }
+    result = None
     try:
         llm = await build_llm(temperature=0.3, max_tokens=4096, environment=environment)
         prompt = ChatPromptTemplate.from_messages(
@@ -569,7 +589,7 @@ async def compose_wiki_page(
                 (
                     "human",
                     "Page type: {page_type}\n\nTitle: {title}\n\nTicket:\n{ticket_text}\n\n"
-                    "Description:\n{description}\n\nBuild plan:\n{build_plan}\n\n"
+                    "Build plan:\n{build_plan}\n\n"
                     "Diff summary:\n{diff_summary}\n\nDiff excerpt:\n{diff_excerpt}\n\n"
                     "Session log tail:\n{log_tail}\n\n"
                     "Linear ticket URL: {linear_url}\n\nSibling pages to cross-link:\n{related}",
@@ -579,9 +599,13 @@ async def compose_wiki_page(
 
         chain = prompt | llm
         result = await chain.ainvoke(input=template_input)
+        if _is_truncated(message=result):
+            raise WikiError("The wiki page body was truncated by the token limit")
     except Exception as e:
         logger.exception("LLM call failed in compose_wiki_page")
-        await _record_llm_call(task_id=task_id, step="compose_wiki_page", environment=environment, error=str(e))
+        await _record_llm_call(
+            task_id=task_id, step="compose_wiki_page", environment=environment, message=result, error=str(e)
+        )
         raise WikiError("Failed to compose the wiki page body") from None
 
     await _record_llm_call(task_id=task_id, step="compose_wiki_page", environment=environment, message=result)
@@ -608,10 +632,11 @@ async def compose_wiki_description(*, content: str, environment: SessionEnvironm
         str: A single summary sentence without quotes, fences or a prefix.
 
     Raises:
-        WikiError: When the LLM call fails or returns no usable sentence.
+        WikiError: When the LLM call fails, is truncated by the token limit, or
+            returns no usable sentence.
     """
     try:
-        llm = await build_llm(temperature=0.0, max_tokens=128, environment=environment)
+        llm = await build_llm(temperature=0.0, max_tokens=WIKI_DESCRIPTION_MAX_TOKENS, environment=environment)
         prompt = ChatPromptTemplate.from_messages(
             messages=[
                 ("system", await get_prompt(name="wiki_description")),
@@ -619,6 +644,8 @@ async def compose_wiki_description(*, content: str, environment: SessionEnvironm
             ]
         )
         result = await (prompt | llm).ainvoke(input={"content": content})
+        if _is_truncated(message=result):
+            raise WikiError("The wiki page description was truncated by the token limit")
     except Exception:
         logger.exception("LLM call failed in compose_wiki_description")
         raise WikiError("Failed to compose the wiki page description") from None
@@ -651,10 +678,12 @@ async def generate_pr_description(
         str: The generated PR description.
 
     Raises:
-        PrDescriptionError: When the LLM call fails.
+        PrDescriptionError: When the LLM call fails or its description is
+            truncated by the token limit.
     """
+    result = None
     try:
-        llm = await build_llm(temperature=0.1, max_tokens=1024, environment=environment)
+        llm = await build_llm(temperature=0.1, max_tokens=PR_DESCRIPTION_MAX_TOKENS, environment=environment)
         prompt = ChatPromptTemplate.from_messages(
             messages=[
                 ("system", await get_prompt(name="generate_pr_description")),
@@ -669,9 +698,13 @@ async def generate_pr_description(
                 "build_plan": build_plan or "No build plan available.",
             }
         )
+        if _is_truncated(message=result):
+            raise PrDescriptionError("The PR description was truncated by the token limit")
     except Exception as e:
         logger.exception("LLM call failed in generate_pr_description")
-        await _record_llm_call(task_id=task_id, step="generate_pr_description", environment=environment, error=str(e))
+        await _record_llm_call(
+            task_id=task_id, step="generate_pr_description", environment=environment, message=result, error=str(e)
+        )
         raise PrDescriptionError("Failed to generate the PR description") from None
 
     await _record_llm_call(task_id=task_id, step="generate_pr_description", environment=environment, message=result)

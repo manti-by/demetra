@@ -270,7 +270,7 @@ async def run_plan_step(context: Context) -> str | None:
             task_id=context.task.id,
             environment=context.environment,
         )
-        questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
+        questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
             await _run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
