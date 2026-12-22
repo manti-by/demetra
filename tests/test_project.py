@@ -250,7 +250,7 @@ class TestBumpCargoVersion:
         assert expected_line in content
         assert tomllib.loads(content)["package"]["version"] == "1.2.4"
 
-    def test_nothing_outside_the_manifest_is_touched(self, tmp_path: Path):
+    def test_only_the_manifest_and_the_lock_are_touched(self, tmp_path: Path):
         cargo = tmp_path / "Cargo.toml"
         cargo.write_text('[package]\nname = "root"\nversion = "1.0.0"\n')
         lock = tmp_path / "Cargo.lock"
@@ -265,7 +265,7 @@ class TestBumpCargoVersion:
         result = bump_project_version(target_path=tmp_path)
 
         assert result == "1.0.1"
-        assert lock.read_text() == '# lock file\n[[package]]\nname = "root"\nversion = "1.0.0"\n'
+        assert lock.read_text() == '# lock file\n[[package]]\nname = "root"\nversion = "1.0.1"\n'
         assert readme.read_text() == "# Demo\n"
         assert member.read_text() == '[package]\nname = "member"\nversion = "1.0.0"\n'
         assert tomllib.loads(cargo.read_text(encoding="utf-8"))["package"]["version"] == "1.0.1"

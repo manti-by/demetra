@@ -330,9 +330,7 @@ PROJECT_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)(.*)$")
 # Cargo versions reject a trailing numeric component such as 1.2.3.4.
 CARGO_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)((?!\.\d).*)$")
 
-MANIFEST_VERSION_SECTIONS: tuple[
-    tuple[str, re.Pattern[str], tuple[tuple[str, ...], ...]], ...
-] = (
+MANIFEST_VERSION_SECTIONS: tuple[tuple[str, re.Pattern[str], tuple[tuple[str, ...], ...]], ...] = (
     ("pyproject.toml", PROJECT_VERSION_PATTERN, (("project",),)),
     ("Cargo.toml", CARGO_VERSION_PATTERN, (("package",), ("workspace", "package"))),
 )
@@ -340,7 +338,7 @@ MANIFEST_VERSION_SECTIONS: tuple[
 BumpRecord = tuple[tuple[str, ...], str, str]
 
 _TOML_VERSION_ASSIGNMENT_PATTERN = re.compile(
-    r'^(?P<indent>[ \t]*)(?P<key>'
+    r"^(?P<indent>[ \t]*)(?P<key>"
     r'"(?:[^"\\\n]|\\.)*"|'
     r"'[^'\n]*'|"
     r"[A-Za-z0-9_-]+)"
