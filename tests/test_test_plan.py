@@ -15,7 +15,7 @@ class TestPostTestPlan:
         context.session.test_plan_posted = False
 
         with (
-            patch("demetra.workflows.test_plan.test_plan_comment_exists", new_callable=AsyncMock, return_value=False),
+            patch("demetra.workflows.test_plan.has_test_plan_comment", new_callable=AsyncMock, return_value=False),
             patch("demetra.workflows.test_plan.notify_message", new_callable=AsyncMock, side_effect=error),
             patch("demetra.workflows.test_plan.mark_test_plan_posted", new_callable=AsyncMock) as mark,
         ):

@@ -109,7 +109,7 @@ async def run_test_plan_agent(context: Context, task: str) -> str | None:
     return None
 
 
-async def test_plan_comment_exists(context: Context, test_plan: str) -> bool:
+async def has_test_plan_comment(context: Context, test_plan: str) -> bool:
     """Return whether the ticket already carries this exact test-plan comment.
 
     The Linear comment is accepted before the local posted marker is written,
@@ -157,7 +157,7 @@ async def post_test_plan(context: Context, test_plan: str) -> None:
         print_message("Test plan already posted, skipping.", style="info")
         return
 
-    if await test_plan_comment_exists(context=context, test_plan=test_plan):
+    if await has_test_plan_comment(context=context, test_plan=test_plan):
         print_message("Test plan already posted to the ticket, skipping.", style="info")
         await mark_test_plan_posted(context=context)
         return
