@@ -5,6 +5,7 @@ from demetra.library.exceptions import (
     DemetraError,
     EnvironmentConfigError,
     LinearError,
+    PrDescriptionError,
     ReviewError,
     WikiError,
 )
@@ -86,6 +87,35 @@ async def process_pr_failure(context: Context, error: DemetraError) -> None:
         )
         comment_label = "PR-creation-failure"
     await notify_linear_failure(context=context, body=body, comment_label=comment_label)
+
+
+async def process_pr_description_failure(context: Context, error: PrDescriptionError) -> None:
+    """Handle a PR description generation failure: notify and set recovery state.
+
+    The branch was already committed and pushed when the description failed, so
+    the comment carries the compare link for opening the pull request manually.
+    Chat-mode sessions get the Re-run action instead of a ticket instruction:
+    a reply restarts planning, while a rerun resumes the approved plan.
+
+    Args:
+        context: The workflow context.
+        error: The PR description generation error.
+    """
+    print_message(f"PR description generation failed: {error}", style="error")
+    recovery = (
+        "Use Re-run to resume this run and retry the description."
+        if context.is_chat
+        else "Create the pull request from the link above, or move the ticket back to `In Progress` to retry."
+    )
+    body = await get_template(
+        "pr_description_failed",
+        branch_name=context.branch_name,
+        repository_owner=context.project.repository_owner,
+        repository_name=context.project.repository_name,
+        error=error,
+        recovery=recovery,
+    )
+    await notify_linear_failure(context=context, body=body, comment_label="PR-description-failure")
 
 
 async def process_build_failure(context: Context, error: BuildError) -> None:

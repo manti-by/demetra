@@ -162,7 +162,6 @@ async def write_session_wiki_page(context: Context, wiki_root: Path | None = Non
             title=meta["title"],
             page_type=meta["type"],
             ticket_text=context.task.text,
-            description=facts["description"],
             build_plan=facts["build_plan"],
             diff_summary=facts["stat_text"],
             diff_excerpt=diff["excerpt_text"],

@@ -170,6 +170,39 @@ class TestMainReplanning:
         mock_main_deps["run_build_step"].assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_main_replans_when_the_saved_plan_was_never_posted(self, mock_main_deps):
+        """A plan saved before its questions were answered must not be built from."""
+        from main import main
+
+        context = _build_context(step="failed", build_plan="stale build plan")
+        assert context.session is not None
+        context.session.posted_to_linear = False
+
+        async def fake_run_plan_step(context):
+            context.session.build_plan = "generated build plan"
+            return "generated build plan"
+
+        mock_main_deps["setup_workflow"].return_value = context
+        mock_main_deps["run_plan_step"].side_effect = fake_run_plan_step
+
+        await main(project_name="demetra", auto_mode=True)
+
+        mock_main_deps["run_plan_step"].assert_awaited_once_with(context=context)
+        mock_main_deps["run_build_step"].assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_main_reuses_a_posted_build_plan(self, mock_main_deps):
+        from main import main
+
+        context = _build_context(step="build", build_plan="approved build plan")
+        mock_main_deps["setup_workflow"].return_value = context
+
+        await main(project_name="demetra", auto_mode=True)
+
+        mock_main_deps["run_plan_step"].assert_not_awaited()
+        mock_main_deps["run_build_step"].assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_main_sets_awaiting_input_on_auto_cancelled(self, mock_main_deps):
         from main import main
 
@@ -233,6 +266,33 @@ class TestMainReplanning:
             should_update_linear_status=False,
             failure_step="awaiting_input",
             failure_message="gh: could not create PR",
+        )
+
+    @pytest.mark.asyncio
+    async def test_main_delegates_pr_description_failure_to_its_own_step(self, mock_main_deps):
+        """A description failure happens before the push, so it must not get the manual-PR instructions."""
+        from main import main
+
+        from demetra.library.exceptions import PrDescriptionError
+
+        context = _build_context(step="push", build_plan="existing build plan")
+        mock_main_deps["setup_workflow"].return_value = context
+        mock_main_deps["commit_and_push"].side_effect = PrDescriptionError("Failed to generate the PR description")
+
+        with patch("main.process_pr_description_failure", new_callable=AsyncMock) as mock_process_description:
+            await main(project_name="demetra", auto_mode=True)
+
+        mock_process_description.assert_awaited_once()
+        mock_main_deps["process_pr_failure"].assert_not_awaited()
+        call_kwargs = mock_process_description.call_args.kwargs
+        assert call_kwargs["context"] is context
+        assert isinstance(call_kwargs["error"], PrDescriptionError)
+        mock_main_deps["cleanup_workflow"].assert_awaited_once_with(
+            context=context,
+            is_success=False,
+            should_update_linear_status=False,
+            failure_step="awaiting_input",
+            failure_message="Failed to generate the PR description",
         )
 
     @pytest.mark.asyncio

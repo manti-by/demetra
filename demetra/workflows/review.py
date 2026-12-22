@@ -3,10 +3,11 @@ import logging
 import time
 from pathlib import Path
 
+from demetra.library.exceptions import ReviewError
 from demetra.library.models import SessionEnvironment
 from demetra.library.types import CodeRabbitFinding
 from demetra.services.agents.coderabbit import coderabbit_review_agent, format_findings_for_review
-from demetra.services.agents.opencode import capture_agent_session, opencode_review_agent
+from demetra.services.agents.opencode import agent_failure_error, capture_agent_session, opencode_review_agent
 from demetra.services.llm.openrouter import summarize_review
 from demetra.services.persistence.database import update_session_active_steps
 from demetra.services.runtime.tui import print_message
@@ -149,6 +150,10 @@ async def run_review_agents(
     keeps its own propagation and cancels only the remaining OpenCode reviews
     (and the CodeRabbit one).
 
+    An OpenCode reviewer that exits non-zero is skipped with a warning, so the
+    findings of the reviewers that completed still reach the summarizer; the
+    round fails only when every OpenCode reviewer exited non-zero.
+
     When a task id is supplied, the round advertises one review entry per
     concurrently running reviewer (CodeRabbit included) so the session diagram
     can draw every active agent; the set is cleared when the round ends.
@@ -167,7 +172,10 @@ async def run_review_agents(
         str | None: The numbered review comments, or None when there are none.
 
     Raises:
-        ReviewError: When the LLM review summarization fails.
+        AgentFailureError: When every review agent exits non-zero and the first
+            failure matches a known failure signature.
+        ReviewError: When every review agent exits non-zero with an
+            unclassified error, or the LLM review summarization fails.
     """
     print_message("Running REVIEW agents", style="heading")
 
@@ -250,8 +258,18 @@ async def run_review_agents(
     if failure is not None:
         raise failure
 
+    completed = [result for result in results if result[0] == 0]
+    for exit_code, stdout, stderr in results:
+        if exit_code != 0:
+            error = agent_failure_error(
+                agent="review-agent", exit_code=exit_code, stdout=stdout, stderr=stderr, fallback=ReviewError
+            )
+            if not completed:
+                raise error
+            logger.warning(f"Skipping a failed review agent: {error}")
+
     parts = []
-    for _, stdout, _ in results:
+    for _, stdout, _ in completed:
         if not stdout:
             continue
         for line in stdout.splitlines():

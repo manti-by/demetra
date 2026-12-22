@@ -1,6 +1,8 @@
+import re
+
 from sqlalchemy.exc import SQLAlchemyError
 
-from demetra.library.exceptions import PrDescriptionError, PullRequestError, WikiError
+from demetra.library.exceptions import PullRequestError, WikiError
 from demetra.library.models import Context
 from demetra.services.linear import linear_cleanup
 from demetra.services.llm.openrouter import generate_pr_description
@@ -19,6 +21,26 @@ from demetra.settings import FEATURES
 
 
 PR_BODY_FENCE_LANGUAGES = ("", "markdown", "md")
+
+PR_BODY_REQUIRED_SECTIONS = ("Summary", "Changes", "Testing")
+
+
+def _missing_pr_sections(body: str) -> list[str]:
+    """Return the required PR description sections the body has no heading for.
+
+    Any heading level is accepted, so ``### Testing`` satisfies ``Testing``.
+
+    Args:
+        body: The unwrapped PR description.
+
+    Returns:
+        list[str]: The missing section names, in their required order.
+    """
+    return [
+        section
+        for section in PR_BODY_REQUIRED_SECTIONS
+        if not re.search(pattern=rf"^#{{1,6}}\s+{section}\b", string=body, flags=re.IGNORECASE | re.MULTILINE)
+    ]
 
 
 def _unwrap_pr_body(body: str) -> str:
@@ -68,9 +90,13 @@ async def commit_and_push(context: Context) -> bool:
     Stages the build changes, generates the session wiki page into the
     worktree (so it is part of the same commit), stages the wiki files, commits
     with the task title, pushes the branch, generates a PR description, creates
-    the PR and records the PR link and final session step. A markdown code fence
+    the PR and records the PR link and final session step. The description is
+    generated after the push, so a failed generation leaves the pushed branch
+    (and the worktree) intact for a retry. A markdown code fence
     wrapped around the generated description is unwrapped, so chat and Linear
-    sessions both open the PR with a plain body.
+    sessions both open the PR with a plain body. A description missing one of
+    the ``PR_BODY_REQUIRED_SECTIONS`` headings is only reported: the branch is
+    already pushed, so the PR is still created with the body as generated.
 
     Args:
         context: The workflow context.
@@ -80,6 +106,8 @@ async def commit_and_push(context: Context) -> bool:
             commit.
 
     Raises:
+        PrDescriptionError: When the PR description cannot be generated; the
+            branch is already pushed.
         PullRequestError: When the PR creation fails.
     """
     print_message("Committing changes", style="heading")
@@ -116,6 +144,7 @@ async def commit_and_push(context: Context) -> bool:
 
     await update_session_step(task_id=context.task.id, step="push")
     await record_session_step(task_id=context.task.id, step="push")
+
     await git_commit(
         target_path=context.worktree_path,
         message=context.task.full_title,
@@ -133,18 +162,19 @@ async def commit_and_push(context: Context) -> bool:
 
     print_message("Generating PR description", style="heading")
     task_details = f"{context.task.full_title}\n\n{context.task.description}"
-    try:
-        pr_body = await generate_pr_description(
+    pr_body = _unwrap_pr_body(
+        body=await generate_pr_description(
             task_details=task_details,
             build_plan=context.build_plan,
             task_id=context.task.id,
             environment=context.environment,
         )
-    except PrDescriptionError as e:
-        raise PullRequestError(f"Failed to generate PR description: {e}") from e
-    pr_body = _unwrap_pr_body(pr_body)
-    if not pr_body:
-        pr_body = ""
+    )
+    if missing := _missing_pr_sections(body=pr_body):
+        print_message(
+            f"The PR description is missing the {', '.join(missing)} section(s), creating the PR with it as is",
+            style="warning",
+        )
 
     print_message("Creating GitHub PR", style="heading")
 

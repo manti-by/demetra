@@ -560,8 +560,9 @@ async def opencode_test_plan_agent(
     """Run the opencode test-plan agent to design acceptance tests.
 
     Runs from a fresh session (no ``session_id``): the test plan is derived
-    from the ticket, never from the build plan's context. When a target path is
-    supplied, the agent is told to save its plan to that file.
+    from the ticket, never from the build plan's context. When a plan path is
+    supplied, the instruction to save the plan there is appended after the
+    prompt's instructions, outside the task block the prompt treats as data.
 
     Args:
         target_path: Directory to run the agent in.
@@ -574,9 +575,9 @@ async def opencode_test_plan_agent(
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
-    if plan_file is not None:
-        task += plan_file_instruction(path=plan_file, kind="test_plan")
     prompt = await get_prompt(name="test_plan_agent", task=task)
+    if plan_file is not None:
+        prompt = prompt.rstrip() + plan_file_instruction(path=plan_file, kind="test_plan")
     return await run_opencode_agent(
         target_path=target_path,
         task=prompt,
@@ -658,8 +659,16 @@ BUILD_FIX_POLICY = (
 TESTS_FIX_POLICY = (
     "\n\nThe test suite is failing. Correct a failing test only when the test itself is wrong "
     "(a wrong assertion, a wrong expected value, or a behaviour the ticket never asked for)."
+    "\nThe planned tests already exist from an earlier run: apply only the items that concern test files,"
+    " or change nothing and say so. Do not re-implement the test plan."
     "\nWhen the feature is wrong, leave the test alone and say so; the feature agent fixes the feature."
     "\nNever weaken, skip or delete a test just to make the suite pass."
+)
+
+TESTS_FEEDBACK_POLICY = (
+    f"{FEEDBACK_POLICY}"
+    "\nThe planned tests already exist from an earlier run: apply only the feedback items that concern test files,"
+    " or change nothing and say so. Do not re-implement the test plan."
 )
 
 
@@ -727,10 +736,11 @@ async def opencode_tests_fix_agent(
     context = f"{test_plan}\n\nFailing tests:\n{task}" if test_plan else f"Failing tests:\n{task}"
     return await opencode_tests_agent(
         target_path=target_path,
-        task=f"{context}{TESTS_FIX_POLICY}",
+        task=context,
         task_title=task_title,
         project_id=project_id,
         environment=environment,
+        instructions=TESTS_FIX_POLICY,
     )
 
 
@@ -741,6 +751,7 @@ async def opencode_tests_agent(
     project_id: str | None = None,
     environment: SessionEnvironment | None = None,
     stage: bool = True,
+    instructions: str = "",
 ) -> tuple[int, str, str]:
     """Run the opencode tests agent, forbidding commits and pushes.
 
@@ -757,11 +768,14 @@ async def opencode_tests_agent(
             to skip the test suite, because it runs concurrently with the build
             agent in the same worktree. The orchestrator stages the combined
             changes once both agents finish.
+        instructions: Orchestrator policy appended after the rendered prompt,
+            outside the task block the prompt treats as untrusted data.
 
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
     prompt = await get_prompt(name="tests_agent", task=task)
+    prompt += instructions
     if stage:
         prompt += "\nDO NOT commit or push any changes, just stage them"
     else:
@@ -988,9 +1002,10 @@ async def opencode_research_agent(
 ) -> tuple[int, str, str]:
     """Run the opencode research agent to validate a ticket against wiki and web.
 
-    Loads the research user prompt and appends the task before delegating to
-    the ``research-agent``. When a target path is supplied, the agent is also
-    told to save its report there.
+    Renders the task into the research prompt before delegating to the
+    ``research-agent``. When a report path is supplied, the instruction to save
+    the report there is appended after the prompt's instructions, outside the
+    task block the prompt treats as untrusted data.
 
     Args:
         target_path: Directory to run the agent in.
@@ -1003,9 +1018,9 @@ async def opencode_research_agent(
     Returns:
         tuple[int, str, str]: Exit code, stdout and stderr of the run.
     """
-    if plan_file is not None:
-        task += plan_file_instruction(path=plan_file, kind="research")
     prompt = await get_prompt(name="research_agent", task=task)
+    if plan_file is not None:
+        prompt = prompt.rstrip() + plan_file_instruction(path=plan_file, kind="research")
     return await run_opencode_agent(
         target_path=target_path,
         task=prompt,

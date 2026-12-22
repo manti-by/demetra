@@ -58,6 +58,59 @@ class TestWorkflowValidate:
 
         assert result == "Plan step 2: Wire tests — not implemented (no corresponding change in diff)"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "1. Plan step 3: Add route — not implemented (no corresponding change in diff)",
+            "2) Plan step 3: Add route — not implemented (no corresponding change in diff)",
+            "- Plan step 3: Add route — not implemented (no corresponding change in diff)",
+            "* Plan step 3: Add route — not implemented (no corresponding change in diff)",
+            "`Plan step 3: Add route — not implemented (no corresponding change in diff)`",
+            "1. `Plan step 3: Add route — not implemented (no corresponding change in diff)`",
+        ],
+    )
+    async def test_decorated_missing_lines_are_reported(self, faker, mock_validate_agent, line):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_validate_agent.return_value = (0, line, None)
+
+        result = await run_validate_agent(target_path, "build plan")
+
+        assert result == "Plan step 3: Add route — not implemented (no corresponding change in diff)"
+
+    @pytest.mark.asyncio
+    async def test_lines_for_implemented_steps_are_not_reported(self, faker, mock_validate_agent):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        output = (
+            "- Plan step 1: Add model — implemented in src/models.py\n"
+            "Plan step 2: Add route\n"
+            "- Plan step 3: Wire tests — not yet implemented (no corresponding change in diff)"
+        )
+        mock_validate_agent.return_value = (0, output, None)
+
+        result = await run_validate_agent(target_path, "build plan")
+
+        assert result == "Plan step 3: Wire tests — not yet implemented (no corresponding change in diff)"
+
+    @pytest.mark.asyncio
+    async def test_checklist_of_implemented_steps_returns_none(self, faker, mock_validate_agent):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        output = "1. Plan step 1: Add model — implemented\n2. Plan step 2: Add route — implemented in src/api.py"
+        mock_validate_agent.return_value = (0, output, None)
+
+        result = await run_validate_agent(target_path, "build plan")
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_plan_fully_covered_sentinel_returns_none(self, faker, mock_validate_agent):
+        target_path = Path(f"/tmp/{faker.slug()}")
+        mock_validate_agent.return_value = (0, "PLAN_FULLY_COVERED\n", None)
+
+        result = await run_validate_agent(target_path, "build plan")
+
+        assert result is None
+
 
 class TestValidateActiveSteps:
     """Covers the validate agent advertising itself while it runs."""
