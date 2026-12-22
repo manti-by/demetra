@@ -88,11 +88,11 @@ async def commit_and_push(context: Context) -> bool:
     """Commit, push and open a pull request for the current branch.
 
     Stages the build changes, generates the session wiki page into the
-    worktree (so it is part of the same commit), stages the wiki files,
-    generates a PR description, commits with the task title, pushes the branch,
-    creates the PR and records the PR link and final session step. The
-    description is generated before the commit, so a failed generation leaves
-    nothing committed or pushed. A markdown code fence
+    worktree (so it is part of the same commit), stages the wiki files, commits
+    with the task title, pushes the branch, generates a PR description, creates
+    the PR and records the PR link and final session step. The description is
+    generated after the push, so a failed generation leaves the pushed branch
+    (and the worktree) intact for a retry. A markdown code fence
     wrapped around the generated description is unwrapped, so chat and Linear
     sessions both open the PR with a plain body. A description missing one of
     the ``PR_BODY_REQUIRED_SECTIONS`` headings is only reported: the branch is
@@ -106,8 +106,8 @@ async def commit_and_push(context: Context) -> bool:
             commit.
 
     Raises:
-        PrDescriptionError: When the PR description cannot be generated; nothing
-            is committed or pushed.
+        PrDescriptionError: When the PR description cannot be generated; the
+            branch is already pushed.
         PullRequestError: When the PR creation fails.
     """
     print_message("Committing changes", style="heading")
@@ -145,6 +145,21 @@ async def commit_and_push(context: Context) -> bool:
     await update_session_step(task_id=context.task.id, step="push")
     await record_session_step(task_id=context.task.id, step="push")
 
+    await git_commit(
+        target_path=context.worktree_path,
+        message=context.task.full_title,
+        environment=context.environment,
+        project_id=context.project.id,
+    )
+
+    print_message("Pushing changes", style="heading")
+    await git_push(
+        target_path=context.worktree_path,
+        branch_name=context.branch_name,
+        environment=context.environment,
+        project_id=context.project.id,
+    )
+
     print_message("Generating PR description", style="heading")
     task_details = f"{context.task.full_title}\n\n{context.task.description}"
     pr_body = _unwrap_pr_body(
@@ -160,21 +175,6 @@ async def commit_and_push(context: Context) -> bool:
             f"The PR description is missing the {', '.join(missing)} section(s), creating the PR with it as is",
             style="warning",
         )
-
-    await git_commit(
-        target_path=context.worktree_path,
-        message=context.task.full_title,
-        environment=context.environment,
-        project_id=context.project.id,
-    )
-
-    print_message("Pushing changes", style="heading")
-    await git_push(
-        target_path=context.worktree_path,
-        branch_name=context.branch_name,
-        environment=context.environment,
-        project_id=context.project.id,
-    )
 
     print_message("Creating GitHub PR", style="heading")
 

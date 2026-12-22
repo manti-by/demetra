@@ -127,9 +127,9 @@ class TestRunFailureStep:
         flat = " ".join(body.split())
         assert "PR description generation failed" in flat
         assert "The PR description was truncated" in flat
-        assert "nothing was committed or pushed" in flat
+        assert "The build, commit and push steps succeeded" in flat
+        assert "https://github.com/test/demetra/compare/mnt-128-create-bare-react-application" in flat
         assert "move the ticket back" in flat.lower()
-        assert "Open manually" not in flat
 
         mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
             task_id=context.task.id,
@@ -145,7 +145,7 @@ class TestRunFailureStep:
 
         assert notify.await_args is not None
         body = notify.await_args.kwargs["body"]
-        assert "Send another message in this chat to re-run." in body
+        assert "Use Re-run to resume this run and retry the description." in body
         assert "In Progress" not in body
 
     @pytest.mark.asyncio

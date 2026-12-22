@@ -90,11 +90,12 @@ async def process_pr_failure(context: Context, error: DemetraError) -> None:
 
 
 async def process_pr_description_failure(context: Context, error: PrDescriptionError) -> None:
-    """Handle a PR description generation failure: notify Linear and set recovery state.
+    """Handle a PR description generation failure: notify and set recovery state.
 
-    The failure happens before the commit and push, so the branch is not on the
-    remote and there is no pull request to open manually: the comment asks for a
-    re-run instead of the manual PR steps of :func:`process_pr_failure`.
+    The branch was already committed and pushed when the description failed, so
+    the comment carries the compare link for opening the pull request manually.
+    Chat-mode sessions get the Re-run action instead of a ticket instruction:
+    a reply restarts planning, while a rerun resumes the approved plan.
 
     Args:
         context: The workflow context.
@@ -102,11 +103,18 @@ async def process_pr_description_failure(context: Context, error: PrDescriptionE
     """
     print_message(f"PR description generation failed: {error}", style="error")
     recovery = (
-        "Send another message in this chat to re-run."
+        "Use Re-run to resume this run and retry the description."
         if context.is_chat
-        else "Move the ticket back to `In Progress` to re-run the workflow."
+        else "Create the pull request from the link above, or move the ticket back to `In Progress` to retry."
     )
-    body = await get_template("pr_description_failed", branch_name=context.branch_name, error=error, recovery=recovery)
+    body = await get_template(
+        "pr_description_failed",
+        branch_name=context.branch_name,
+        repository_owner=context.project.repository_owner,
+        repository_name=context.project.repository_name,
+        error=error,
+        recovery=recovery,
+    )
     await notify_linear_failure(context=context, body=body, comment_label="PR-description-failure")
 
 

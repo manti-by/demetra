@@ -4043,8 +4043,8 @@ class TestWorkflowCleanup:
         with pytest.raises(PrDescriptionError, match="Failed to generate the PR description"):
             await commit_and_push(context)
 
-        mock_commit.assert_not_awaited()
-        mock_push.assert_not_awaited()
+        mock_commit.assert_awaited_once()
+        mock_push.assert_awaited_once()
         mock_pr.assert_not_awaited()
         mock_wiki.assert_awaited_once_with(context=context, wiki_root=context.worktree_path / "wiki")
 

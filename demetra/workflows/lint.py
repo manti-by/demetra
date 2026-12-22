@@ -177,8 +177,8 @@ async def run_lint_and_test(
     ):
         print_message(message="Running TY type checker", style="heading")
         if task_id:
-            await _mark_step(task_id=task_id, step="type", status=step)
-            await record_session_step(task_id=task_id, step="type", repeat=True)
+            await _mark_step(task_id=task_id, step="lint", status=step)
+            await record_session_step(task_id=task_id, step="lint", repeat=True)
 
         ty_exit_code, ty_result, ty_stderr = await run_ty_check(target_path=target_path, environment=environment)
         if ty_exit_code:
@@ -192,7 +192,7 @@ async def run_lint_and_test(
             )
             print_message(message=errors, style="info")
             if task_id:
-                await _mark_step(task_id=task_id, step="type", status=step)
+                await _mark_step(task_id=task_id, step="lint", status=step)
             return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
 
     ran_pytest = False
