@@ -175,14 +175,14 @@ async def run_lint_and_test(
         and await is_package_installed(target_path=target_path, package_name="ty", environment=environment)
         and FEATURES["is_type_check_enabled"]
     ):
-        print_message("Running TY type checker", style="heading")
+        print_message(message="Running TY type checker", style="heading")
         if task_id:
             await _mark_step(task_id=task_id, step="type", status=step)
             await record_session_step(task_id=task_id, step="type", repeat=True)
 
         ty_exit_code, ty_result, ty_stderr = await run_ty_check(target_path=target_path, environment=environment)
         if ty_exit_code:
-            print_message("Processing TY errors", style="result")
+            print_message(message="Processing TY errors", style="result")
             errors = await _extract_errors(
                 raw_output=ty_result,
                 stderr=ty_stderr,
@@ -190,7 +190,7 @@ async def run_lint_and_test(
                 task_id=task_id,
                 environment=environment,
             )
-            print_message(errors, style="info")
+            print_message(message=errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="type", status=step)
             return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)

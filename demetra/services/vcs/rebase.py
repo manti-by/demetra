@@ -125,6 +125,10 @@ async def perform_git_rebase(
             completed = True
             break
         rebase_error = continue_err
+        # A failed continuation starts a new stop: the paths of the previous one
+        # are committed, and a replayed change may legitimately reintroduce a
+        # marker-looking line in them. Retries of the same stop keep the list.
+        resolved_files.clear()
 
     if not completed:
         logger.error(

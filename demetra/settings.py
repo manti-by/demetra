@@ -75,7 +75,7 @@ AGENT_NETWORK_BACKOFF_BASE = env_get_float("AGENT_NETWORK_BACKOFF_BASE", 1.0)
 FEATURES: dict = {
     "is_ruff_enabled": env_get_bool("IS_RUFF_ENABLED", False),
     "is_pytest_enabled": env_get_bool("IS_PYTEST_ENABLED", False),
-    "is_type_check_enabled": env_get_bool("IS_TYPE_CHECK_ENABLED", False),
+    "is_type_check_enabled": env_get_bool(name="IS_TYPE_CHECK_ENABLED", default=False),
     "is_worktree_cleanup_enabled": env_get_bool("WORKTREE_CLEANUP", False),
     "is_coderabbit_enabled": env_get_bool("IS_CODERABBIT_ENABLED", False),
     "is_coderabbit_every_round_enabled": env_get_bool("CODERABBIT_REVIEW_EVERY_ROUND", False),

@@ -137,6 +137,18 @@ class TestRunFailureStep:
         )
 
     @pytest.mark.asyncio
+    async def test_chat_pr_description_failure_asks_to_resend(self):
+        with patch("demetra.workflows.failure.notify_message", new_callable=AsyncMock, return_value=True) as notify:
+            await process_pr_description_failure(
+                context=build_chat_context(), error=PrDescriptionError("The PR description was truncated")
+            )
+
+        assert notify.await_args is not None
+        body = notify.await_args.kwargs["body"]
+        assert "Send another message in this chat to re-run." in body
+        assert "In Progress" not in body
+
+    @pytest.mark.asyncio
     async def test_posts_build_failure_comment(self, mock_linear_deps):
         context = build_context()
         error = BuildError("Build agent failed (exit 1): Unexpected server error")

@@ -12,5 +12,4 @@ pushed and no pull request exists yet.
 {error}
 ```
 
-Please investigate the description generation error, then move the ticket back
-to `In Progress` to re-run the workflow.
+Please investigate the description generation error. {recovery}

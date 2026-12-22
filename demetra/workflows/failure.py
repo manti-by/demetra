@@ -101,7 +101,12 @@ async def process_pr_description_failure(context: Context, error: PrDescriptionE
         error: The PR description generation error.
     """
     print_message(f"PR description generation failed: {error}", style="error")
-    body = await get_template("pr_description_failed", branch_name=context.branch_name, error=error)
+    recovery = (
+        "Send another message in this chat to re-run."
+        if context.is_chat
+        else "Move the ticket back to `In Progress` to re-run the workflow."
+    )
+    body = await get_template("pr_description_failed", branch_name=context.branch_name, error=error, recovery=recovery)
     await notify_linear_failure(context=context, body=body, comment_label="PR-description-failure")
 
 
