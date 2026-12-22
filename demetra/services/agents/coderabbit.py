@@ -8,7 +8,7 @@ from demetra.services.runtime.subprocess import run_command
 from demetra.settings import CODERABBIT
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(name=__name__)
 
 
 def parse_agent_output(stdout: str) -> list[CodeRabbitFinding]:
@@ -122,7 +122,7 @@ async def run_coderabbit_review(
     try:
         return await coderabbit_review_agent(target_path=target_path, project_id=project_id, environment=environment)
     except OSError as e:
-        logger.warning(f"CodeRabbit review could not run: {e}")
+        logger.warning(msg=f"CodeRabbit review could not run: {e}")
         return 1, [], str(e)
 
 
@@ -145,7 +145,7 @@ async def run_coderabbit_agent(
             stderr of the review run.
     """
     command = [str(CODERABBIT["path"]), "review", "--agent", "--uncommitted", "--include-untracked"]
-    resolved = resolve_environment(environment)
+    resolved = resolve_environment(environment=environment)
     api_key = resolved.coderabbit_api_key
     if api_key:
         command.extend(["--api-key", api_key])

@@ -38,7 +38,7 @@ async def resolve_fasttrack(context: Context) -> bool:
         return False
 
     session = context.session
-    decided = flow_label(context)
+    decided = flow_label(context=context)
     if decided is not None:
         print_message(f"Session flow already decided: {decided}.", style="info")
         return session.is_fasttrack
@@ -64,7 +64,7 @@ async def resolve_fasttrack(context: Context) -> bool:
         print_message(f"Failed to record the session flow: {e}; running the full flow.", style="warning")
         return False
     if persisted is not None:
-        label = flow_label_in(persisted.labels) or label
+        label = flow_label_in(labels=persisted.labels) or label
     session.labels = [label]
     print_message(f"Session flow: {label}.", style="result")
 

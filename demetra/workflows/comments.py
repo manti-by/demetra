@@ -129,7 +129,7 @@ async def run_comments_workflow(
 
         comments = batch.get("comments", [])
         summary = await summarize_findings(
-            review_output=format_comments_for_summary(comments), task_id=task_id, environment=environment
+            review_output=format_comments_for_summary(comments=comments), task_id=task_id, environment=environment
         )
         if summary is None:
             logger.info(f"No actionable CodeRabbit comments for PR #{pr_number}")

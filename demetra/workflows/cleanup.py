@@ -97,7 +97,7 @@ async def commit_and_push(context: Context) -> bool:
         )
     except PrDescriptionError as e:
         raise PullRequestError(f"Failed to generate PR description: {e}") from e
-    pr_body = unwrap_pr_body(pr_body)
+    pr_body = unwrap_pr_body(body=pr_body)
     if not pr_body:
         pr_body = ""
 

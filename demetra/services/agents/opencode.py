@@ -524,7 +524,7 @@ async def opencode_plan_agent(
         task=task,
         task_title=task_title,
         session_id=session_id,
-        model=resolve_environment(environment).opencode_plan_model,
+        model=resolve_environment(environment=environment).opencode_plan_model,
         agent="plan-agent",
         project_id=project_id,
         environment=environment,
@@ -564,7 +564,7 @@ async def opencode_test_plan_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_test_plan_model,
+        model=resolve_environment(environment=environment).opencode_test_plan_model,
         agent="test-plan-agent",
         project_id=project_id,
         environment=environment,
@@ -616,7 +616,7 @@ async def opencode_build_agent(
         task=task,
         session_id=session_id,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_build_model,
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent=agent,
         project_id=project_id,
         environment=environment,
@@ -736,7 +736,7 @@ async def opencode_tests_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_tests_model,
+        model=resolve_environment(environment=environment).opencode_tests_model,
         agent="tests-agent",
         project_id=project_id,
         environment=environment,
@@ -806,7 +806,7 @@ async def opencode_validate_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_validate_model,
+        model=resolve_environment(environment=environment).opencode_validate_model,
         agent="validate-agent",
         project_id=project_id,
         environment=environment,
@@ -842,7 +842,7 @@ async def opencode_review_fixes_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_build_model,
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="build-agent",
         project_id=project_id,
         environment=environment,
@@ -872,7 +872,7 @@ async def opencode_merge_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_build_model,
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="merge-agent",
         project_id=project_id,
         environment=environment,
@@ -902,7 +902,7 @@ async def opencode_rebase_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_build_model,
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="rebase-agent",
         project_id=project_id,
         environment=environment,
@@ -932,7 +932,7 @@ async def opencode_resolve_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_resolve_model,
+        model=resolve_environment(environment=environment).opencode_resolve_model,
         agent="resolve-agent",
         project_id=project_id,
         environment=environment,
@@ -972,7 +972,7 @@ async def opencode_research_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=resolve_environment(environment).opencode_research_model,
+        model=resolve_environment(environment=environment).opencode_research_model,
         agent="research-agent",
         project_id=project_id,
         environment=environment,
@@ -1326,7 +1326,7 @@ async def get_opencode_session_export(
         logger.error("opencode export returned malformed JSON for session %s", session_id)
         return None
 
-    export = _build_session_export(data, invoked_at=invoked_at)
+    export = _build_session_export(data=data, invoked_at=invoked_at)
     if export is None:
         logger.error("opencode export returned an unusable shape for session %s", session_id)
     return export
@@ -1433,7 +1433,7 @@ async def verify_opencode_cli(target_path: Path, environment: SessionEnvironment
         raise OpenCodeCLIError(f"opencode run --help failed (exit {run_exit}): {run_stderr.strip() or 'no output'}")
 
     supported_flags = set(_CLI_ARGS_PATTERN.findall(run_help))
-    required_flags = {"--model", "--agent", "--session", "--fork", "--title"}
+    required_flags = {"--standalone", "--model", "--agent", "--session", "--fork", "--title"}
     missing = sorted(flag for flag in required_flags if flag not in supported_flags)
     if missing:
         raise OpenCodeCLIError(f"opencode run is missing flags Demetra passes: {', '.join(missing)}")

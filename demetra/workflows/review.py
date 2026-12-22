@@ -85,7 +85,7 @@ def should_run_coderabbit(round_index: int, environment: SessionEnvironment | No
         logger.info("CodeRabbit review skipped: IS_CODERABBIT_ENABLED is false")
         return False
 
-    api_key = resolve_environment(environment).coderabbit_api_key
+    api_key = resolve_environment(environment=environment).coderabbit_api_key
     if not api_key:
         logger.info("CodeRabbit review skipped: no API key configured")
         return False
@@ -146,7 +146,7 @@ async def run_review_agents(
     """
     print_message("Running REVIEW agents", style="heading")
 
-    models = resolve_environment(environment).review_models
+    models = resolve_environment(environment=environment).review_models
     base_title = task_title or "review"
     titles = [f"{base_title} - review r{round_index} {model}" for model in models]
     invoked_at = int(time.time() * 1000)

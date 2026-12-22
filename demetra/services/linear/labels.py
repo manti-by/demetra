@@ -144,7 +144,7 @@ def flow_label(context: Context) -> str | None:
     """
     if context.session is None:
         return None
-    return flow_label_in(context.session.labels)
+    return flow_label_in(labels=context.session.labels)
 
 
 def configured_label_id(context: Context, label: str) -> str:
@@ -163,7 +163,7 @@ def configured_label_id(context: Context, label: str) -> str:
     """
     is_fasttrack = label.casefold() == FASTTRACK_LABEL.casefold()
     key = "LINEAR_FASTTRACK_LABEL_ID" if is_fasttrack else "LINEAR_FULLFLOW_LABEL_ID"
-    configured = context.environment.lookup(key)
+    configured = context.environment.lookup(key=key)
     if configured:
         return configured
     return LINEAR["fasttrack_label_id"] if is_fasttrack else LINEAR["fullflow_label_id"]
@@ -187,7 +187,7 @@ async def sync_linear_label(context: Context, label: str) -> None:
         team_id = None
     try:
         label_id = await resolve_label_id(
-            name=label, configured_id=configured_label_id(context, label), team_id=team_id
+            name=label, configured_id=configured_label_id(context=context, label=label), team_id=team_id
         )
         if label_id is None:
             service.print_message(
@@ -195,7 +195,7 @@ async def sync_linear_label(context: Context, label: str) -> None:
             )
             return
         opposite_id = await resolve_label_id(
-            name=opposite, configured_id=configured_label_id(context, opposite), team_id=team_id
+            name=opposite, configured_id=configured_label_id(context=context, label=opposite), team_id=team_id
         )
         remove_label_id = opposite_id if opposite_id != label_id else None
         if not await service.add_issue_label(

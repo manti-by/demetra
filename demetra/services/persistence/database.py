@@ -1636,7 +1636,7 @@ async def get_oauth_token(service: str) -> tuple[str, str] | None:
         return row.access_token, str(expires_at)
 
 
-async def update_session_step(*, task_id: str, step: str, from_steps: Collection[str] | None = None) -> None:
+async def update_session_step(*, task_id: str, step: str, from_steps: Collection[str] | None = None) -> bool:
     """Update the current workflow step of a session.
 
     This only advances the step; history rows are recorded separately, either
@@ -1657,15 +1657,20 @@ async def update_session_step(*, task_id: str, step: str, from_steps: Collection
         step: The new step value.
         from_steps: The steps the session must currently be in to move, or
             None to advance from any step.
+
+    Returns:
+        bool: True when a session row was updated, False when no session matched
+            (missing session or a step outside ``from_steps``).
     """
     now = datetime.now(UTC)
     statement = sessions.update().where(sessions.c.task_id == task_id)
     if from_steps is not None:
         statement = statement.where(sessions.c.step.in_(list(from_steps)))
     async with get_connection() as connection:
-        await connection.execute(statement.values(step=step, active_steps=[], updated_at=now))
+        result = await connection.execute(statement.values(step=step, active_steps=[], updated_at=now))
         await connection.commit()
     await _broadcast_session_state(task_id=task_id)
+    return getattr(result, "rowcount", 0) > 0
 
 
 async def update_session_active_steps(*, task_id: str, active_steps: Sequence[str]) -> None:
@@ -1858,7 +1863,9 @@ async def set_session_step(
     Most workflow steps need both writes: the session's current step (and the
     status broadcast that follows it) and the timeline row that explains it.
     Unifying them keeps the two in sync instead of asking every caller to
-    remember the pair.
+    remember the pair. The history row is only recorded when the step update
+    matched a session row, so a rejected transition (a step outside
+    ``from_steps``) leaves the timeline unchanged.
 
     Args:
         task_id: The Linear task identifier.
@@ -1869,7 +1876,8 @@ async def set_session_step(
         repeat: Whether to insert a new history row instead of upserting the
             step.
     """
-    await update_session_step(task_id=task_id, step=step, from_steps=from_steps)
+    if not await update_session_step(task_id=task_id, step=step, from_steps=from_steps):
+        return
     await record_session_step(task_id=task_id, step=step, message=message, repeat=repeat)
 
 

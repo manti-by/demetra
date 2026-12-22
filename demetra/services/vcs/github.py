@@ -157,7 +157,7 @@ def unwrap_pr_body(body: str) -> str:
     unwrapped = "\n".join(lines[1:-1]).strip()
     if not unwrapped:
         return text
-    print_message("Stripped markdown code fence from PR description", style="info")
+    print_message(message="Stripped markdown code fence from PR description", style="info")
     return unwrapped
 
 
