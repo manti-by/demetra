@@ -5,6 +5,7 @@ from demetra.library.exceptions import BuildError, InfiniteLoopError
 from demetra.library.models import Context, SessionHistory
 from demetra.services.agents.opencode import (
     FEEDBACK_POLICY,
+    TESTS_FEEDBACK_POLICY,
     agent_failure_error,
     capture_agent_session,
     get_opencode_session_tokens,
@@ -235,7 +236,7 @@ async def run_feature_and_tests_agents(
                 project_id=context.project.id,
                 environment=context.environment,
                 stage=False,
-                instructions="" if is_first_build else FEEDBACK_POLICY,
+                instructions="" if is_first_build else TESTS_FEEDBACK_POLICY,
             )
         ),
     }

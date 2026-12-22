@@ -16,6 +16,7 @@ from demetra.library.exceptions import (
     AgentRateLimitError,
     BuildError,
     LinearError,
+    PrDescriptionError,
     PullRequestError,
     ReviewError,
     WikiError,
@@ -27,6 +28,7 @@ from demetra.workflows.failure import (
     process_agent_failure,
     process_agent_network_failure,
     process_build_failure,
+    process_pr_description_failure,
     process_pr_failure,
     process_wiki_failure,
 )
@@ -107,6 +109,27 @@ class TestRunFailureStep:
         body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
         assert "Review summarization failed" in body
         assert "Failed to summarize the review" in body
+
+        mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
+            task_id=context.task.id,
+            state_id=LINEAR["states"]["awaiting_input"],
+        )
+
+    @pytest.mark.asyncio
+    async def test_posts_pr_description_failure_retry_instructions(self, mock_linear_deps):
+        context = build_context()
+
+        await process_pr_description_failure(
+            context=context, error=PrDescriptionError("The PR description was truncated")
+        )
+
+        body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
+        flat = " ".join(body.split())
+        assert "PR description generation failed" in flat
+        assert "The PR description was truncated" in flat
+        assert "nothing was committed or pushed" in flat
+        assert "move the ticket back" in flat.lower()
+        assert "Open manually" not in flat
 
         mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
             task_id=context.task.id,

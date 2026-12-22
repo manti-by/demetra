@@ -300,7 +300,9 @@ def files_with_conflict_markers(target_path: Path, files: list[str]) -> list[str
 
     Only the ``<<<<<<<`` and ``>>>>>>>`` markers are matched: a bare ``=======``
     line is a common Markdown or reStructuredText heading underline. Files that
-    no longer exist (resolved by deletion) are skipped.
+    no longer exist (resolved by deletion) are skipped, and so are symbolic
+    links: git stores only the link text, so the target's content is never what
+    the commit would carry.
 
     Args:
         target_path: Directory of the git repository.
@@ -312,7 +314,7 @@ def files_with_conflict_markers(target_path: Path, files: list[str]) -> list[str
     marked = []
     for name in files:
         path = target_path / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         if CONFLICT_MARKER_RE.search(path.read_text(errors="replace")):
             marked.append(name)

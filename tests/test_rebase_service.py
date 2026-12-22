@@ -282,6 +282,33 @@ class TestPerformGitRebase:
         assert order == ["restage", "markers"]
 
     @pytest.mark.asyncio
+    async def test_rebase_restages_files_resolved_in_an_earlier_attempt(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_restage,
+        mock_get_prompt,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [(1, "", "conflict"), (0, "", "")]
+        mock_unmerged.side_effect = [["a.txt", "b.txt"], ["b.txt"], ["b.txt"], []]
+
+        result = await perform_git_rebase(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is True
+        mock_restage.assert_awaited_once_with(
+            target_path=WORKTREE_PATH, files=["a.txt", "b.txt"], environment=ENV, project_id=None
+        )
+        mock_markers.assert_called_once_with(target_path=WORKTREE_PATH, files=["a.txt", "b.txt"])
+
+    @pytest.mark.asyncio
     async def test_rebase_stops_when_conflict_markers_remain(
         self,
         mock_run_command,

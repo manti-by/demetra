@@ -67,10 +67,15 @@ async def perform_git_rebase(
 
     rebase_error = stderr
     completed = False
+    # Every path seen at the current stop stays in scope: an agent can stage a
+    # file and edit it again while another stays unmerged, and the next attempt
+    # only lists the remaining one.
+    resolved_files: list[str] = []
     for attempt in range(MAX_ATTEMPTS["rebase"]):
         conflicted = await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id)
         if not conflicted:
             break
+        resolved_files.extend(path for path in conflicted if path not in resolved_files)
 
         logger.info(f"Conflict resolution attempt {attempt + 1}/{MAX_ATTEMPTS['rebase']}")
 
@@ -106,10 +111,10 @@ async def perform_git_rebase(
         if await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id):
             continue
         if restaged := await git_restage_files(
-            target_path=worktree_path, files=conflicted, environment=environment, project_id=project_id
+            target_path=worktree_path, files=resolved_files, environment=environment, project_id=project_id
         ):
             logger.warning(f"Restaged resolved files edited after staging: {', '.join(restaged)[:500]}")
-        if marked := files_with_conflict_markers(target_path=worktree_path, files=conflicted):
+        if marked := files_with_conflict_markers(target_path=worktree_path, files=resolved_files):
             logger.error(f"Conflict markers remain after rebase-agent resolution: {', '.join(marked)[:500]}")
             return False
 

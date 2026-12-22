@@ -3301,6 +3301,11 @@ class TestWorkflowLint:
         with patch("demetra.workflows.lint.run_pytests", new_callable=AsyncMock) as m:
             yield m
 
+    @pytest.fixture
+    def mock_run_ty_check(self):
+        with patch("demetra.workflows.lint.run_ty_check", new_callable=AsyncMock) as m:
+            yield m
+
     @pytest.fixture(autouse=True)
     def mock_extract_errors(self):
         with patch("demetra.workflows.lint.extract_errors", new_callable=AsyncMock) as m:
@@ -3337,6 +3342,33 @@ class TestWorkflowLint:
         )
         mock_extract_errors.assert_awaited_once_with(
             errors_output="lint errors", source="ruff", task_id=None, environment=None
+        )
+
+    @pytest.mark.asyncio
+    async def test_run_lint_and_test_returns_ty_errors(
+        self,
+        faker,
+        mock_is_package_installed,
+        mock_run_ruff_format,
+        mock_run_ruff_checks,
+        mock_run_ty_check,
+        mock_extract_errors,
+    ):
+        target_path = Path(f"/tmp/{faker.slug()}")
+
+        mock_is_package_installed.return_value = True
+        mock_run_ruff_checks.return_value = (0, "", None)
+        mock_run_ty_check.return_value = (1, "demetra/x.py:1:1: error[attr-defined]: bad", "")
+        mock_extract_errors.return_value = ["demetra/x.py:1:1: error[attr-defined]: bad"]
+
+        with patch.dict("demetra.workflows.lint.FEATURES", {"is_type_check_enabled": True}):
+            result = await run_lint_and_test(target_path)
+
+        assert result == LintTestResult(
+            has_errors=True, errors="1. demetra/x.py:1:1: error[attr-defined]: bad", ran_pytest=False
+        )
+        mock_extract_errors.assert_awaited_once_with(
+            errors_output="demetra/x.py:1:1: error[attr-defined]: bad", source="ty", task_id=None, environment=None
         )
 
     @pytest.mark.asyncio
@@ -3904,7 +3936,7 @@ class TestWorkflowCleanup:
         mock_wiki.assert_awaited_once_with(context=context, wiki_root=context.worktree_path / "wiki")
 
     @pytest.mark.asyncio
-    async def test_commit_and_push_pr_description_failure_raises_pull_request_error(self, faker, mock_commit_deps):
+    async def test_commit_and_push_pr_description_failure_raises_pr_description_error(self, faker, mock_commit_deps):
         from demetra.library.exceptions import PrDescriptionError
 
         _mock_add_all, mock_commit, mock_push, mock_pr, mock_pr_body, mock_wiki = mock_commit_deps
@@ -3939,7 +3971,7 @@ class TestWorkflowCleanup:
         _mock_add_all.return_value = True
         mock_pr_body.side_effect = PrDescriptionError("Failed to generate the PR description")
 
-        with pytest.raises(PullRequestError, match="Failed to generate PR description"):
+        with pytest.raises(PrDescriptionError, match="Failed to generate the PR description"):
             await commit_and_push(context)
 
         mock_commit.assert_not_awaited()
@@ -4571,9 +4603,10 @@ class TestGitCommandFailures:
         (tmp_path / "conflicted.py").write_text("a = 1\n<<<<<<< HEAD\nb = 2\n=======\nb = 3\n>>>>>>> origin/main\n")
         (tmp_path / "heading.md").write_text("Title\n=======\n\nBody\n")
         (tmp_path / "clean.py").write_text("a = 1\n")
+        (tmp_path / "link.py").symlink_to(tmp_path / "conflicted.py")
 
         marked = files_with_conflict_markers(
-            target_path=tmp_path, files=["conflicted.py", "heading.md", "clean.py", "deleted.py"]
+            target_path=tmp_path, files=["conflicted.py", "heading.md", "clean.py", "link.py", "deleted.py"]
         )
 
         assert marked == ["conflicted.py"]

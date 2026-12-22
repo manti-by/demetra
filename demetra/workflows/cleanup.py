@@ -2,7 +2,7 @@ import re
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from demetra.library.exceptions import PrDescriptionError, PullRequestError, WikiError
+from demetra.library.exceptions import PullRequestError, WikiError
 from demetra.library.models import Context
 from demetra.services.linear import linear_cleanup
 from demetra.services.llm.openrouter import generate_pr_description
@@ -106,6 +106,8 @@ async def commit_and_push(context: Context) -> bool:
             commit.
 
     Raises:
+        PrDescriptionError: When the PR description cannot be generated; nothing
+            is committed or pushed.
         PullRequestError: When the PR creation fails.
     """
     print_message("Committing changes", style="heading")
@@ -145,17 +147,14 @@ async def commit_and_push(context: Context) -> bool:
 
     print_message("Generating PR description", style="heading")
     task_details = f"{context.task.full_title}\n\n{context.task.description}"
-    try:
-        pr_body = _unwrap_pr_body(
-            body=await generate_pr_description(
-                task_details=task_details,
-                build_plan=context.build_plan,
-                task_id=context.task.id,
-                environment=context.environment,
-            )
+    pr_body = _unwrap_pr_body(
+        body=await generate_pr_description(
+            task_details=task_details,
+            build_plan=context.build_plan,
+            task_id=context.task.id,
+            environment=context.environment,
         )
-    except PrDescriptionError as e:
-        raise PullRequestError(f"Failed to generate PR description: {e}") from e
+    )
     if missing := _missing_pr_sections(body=pr_body):
         print_message(
             f"The PR description is missing the {', '.join(missing)} section(s), creating the PR with it as is",

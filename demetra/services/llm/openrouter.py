@@ -40,7 +40,7 @@ REVIEW_SUMMARY_MAX_TOKENS = 8192
 
 PR_DESCRIPTION_MAX_TOKENS = 4096
 
-ErrorSource = Literal["ruff", "pytest"]
+ErrorSource = Literal["ruff", "pytest", "ty"]
 
 TICKET_FIELDS = ("title", "description", "technical_requirements", "acceptance_criteria", "project_name")
 
@@ -294,15 +294,15 @@ async def extract_errors(
     task_id: str | None = None,
     environment: SessionEnvironment | None = None,
 ) -> list[str]:
-    """Extract the actionable errors from a raw ruff or pytest output.
+    """Extract the actionable errors from a raw ruff, ty or pytest output.
 
     The raw outputs are noisy (progress lines, headers, timing lines,
     tracebacks) and the build agent only needs the errors themselves. The input
     is capped at ``ERRORS_OUTPUT_MAX_CHARS`` characters the same way the plan
-    output is, keeping the head for ruff (it prints one concise diagnostic per
-    violation and no trailing summary) and the tail for pytest (it ends with
-    the short test summary listing every failing test). The LLM call is skipped
-    entirely when there is no input.
+    output is, keeping the head for ruff and ty (they print one concise
+    diagnostic per violation and no trailing summary) and the tail for pytest
+    (it ends with the short test summary listing every failing test). The LLM
+    call is skipped entirely when there is no input.
 
     The completion budget covers the whole input budget: a 16k-char ruff output
     is roughly 200 entries at ~80 chars each, so ``ERRORS_MAX_TOKENS`` leaves
@@ -312,8 +312,8 @@ async def extract_errors(
     output.
 
     Args:
-        errors_output: The raw ruff or pytest output.
-        source: The tool that produced the output, ``ruff`` or ``pytest``.
+        errors_output: The raw ruff, ty or pytest output.
+        source: The tool that produced the output, ``ruff``, ``ty`` or ``pytest``.
         task_id: Optional task id used to record the call in the session history.
         environment: Optional resolved env layer configuring the LLM via
             ``OPENROUTER_MODEL`` and ``OPENROUTER_API_KEY``.
@@ -327,11 +327,14 @@ async def extract_errors(
     if not errors_output or not errors_output.strip():
         return []
 
-    # ruff ends with the last violation, so the tail carries no summary and the
-    # head keeps the violations the build agent reads first; pytest ends with
-    # the short test summary, which the tail keeps along with the latest failures.
+    # ruff and ty print one diagnostic per line, so the tail carries no summary
+    # and the head keeps the violations the build agent reads first; pytest ends
+    # with the short test summary, which the tail keeps along with the latest
+    # failures.
     errors_output = (
-        errors_output[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else errors_output[-ERRORS_OUTPUT_MAX_CHARS:]
+        errors_output[:ERRORS_OUTPUT_MAX_CHARS]
+        if source in ("ruff", "ty")
+        else errors_output[-ERRORS_OUTPUT_MAX_CHARS:]
     )
 
     seen: set[str] = set()

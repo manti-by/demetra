@@ -13,7 +13,7 @@ from demetra.services.agents.opencode import (
 from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS, ErrorSource, extract_errors
 from demetra.services.persistence.database import record_session_step, update_session_step
 from demetra.services.quality.errors import parse_pytest_errors, parse_ruff_errors
-from demetra.services.quality.lint import run_ruff_checks, run_ruff_format
+from demetra.services.quality.lint import run_ruff_checks, run_ruff_format, run_ty_check
 from demetra.services.quality.test import run_pytests
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import is_package_installed
@@ -51,19 +51,23 @@ async def _extract_errors(
     written only to ``stderr`` (such as an invalid configuration) still reach
     the agent. When the LLM call fails or returns nothing, the combined output
     is passed through, capped to the same window ``extract_errors`` reads (head
-    for ruff, tail for pytest).
+    for ruff and ty, tail for pytest).
 
     Args:
-        raw_output: The raw ruff or pytest stdout.
+        raw_output: The raw ruff, ty or pytest stdout.
         stderr: Optional raw stderr from the same invocation.
-        source: The tool that produced the output, ``ruff`` or ``pytest``.
+        source: The tool that produced the output, ``ruff``, ``ty`` or ``pytest``.
         task_id: Optional task id used to record the LLM call in the session history.
         environment: The resolved session environment forwarded to the LLM.
 
     Returns:
         str: The numbered error list, or the capped output when extraction failed.
     """
-    parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
+    parsed: list[str] = []
+    if source == "ruff":
+        parsed = parse_ruff_errors(output=raw_output)
+    elif source == "pytest":
+        parsed = parse_pytest_errors(output=raw_output)
     if parsed:
         return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
 
@@ -78,7 +82,7 @@ async def _extract_errors(
     if not combined:
         return ""
 
-    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else combined[-ERRORS_OUTPUT_MAX_CHARS:]
+    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source in ("ruff", "ty") else combined[-ERRORS_OUTPUT_MAX_CHARS:]
     try:
         findings = await extract_errors(errors_output=combined, source=source, task_id=task_id, environment=environment)
     except LintError:
@@ -115,9 +119,9 @@ async def run_lint_and_test(
     step: str | None = None,
     include_lint: bool = True,
 ) -> LintTestResult:
-    """Run the optional ruff and pytest steps over a project directory.
+    """Run the optional ruff, ty and pytest steps over a project directory.
 
-    Ruff and pytest only run when the package is installed and the matching
+    Ruff, ty and pytest only run when the package is installed and the matching
     feature flag is enabled. The first failing step returns its extracted
     errors as feedback for the build agent. A step that is skipped is
     reported as not run, so a caller cannot mistake it for a pass.
@@ -132,7 +136,7 @@ async def run_lint_and_test(
         full_suite: Run the whole pytest suite instead of only the last failures.
         step: Optional session status to report instead of ``lint`` or ``test``,
             used by the merge and rebase workflows.
-        include_lint: Run the ruff step before pytest; False runs only pytest.
+        include_lint: Run the ruff and ty steps before pytest; False runs only pytest.
 
     Returns:
         LintTestResult: Whether a step failed, the failure output when one did
@@ -164,6 +168,31 @@ async def run_lint_and_test(
             print_message(errors, style="info")
             if task_id:
                 await _mark_step(task_id=task_id, step="lint", status=step)
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
+
+    if (
+        include_lint
+        and await is_package_installed(target_path=target_path, package_name="ty", environment=environment)
+        and FEATURES["is_type_check_enabled"]
+    ):
+        print_message("Running TY type checker", style="heading")
+        if task_id:
+            await _mark_step(task_id=task_id, step="type", status=step)
+            await record_session_step(task_id=task_id, step="type", repeat=True)
+
+        ty_exit_code, ty_result, ty_stderr = await run_ty_check(target_path=target_path, environment=environment)
+        if ty_exit_code:
+            print_message("Processing TY errors", style="result")
+            errors = await _extract_errors(
+                raw_output=ty_result,
+                stderr=ty_stderr,
+                source="ty",
+                task_id=task_id,
+                environment=environment,
+            )
+            print_message(errors, style="info")
+            if task_id:
+                await _mark_step(task_id=task_id, step="type", status=step)
             return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
 
     ran_pytest = False

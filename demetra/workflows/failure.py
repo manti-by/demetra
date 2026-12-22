@@ -5,6 +5,7 @@ from demetra.library.exceptions import (
     DemetraError,
     EnvironmentConfigError,
     LinearError,
+    PrDescriptionError,
     ReviewError,
     WikiError,
 )
@@ -86,6 +87,22 @@ async def process_pr_failure(context: Context, error: DemetraError) -> None:
         )
         comment_label = "PR-creation-failure"
     await notify_linear_failure(context=context, body=body, comment_label=comment_label)
+
+
+async def process_pr_description_failure(context: Context, error: PrDescriptionError) -> None:
+    """Handle a PR description generation failure: notify Linear and set recovery state.
+
+    The failure happens before the commit and push, so the branch is not on the
+    remote and there is no pull request to open manually: the comment asks for a
+    re-run instead of the manual PR steps of :func:`process_pr_failure`.
+
+    Args:
+        context: The workflow context.
+        error: The PR description generation error.
+    """
+    print_message(f"PR description generation failed: {error}", style="error")
+    body = await get_template("pr_description_failed", branch_name=context.branch_name, error=error)
+    await notify_linear_failure(context=context, body=body, comment_label="PR-description-failure")
 
 
 async def process_build_failure(context: Context, error: BuildError) -> None:

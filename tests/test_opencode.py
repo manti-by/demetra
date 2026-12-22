@@ -38,6 +38,7 @@ from demetra.services.agents.opencode import (
     opencode_supports_compaction,
     opencode_supports_standalone,
     opencode_test_plan_agent,
+    opencode_tests_agent,
     opencode_tests_fix_agent,
     opencode_validate_agent,
     redact_provider_text,
@@ -1105,6 +1106,24 @@ class TestTrustedInstructionsFollowData:
         prompt = mock_run_opencode_agent.call_args.kwargs["task"]
         assert prompt.index("Never weaken, skip or delete a test") > prompt.index(self.DATA_RULE)
         assert prompt.index("Failing tests:\nFAILED tests/test_x.py::test_y") < prompt.index(self.DATA_RULE)
+
+    @pytest.mark.asyncio
+    async def test_first_run_tests_prompt_does_not_assume_existing_tests(self, mock_run_opencode_agent):
+        await opencode_tests_agent(
+            target_path=Path("/test/path"), task="## Test Plan\n1. assert the failure report mentions Failing tests:"
+        )
+
+        prompt = mock_run_opencode_agent.call_args.kwargs["task"]
+        assert "already exist from an earlier run" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_tests_fix_policy_reports_that_the_planned_tests_exist(self, mock_run_opencode_agent):
+        await opencode_tests_fix_agent(
+            target_path=Path("/test/path"), task="FAILED tests/test_x.py::test_y", test_plan="## Test Plan"
+        )
+
+        prompt = mock_run_opencode_agent.call_args.kwargs["task"]
+        assert "already exist from an earlier run" in prompt
 
 
 class TestEmptySessionId:

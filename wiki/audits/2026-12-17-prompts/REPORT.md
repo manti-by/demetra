@@ -139,7 +139,7 @@ Grouped by prompt; most severe first within each group.
 - **Raised by:** GPT-6.3-ASTRA A13, GEMINI-4-CARBON A3, MUSE-SPARK-1.3 A2, A3, A4 (3/4)
 - **Verified:** ✅ `parser.py:21-27` keeps every non-empty line, numbered or not. `plan.py:273` drops any question containing "no output".
 - **Problem:** `None`, `No errors found.` or a preamble becomes a question, finding or lint error. "What should the CLI print when there is no output?" is silently discarded. The trailing `?` rule in `extract_questions.md` is never enforced, and affirmations the prompts name ("All tests pass", "Ready to proceed") are not in `NO_ISSUE_TOKENS`.
-- **Fix:** Make `NumberedListOutputParser` require a `^\s*\d+[.)]\s+` prefix. Remove the `"no output"` substring clause. Keep only extracted questions that end in `?`. Add the named affirmations to `NO_ISSUE_TOKENS`.
+- **Fix:** Make `NumberedListOutputParser` require a list marker (`^\s*(?:\d+[.)]|[-*•])\s+`), keeping bullet support. Remove the `"no output"` substring clause. Keep only extracted questions that end in `?`. Add the named affirmations to `NO_ISSUE_TOKENS`.
 
 #### X16. 🟢 human — The Cursor review path is dead, but AGENTS.md presents Cursor as the reviewer
 
@@ -368,7 +368,7 @@ Ordered so an agent can work top to bottom; each row is one self-contained task.
 | X4 | 🟡 | `rebase_agent.md` | Continue the loop on a new conflict after `--continue`, with fresh error text | Two-conflict test |
 | X5 | 🟡 | `merge_agent.md`, `rebase_agent.md` | Conflict-type check, `git rm` for deletions, safe stop | Re-read against `-X` paths |
 | X9 | 🟡 | `validate_agent.md` | No-file steps count as implemented; deletions/renames are evidence | Re-read `validate.py:86-100` |
-| X15 | 🟡 | `extract_questions.md`, `summarize_review.md`, `extract_errors.md` | Parser requires numbered prefix; drop `"no output"` clause; enforce `?`; add affirmations to `NO_ISSUE_TOKENS` | Parser tests for `None`, prose, fences |
+| X15 | 🟡 | `extract_questions.md`, `summarize_review.md`, `extract_errors.md` | Parser requires a numbered or bulleted list item (keep bullet support); drop `"no output"` clause; enforce `?`; add affirmations to `NO_ISSUE_TOKENS` | Parser tests for `None`, prose, fences |
 | X17 | 🟡 | `test_plan_agent.md`, `research_agent.md`, `tests_agent.md` | Append trusted instructions after `get_prompt`; `instructions` slot in `tests_agent.md` | Rendered prompts show them after the data line |
 | X18 | 🟡 | `tests_agent.md` (+ build/tests agent defs) | Agent defs defer staging/verification to the task's per-run instruction | Re-read against `opencode.py:623-630,764-771` |
 | X19 | 🟡 | `validate_agent.md`, `review_agent.md` | `git_add_all` before validate on every path | Solo-path tests |
