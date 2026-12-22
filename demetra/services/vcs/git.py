@@ -19,6 +19,8 @@ GIT_OPERATION_MARKERS = (
     "rebase-apply",
 )
 
+CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}|>{7})(?: |$)", re.MULTILINE)
+
 
 def validate_ref(ref: str, label: str) -> None:
     """Validate a git ref name to guard against injection or traversal.
@@ -266,6 +268,104 @@ async def git_add_all(
     if exit_code != 0:
         raise RuntimeError(f"Failed to inspect staged changes: {stderr.strip() or stdout.strip() or 'unknown error'}")
     return bool(stdout.strip())
+
+
+async def git_unmerged_files(
+    target_path: Path, environment: SessionEnvironment | None = None, project_id: str | None = None
+) -> list[str]:
+    """Return the paths that still have unresolved merge conflicts in the index.
+
+    Args:
+        target_path: Directory of the git repository.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        list[str]: The unmerged paths, exactly as git reports them.
+
+    Raises:
+        RuntimeError: When the index cannot be inspected.
+    """
+    command = [str(GIT["path"]), "diff", "--name-only", "-z", "--diff-filter=U"]
+    exit_code, stdout, stderr = await run_command(
+        command=command, target_path=target_path, disable_stdio=True, environment=environment, project_id=project_id
+    )
+    if exit_code != 0:
+        raise RuntimeError(f"Failed to list unmerged files: {stderr.strip() or 'unknown error'}")
+    return [path for path in stdout.split("\0") if path]
+
+
+def files_with_conflict_markers(target_path: Path, files: list[str]) -> list[str]:
+    """Return the files that still contain a conflict marker line.
+
+    Only the ``<<<<<<<`` and ``>>>>>>>`` markers are matched: a bare ``=======``
+    line is a common Markdown or reStructuredText heading underline. Files that
+    no longer exist (resolved by deletion) are skipped, and so are symbolic
+    links: git stores only the link text, so the target's content is never what
+    the commit would carry.
+
+    Args:
+        target_path: Directory of the git repository.
+        files: Paths relative to ``target_path`` to inspect.
+
+    Returns:
+        list[str]: The paths that still contain a conflict marker.
+    """
+    marked = []
+    for name in files:
+        path = target_path / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        if CONFLICT_MARKER_RE.search(path.read_text(errors="replace")):
+            marked.append(name)
+    return marked
+
+
+async def git_restage_files(
+    target_path: Path,
+    files: list[str],
+    environment: SessionEnvironment | None = None,
+    project_id: str | None = None,
+) -> list[str]:
+    """Stage the worktree content of the files whose worktree and index differ.
+
+    A conflict-resolution agent stages its own resolutions, so a file edited
+    again after ``git add`` leaves the index holding content that the conflict
+    marker check, which reads the worktree, never saw. Restaging those files
+    makes the commit carry exactly the checked content. Files whose worktree and
+    index agree, and files removed from both, are left alone. Paths are matched
+    literally, never as glob patterns.
+
+    Args:
+        target_path: Directory of the git repository.
+        files: Paths relative to ``target_path`` to compare and restage.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        list[str]: The restaged paths, exactly as git reports them.
+
+    Raises:
+        RuntimeError: When the index cannot be compared or staging fails.
+    """
+    if not files:
+        return []
+    diff_cmd = [str(GIT["path"]), "--literal-pathspecs", "diff", "--name-only", "-z", "--", *files]
+    exit_code, stdout, stderr = await run_command(
+        command=diff_cmd, target_path=target_path, disable_stdio=True, environment=environment, project_id=project_id
+    )
+    if exit_code != 0:
+        raise RuntimeError(f"Failed to compare resolved files with the index: {stderr.strip() or 'unknown error'}")
+    changed = [path for path in stdout.split("\0") if path]
+    if not changed:
+        return []
+    add_cmd = [str(GIT["path"]), "--literal-pathspecs", "add", "-A", "--", *changed]
+    exit_code, stdout, stderr = await run_command(
+        command=add_cmd, target_path=target_path, disable_stdio=True, environment=environment, project_id=project_id
+    )
+    if exit_code != 0:
+        raise RuntimeError(f"Failed to restage resolved files: {stderr.strip() or stdout.strip() or 'unknown error'}")
+    return changed
 
 
 async def git_commit(

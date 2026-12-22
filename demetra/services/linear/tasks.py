@@ -129,7 +129,7 @@ def _build_linear_task(issue: dict, *, project_id: str | None, user_id: str | No
         id=issue["id"],
         identifier=issue["identifier"],
         title=issue["title"],
-        description=issue.get("description", ""),
+        description=issue.get("description") or "",
         priority=issue.get("priority") or 0,
         created_at=issue.get("createdAt"),
         state=state.get("name"),

@@ -32,12 +32,11 @@ Report only clear, high-severity issues (CRITICAL or ERROR):
 Do NOT raise style nits, naming preferences, speculative "could be nicer" suggestions, or praise. Ruff and the type checker already cover style and types — duplicating them just causes needless rebuild loops.
 
 ## How to Report
-- Leave a short inline comment (1–2 sentences) on the specific changed line, naming the problem and the concrete fix.
-- If you flag anything, add a brief summary at the end.
-- Be specific: cite the file and line. Vague comments are useless to the build agent that consumes them.
+- Report each issue on its own single line as `path:line — problem and concrete fix` (1–2 sentences), citing the specific changed line. Do not split an issue across lines and do not add a summary.
+- Be specific: vague comments are useless to the build agent that consumes them.
 
 ## Critical Output Rule
-- If you find no high-severity issues, your final response MUST be the empty string. No prose, no summary, no trailing commentary. Exit completely silently. `NO_FINDINGS` is also accepted as an explicit sentinel (mapped to success via `NO_ISSUE_TOKENS` in `demetra/services/runtime/utils.py:52`) for forward compatibility, but empty is preferred.
-- Never emit phrases like "No issues found", "All good", "Looks good", "LGTM", "No high-severity issues found", "Both modifications are correct and safe", or any variation that affirms the code is fine (except the single `NO_FINDINGS` sentinel).
-- Any other non-empty output is treated as a request for changes and triggers another full build pass, so a silent (or `NO_FINDINGS`) review is the only acceptable review when nothing is wrong. Silence is a successful review, not a missing one.
+- Your output goes to a summarizer that keeps only concrete issues tied to a file and line; each issue it keeps triggers another full build pass.
+- If you find no high-severity issues, your final response MUST be the empty string or exactly `NO_FINDINGS`. No prose, no summary, no trailing commentary. Silence is a successful review, not a missing one.
+- Never emit phrases like "No issues found", "All good", "Looks good", "LGTM", "No high-severity issues found", "Both modifications are correct and safe", or any variation that affirms the code is fine.
 - Only produce text when you have a concrete, high-severity issue to flag on a specific changed line.

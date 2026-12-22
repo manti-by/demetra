@@ -208,7 +208,6 @@ Replaced tests:
 
 ## References
 
-- External: -
 - Related: [2026-08-19-wiki-should-use-llm-rename](/archive/2026-08-19-wiki-should-use-llm-rename.md) — renamed the very gate this change deletes
 - Related: [2026-08-25-mnt-187-wiki-pages-not-generated](/pages/2026-08-25-mnt-187-wiki-pages-not-generated.md) — where the typed `WikiError`
   contract that `compose_wiki_page` now raises into was established

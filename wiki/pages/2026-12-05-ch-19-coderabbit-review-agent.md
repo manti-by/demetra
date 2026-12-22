@@ -108,5 +108,4 @@ $ pytest tests/test_workflows.py -k TestWorkflowReview
 
 ## References
 
-- External: -
 - Related: [2026-11-26-mnt-324-comments-listener](/pages/2026-11-26-mnt-324-comments-listener.md)

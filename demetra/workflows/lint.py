@@ -11,7 +11,7 @@ from demetra.services.agents.opencode import (
 )
 from demetra.services.persistence.database import record_session_step, update_session_step
 from demetra.services.quality.errors import extract_build_errors
-from demetra.services.quality.lint import run_ruff_checks, run_ruff_format
+from demetra.services.quality.lint import run_ruff_checks, run_ruff_format, run_ty_check
 from demetra.services.quality.test import run_pytests
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import is_package_installed
@@ -58,9 +58,9 @@ async def run_lint_and_test(
     step: str | None = None,
     include_lint: bool = True,
 ) -> LintTestResult:
-    """Run the optional ruff and pytest steps over a project directory.
+    """Run the optional ruff, ty and pytest steps over a project directory.
 
-    Ruff and pytest only run when the package is installed and the matching
+    Ruff, ty and pytest only run when the package is installed and the matching
     feature flag is enabled. The first failing step returns its extracted
     errors as feedback for the build agent. A step that is skipped is
     reported as not run, so a caller cannot mistake it for a pass.
@@ -75,7 +75,7 @@ async def run_lint_and_test(
         full_suite: Run the whole pytest suite instead of only the last failures.
         step: Optional session status to report instead of ``lint`` or ``test``,
             used by the merge and rebase workflows.
-        include_lint: Run the ruff step before pytest; False runs only pytest.
+        include_lint: Run the ruff and ty steps before pytest; False runs only pytest.
 
     Returns:
         LintTestResult: Whether a step failed, the failure output when one did
@@ -105,6 +105,31 @@ async def run_lint_and_test(
                 environment=environment,
             )
             print_message(errors, style="info")
+            if task_id:
+                await mark_ci_step(task_id=task_id, step="lint", status=step)
+            return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)
+
+    if (
+        include_lint
+        and await is_package_installed(target_path=target_path, package_name="ty", environment=environment)
+        and FEATURES["is_type_check_enabled"]
+    ):
+        print_message(message="Running TY type checker", style="heading")
+        if task_id:
+            await mark_ci_step(task_id=task_id, step="lint", status=step)
+            await record_session_step(task_id=task_id, step="lint", repeat=True)
+
+        ty_exit_code, ty_result, ty_stderr = await run_ty_check(target_path=target_path, environment=environment)
+        if ty_exit_code:
+            print_message(message="Processing TY errors", style="result")
+            errors = await extract_build_errors(
+                raw_output=ty_result,
+                stderr=ty_stderr,
+                source="ty",
+                task_id=task_id,
+                environment=environment,
+            )
+            print_message(message=errors, style="info")
             if task_id:
                 await mark_ci_step(task_id=task_id, step="lint", status=step)
             return LintTestResult(has_errors=True, errors=errors, ran_pytest=False)

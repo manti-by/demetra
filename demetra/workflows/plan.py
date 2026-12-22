@@ -254,8 +254,6 @@ async def run_plan_step(context: Context) -> str | None:
             linear_link=context.task.url,
             kind=context.task.kind,
         )
-        if answer_ids:
-            await mark_messages_added_to_context(message_ids=answer_ids)
         if context.session_id:
             print_message(f"Saved session {context.session_id}.", style="result")
         else:
@@ -269,10 +267,12 @@ async def run_plan_step(context: Context) -> str | None:
             task_id=context.task.id,
             environment=context.environment,
         )
-        questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
+        questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
             await run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
+            if answer_ids:
+                await mark_messages_added_to_context(message_ids=answer_ids)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -324,4 +324,6 @@ async def run_plan_step(context: Context) -> str | None:
             continue
 
         await run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
+        if answer_ids:
+            await mark_messages_added_to_context(message_ids=answer_ids)
         return build_plan

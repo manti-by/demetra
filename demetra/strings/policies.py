@@ -14,6 +14,14 @@ BUILD_FIX_POLICY = (
 TESTS_FIX_POLICY = (
     "\n\nThe test suite is failing. Correct a failing test only when the test itself is wrong "
     "(a wrong assertion, a wrong expected value, or a behaviour the ticket never asked for)."
+    "\nThe planned tests already exist from an earlier run: apply only the items that concern test files,"
+    " or change nothing and say so. Do not re-implement the test plan."
     "\nWhen the feature is wrong, leave the test alone and say so; the feature agent fixes the feature."
     "\nNever weaken, skip or delete a test just to make the suite pass."
+)
+
+TESTS_FEEDBACK_POLICY = (
+    f"{FEEDBACK_POLICY}"
+    "\nThe planned tests already exist from an earlier run: apply only the feedback items that concern test files,"
+    " or change nothing and say so. Do not re-implement the test plan."
 )

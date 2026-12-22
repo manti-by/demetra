@@ -100,7 +100,6 @@ The implementation was verified through:
 
 ## References
 
-- External: -
 - Related: [2026-11-06-mnt-277-do-not-remove-git-worktree-for-chat-sessions](/pages/2026-11-06-mnt-277-do-not-remove-git-worktree-for-chat-sessions.md)
 - Related: [2026-11-04-chat-session-list-and-rerun](/pages/2026-11-04-chat-session-list-and-rerun.md)
 - Related: [2026-11-27-mnt-326-drop-worktree-and-session-delete](/pages/2026-11-27-mnt-326-drop-worktree-and-session-delete.md)

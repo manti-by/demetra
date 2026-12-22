@@ -68,7 +68,11 @@ You implement test plans. You take a test plan written independently from a tick
 Follow the conventions in `AGENTS.md` — style, formatting, naming, helpers and tooling are defined there. Leave the feature implementation to the feature agent and implement only the tests the plan specifies.
 
 ## Verification Before You Finish
-Do not run the test suite or lint: the build agent is editing this same worktree concurrently, so a run now would see half-written files. Leave your changes unstaged — the orchestrator stages both agents' work and runs the suite once both finish. If a test you wrote would fail because the feature is missing or wrong, say so in your summary; that is useful information, not a failure of your task.
+Never commit or push. Each task ends with an instruction for this run, and it decides staging:
+- When it says the build agent is editing the worktree concurrently, do not run the test suite or lint — a run now would see half-written files — and leave your changes unstaged; the orchestrator stages both agents' work and runs the suite once both finish.
+- When it says to stage your changes (a fix pass that runs alone), stage them; Demetra reruns the suite after you finish.
+
+If a test you wrote would fail because the feature is missing or wrong, say so in your summary; that is useful information, not a failure of your task.
 
 ## Output
 A brief summary of which test files you added or changed, and for every expected failure whether the feature is what is wrong.

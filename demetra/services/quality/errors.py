@@ -293,19 +293,23 @@ async def extract_build_errors(
     written only to ``stderr`` (such as an invalid configuration) still reach
     the agent. When the LLM call fails or returns nothing, the combined output
     is passed through, capped to the same window ``extract_errors`` reads (head
-    for ruff, tail for pytest).
+    for ruff and ty, tail for pytest).
 
     Args:
-        raw_output: The raw ruff or pytest stdout.
+        raw_output: The raw ruff, ty or pytest stdout.
         stderr: Optional raw stderr from the same invocation.
-        source: The tool that produced the output, ``ruff`` or ``pytest``.
+        source: The tool that produced the output, ``ruff``, ``ty`` or ``pytest``.
         task_id: Optional task id used to record the LLM call in the session history.
         environment: The resolved session environment forwarded to the LLM.
 
     Returns:
         str: The numbered error list, or the capped output when extraction failed.
     """
-    parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
+    parsed: list[str] = []
+    if source == "ruff":
+        parsed = parse_ruff_errors(output=raw_output)
+    elif source == "pytest":
+        parsed = parse_pytest_errors(output=raw_output)
     if parsed:
         return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
 
@@ -320,7 +324,7 @@ async def extract_build_errors(
     if not combined:
         return ""
 
-    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else combined[-ERRORS_OUTPUT_MAX_CHARS:]
+    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source in ("ruff", "ty") else combined[-ERRORS_OUTPUT_MAX_CHARS:]
     try:
         findings = await extract_errors(errors_output=combined, source=source, task_id=task_id, environment=environment)
     except LintError:

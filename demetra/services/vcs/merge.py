@@ -6,7 +6,12 @@ from demetra.library.models import SessionEnvironment
 from demetra.services.agents.opencode import capture_agent_session, opencode_merge_agent
 from demetra.services.llm.prompt import get_prompt
 from demetra.services.runtime.subprocess import run_command
-from demetra.services.vcs.git import git_add_all, git_force_push
+from demetra.services.vcs.git import (
+    files_with_conflict_markers,
+    git_force_push,
+    git_restage_files,
+    git_unmerged_files,
+)
 from demetra.services.vcs.github import pr_comment
 from demetra.settings import GIT, MAX_ATTEMPTS
 
@@ -54,24 +59,19 @@ async def perform_git_merge(
 
     logger.warning(f"Merge with -X theirs failed, attempting conflict resolution: {stderr.strip()[:500]}")
 
-    conflict_cmd = [str(GIT["path"]), "diff", "--name-only", "--diff-filter=U"]
+    resolved_files: list[str] = []
     for attempt in range(MAX_ATTEMPTS["merge"]):
-        _, conflict_files, _ = await run_command(
-            command=conflict_cmd,
-            target_path=worktree_path,
-            disable_stdio=True,
-            environment=environment,
-            project_id=project_id,
-        )
-        conflicted_files = "\n- ".join([f.strip() for f in conflict_files.split("\n") if f.strip()])
-        if not conflicted_files:
+        conflicted = await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id)
+        if not conflicted:
             break
+        resolved_files.extend(path for path in conflicted if path not in resolved_files)
 
         logger.info(f"Conflict resolution attempt {attempt + 1}/{MAX_ATTEMPTS['merge']}")
 
         task = await get_prompt(
-            "merge_agent",
-            conflicted_files=conflicted_files,
+            name="merge_agent",
+            conflicted_files="\n".join(f"- {path}" for path in conflicted),
+            base_branch=base_branch,
             merge_error=stderr.strip()[:2000],
         )
 
@@ -97,21 +97,31 @@ async def perform_git_merge(
             logger.error(f"Conflict resolution via merge-agent failed: {(agent_err or agent_out).strip()[:500]}")
             return False
 
-    _, remaining, _ = await run_command(
-        command=conflict_cmd,
-        target_path=worktree_path,
-        disable_stdio=True,
-        environment=environment,
-        project_id=project_id,
-    )
-    if remaining.strip():
-        logger.error(f"Conflicts remain after {MAX_ATTEMPTS['merge']} resolution attempts: {remaining.strip()[:500]}")
+    if not resolved_files:
+        logger.error(f"Merge failed without conflicts to resolve: {stderr.strip()[:500]}")
         return False
 
-    has_staged = await git_add_all(target_path=worktree_path, environment=environment, project_id=project_id)
-    if has_staged:
-        commit_cmd = [str(GIT["path"]), "commit", "--no-edit"]
-        await run_command(command=commit_cmd, target_path=worktree_path, environment=environment, project_id=project_id)
+    remaining = await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id)
+    if remaining:
+        logger.error(
+            f"Conflicts remain after {MAX_ATTEMPTS['merge']} resolution attempts: {', '.join(remaining)[:500]}"
+        )
+        return False
+    if restaged := await git_restage_files(
+        target_path=worktree_path, files=resolved_files, environment=environment, project_id=project_id
+    ):
+        logger.warning(f"Restaged resolved files edited after staging: {', '.join(restaged)[:500]}")
+    if marked := files_with_conflict_markers(target_path=worktree_path, files=resolved_files):
+        logger.error(f"Conflict markers remain after merge-agent resolution: {', '.join(marked)[:500]}")
+        return False
+
+    commit_cmd = [str(GIT["path"]), "commit", "--no-edit"]
+    commit_exit, _, commit_err = await run_command(
+        command=commit_cmd, target_path=worktree_path, environment=environment, project_id=project_id
+    )
+    if commit_exit != 0:
+        logger.error(f"Failed to commit the resolved merge: {commit_err.strip()[:500]}")
+        return False
 
     pushed = await git_force_push(
         target_path=worktree_path, branch_name=head_branch, environment=environment, project_id=project_id

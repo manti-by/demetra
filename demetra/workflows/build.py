@@ -27,7 +27,7 @@ from demetra.services.runtime.utils import is_package_installed
 from demetra.services.vcs.git import git_add_all
 from demetra.settings import FEATURES, MAX_ATTEMPTS
 from demetra.strings.notes import FASTTRACK_BUILD_NOTE, SOLO_BUILD_NOTE
-from demetra.strings.policies import FEEDBACK_POLICY
+from demetra.strings.policies import FEEDBACK_POLICY, TESTS_FEEDBACK_POLICY
 from demetra.workflows.lint import run_lint_and_test
 from demetra.workflows.review import run_review_agents
 from demetra.workflows.validate import run_validate_agent
@@ -93,6 +93,7 @@ async def run_feature_and_tests_agents(
     # the tests it needs come from the single solo build agent below, so any
     # plan left on the session from an earlier full-flow run is ignored.
     test_plan = None if is_fasttrack else (context.session.test_plan if context.session is not None else None)
+    feedback_items = build_plan
     if not is_first_build:
         build_plan = f"{build_plan}{FEEDBACK_POLICY}"
 
@@ -143,7 +144,7 @@ async def run_feature_and_tests_agents(
     # On the first iteration an explicit ``feedback`` value (such as a
     # CodeRabbit summary) also reaches the tests agent, while the initial
     # implementation plan stays out of its prompt.
-    tests_feedback = feedback if is_first_build else build_plan
+    tests_feedback = feedback if is_first_build else feedback_items
     tests_task = test_plan
     if tests_feedback:
         tests_task = f"{test_plan}\n\nFeedback to apply to the tests:\n{tests_feedback}"
@@ -172,6 +173,7 @@ async def run_feature_and_tests_agents(
                 project_id=context.project.id,
                 environment=context.environment,
                 stage=False,
+                instructions="" if is_first_build else TESTS_FEEDBACK_POLICY,
             )
         ),
     }
@@ -455,15 +457,14 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
             fix_pass_done = True
             await run_build_fix_pass(context=context)
 
-        if has_test_plan:
-            # The concurrent agents left their changes unstaged to avoid racing
-            # on the git index; stage the combined worktree here so validate and
-            # review see the full staged diff.
-            await git_add_all(
-                target_path=context.worktree_path,
-                environment=context.environment,
-                project_id=context.project.id,
-            )
+        # The concurrent agents leave their changes unstaged to avoid racing on
+        # the git index, and a solo agent may forget to stage; validate and
+        # review read only the staged diff.
+        await git_add_all(
+            target_path=context.worktree_path,
+            environment=context.environment,
+            project_id=context.project.id,
+        )
 
         if review_attempts > 0 and validate_attempts > 0 and not review_step_finished:
             await update_session_step(task_id=context.task.id, step="validate")
