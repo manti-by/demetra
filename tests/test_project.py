@@ -272,6 +272,55 @@ class TestBumpCargoVersion:
         files_after = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file())
         assert files_after == files_before
 
+    def test_lock_refresh_matches_the_changed_package_identity(self, tmp_path: Path):
+        cargo = tmp_path / "Cargo.toml"
+        cargo.write_text('[package]\nname = "demo"\nversion = "1.2.3"\n')
+        lock = tmp_path / "Cargo.lock"
+        lock.write_text(
+            '# lock file\n[[package]]\nname = "demo"\nversion = "1.2.3"\n\n'
+            '[[package]]\nname = "demo"\nversion = "0.9.0"\n\n'
+            '[[package]]\nname = "consumer"\nversion = "0.1.0"\ndependencies = [\n "demo 1.2.3",\n]\n'
+        )
+
+        result = bump_project_version(target_path=tmp_path)
+
+        assert result == "1.2.4"
+        content = lock.read_text(encoding="utf-8")
+        assert 'name = "demo"\nversion = "1.2.4"' in content
+        assert 'name = "demo"\nversion = "0.9.0"' in content
+        assert '"demo 1.2.4"' in content
+
+    def test_undecodable_cargo_toml_is_skipped(self, tmp_path: Path):
+        cargo = tmp_path / "Cargo.toml"
+        original = b'[package]\nname = "demo"\nversion = "1.0.0"\n# \xff\n'
+        cargo.write_bytes(original)
+
+        result = bump_project_version(target_path=tmp_path)
+
+        assert result is None
+        assert cargo.read_bytes() == original
+
+    def test_escaped_version_value_is_decoded_before_comparing(self, tmp_path: Path):
+        cargo = tmp_path / "Cargo.toml"
+        cargo.write_text('[package]\nname = "demo"\nversion = "1.2.\\u0033"\n')
+
+        result = bump_project_version(target_path=tmp_path)
+
+        assert result == "1.2.4"
+        assert 'version = "1.2.4"' in cargo.read_text(encoding="utf-8")
+
+    def test_escaped_delimiter_in_multiline_basic_string(self, tmp_path: Path):
+        cargo = tmp_path / "Cargo.toml"
+        cargo.write_text(
+            '[package]\nname = "demo"\ndescription = """\nAn escaped delimiter: \\"""\nStill description.\n"""\n'
+            'version = "1.2.3"\n'
+        )
+
+        result = bump_project_version(target_path=tmp_path)
+
+        assert result == "1.2.4"
+        assert 'version = "1.2.4"' in cargo.read_text(encoding="utf-8")
+
     def test_empty_directory_returns_none(self, tmp_path: Path):
         project_dir = tmp_path / "empty"
         project_dir.mkdir()

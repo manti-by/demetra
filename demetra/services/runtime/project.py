@@ -473,6 +473,9 @@ def _bump_manifest_versions(
     except tomllib.TOMLDecodeError as e:
         logger.warning(msg=f"Invalid TOML syntax in {manifest_file.name} - {e}")
         return []
+    except UnicodeDecodeError as e:
+        logger.warning(msg=f"Cannot decode {manifest_file.name} as UTF-8 - {e}")
+        return []
 
     lines = content.splitlines(keepends=True)
     replacements: list[tuple[int, str]] = []
@@ -512,7 +515,7 @@ def _bump_manifest_versions(
 
         version_line = _find_version_assignment(lines=lines, start=section_start + 1, end=section_end)
         match = _match_version_assignment(lines[version_line]) if version_line is not None else None
-        if version_line is None or match is None or match.group("value") != current_version:
+        if version_line is None or match is None or _decode_assignment_value(match=match) != current_version:
             logger.warning(msg=f"Version field not found in {header} section of {manifest_file.name}")
             continue
 
@@ -561,18 +564,18 @@ def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
         lock_content = lock_file.read_text(encoding="utf-8")
         tomllib.loads(lock_content)
         cargo_data = tomllib.loads(cargo_file.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as e:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         logger.warning(msg=f"Failed to prepare Cargo.lock refresh - {e}")
         return
 
-    named_updates: dict[str, str] = {}
+    named_updates: dict[str, tuple[str, str]] = {}
     workspace_updates: list[tuple[str, str]] = []
     for section_path, old_version, new_version in bumps:
         if section_path == ("package",):
             package = cargo_data.get("package")
             name = package.get("name") if isinstance(package, dict) else None
             if isinstance(name, str):
-                named_updates[name] = new_version
+                named_updates[name] = (old_version, new_version)
         elif section_path == ("workspace", "package"):
             workspace_updates.append((old_version, new_version))
 
@@ -581,7 +584,8 @@ def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
 
     lines = lock_content.splitlines(keepends=True)
     replacements: list[tuple[int, str]] = []
-    expected_versions: dict[str, str] = {}
+    expected_versions: set[tuple[str, str]] = set()
+    identity_updates: list[tuple[str, str, str]] = []
     headers = _iter_section_headers(lines=lines)
     for header_index, (line_index, (is_array, path)) in enumerate(headers):
         if not is_array or path != ("package",):
@@ -601,24 +605,23 @@ def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
         current_version = package.get("version")
         if not isinstance(name, str) or not isinstance(current_version, str):
             continue
-        new_version: str | None = None
-        if name in named_updates:
-            new_version = named_updates[name]
-        else:
-            for old_version, candidate in workspace_updates:
-                if current_version == old_version:
-                    new_version = candidate
-        if new_version is None:
+        candidates: set[str] = set()
+        if name in named_updates and current_version == named_updates[name][0]:
+            candidates.add(named_updates[name][1])
+        candidates.update(candidate for old_version, candidate in workspace_updates if current_version == old_version)
+        if len(candidates) != 1:
             continue
+        new_version = candidates.pop()
 
         version_line = _find_version_assignment(lines=lines, start=line_index + 1, end=block_end)
         match = _match_version_assignment(lines[version_line]) if version_line is not None else None
-        if version_line is None or match is None or match.group("value") != current_version:
+        if version_line is None or match is None or _decode_assignment_value(match=match) != current_version:
             logger.warning(msg=f"Version field not found for Cargo.lock package {name}")
             return
 
         replacements.append((version_line, _replace_assignment_value(match=match, new_version=new_version)))
-        expected_versions[name] = new_version
+        expected_versions.add((name, new_version))
+        identity_updates.append((name, current_version, new_version))
 
     if not replacements:
         return
@@ -627,6 +630,14 @@ def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
         lines[line_index] = new_line
 
     updated_content = "".join(lines)
+    for name, old_version, new_version in identity_updates:
+        # Version-qualified dependency references, e.g. "demo 1.2.3" or
+        # "demo 1.2.3 (registry+...)", must track the package they point at.
+        updated_content = re.sub(
+            pattern=rf'"{re.escape(name)} {re.escape(old_version)}(?=("| \())',
+            repl=f'"{name} {new_version}',
+            string=updated_content,
+        )
     try:
         updated_data = tomllib.loads(updated_content)
     except tomllib.TOMLDecodeError as e:
@@ -634,13 +645,13 @@ def _refresh_cargo_lock(cargo_file: Path, bumps: list[BumpRecord]) -> None:
         return
 
     locked_versions = {
-        package.get("name"): package.get("version")
+        (package.get("name"), package.get("version"))
         for package in updated_data.get("package", [])
         if isinstance(package, dict) and "source" not in package
     }
-    for name, expected_version in expected_versions.items():
-        if locked_versions.get(name) != expected_version:
-            logger.warning(msg=f"Cargo.lock version was not rewritten for package {name}")
+    for expected in expected_versions:
+        if expected not in locked_versions:
+            logger.warning(msg=f"Cargo.lock version was not rewritten for package {expected[0]}")
             return
 
     _atomic_write_text(path=lock_file, content=updated_content)
@@ -680,6 +691,29 @@ def _match_version_assignment(line: str) -> re.Match[str] | None:
     if _decode_toml_key_token(match.group("key")) != "version":
         return None
     return match
+
+
+def _decode_assignment_value(match: re.Match[str]) -> str:
+    """Return the TOML-decoded value of a matched assignment line.
+
+    The raw capture keeps the source escapes (e.g. ``1.2.\\u0033``), while the
+    parsed manifest exposes the decoded value (``1.2.3``); comparing them
+    directly would skip a valid bump.
+
+    Args:
+        match: The assignment line match.
+
+    Returns:
+        str: The decoded value, or the raw capture when it is not a valid
+            basic string.
+    """
+    raw_value = match.group("value")
+    if match.group("quote") == "'":
+        return raw_value
+    try:
+        return tomllib.loads(f'value = "{raw_value}"')["value"]
+    except tomllib.TOMLDecodeError:
+        return raw_value
 
 
 def _replace_assignment_value(match: re.Match[str], new_version: str) -> str:
@@ -734,7 +768,12 @@ def _advance_multiline_state(line: str, state: str | None) -> str | None:
     i = 0
     while i < len(line):
         if state is not None:
-            if line.startswith(state * 3, i):
+            if state == '"' and line[i] == "\\":
+                # A backslash escape in a multiline basic string can hide a
+                # quote, so the escaped pair is consumed before checking for
+                # the closing delimiter.
+                i += 2
+            elif line.startswith(state * 3, i):
                 state = None
                 i += 3
             else:
