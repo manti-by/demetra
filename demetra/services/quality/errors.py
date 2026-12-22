@@ -1,6 +1,11 @@
 import re
 from dataclasses import dataclass, field
 
+from demetra.library.exceptions import LintError
+from demetra.library.models import SessionEnvironment
+from demetra.services.llm.openrouter import ERRORS_OUTPUT_MAX_CHARS, ErrorSource, extract_errors
+from demetra.services.runtime.tui import print_message
+
 
 MAX_ERROR_ENTRIES = 30
 MAX_ERROR_DETAIL_CHARS = 300
@@ -269,3 +274,59 @@ def parse_pytest_errors(output: str) -> list[str]:
         entry = f"{test_id} - {detail[:MAX_ERROR_DETAIL_CHARS]}" if detail else test_id
         entries.append(f"{entry} (at {location})" if location else entry)
     return _limit_entries(entries=entries)
+
+
+async def extract_build_errors(
+    raw_output: str,
+    *,
+    stderr: str | None = None,
+    source: ErrorSource,
+    task_id: str | None,
+    environment: SessionEnvironment | None,
+) -> str:
+    """Return the cleaned errors for the build agent, or the capped raw output.
+
+    The errors are parsed deterministically first: the pytest parser reads only
+    the short-summary section, so the captured output a test printed cannot
+    hide the real failure. The LLM extractor only runs when ``stdout`` holds no
+    recognizable format, combining ``stdout`` and ``stderr`` so tool failures
+    written only to ``stderr`` (such as an invalid configuration) still reach
+    the agent. When the LLM call fails or returns nothing, the combined output
+    is passed through, capped to the same window ``extract_errors`` reads (head
+    for ruff, tail for pytest).
+
+    Args:
+        raw_output: The raw ruff or pytest stdout.
+        stderr: Optional raw stderr from the same invocation.
+        source: The tool that produced the output, ``ruff`` or ``pytest``.
+        task_id: Optional task id used to record the LLM call in the session history.
+        environment: The resolved session environment forwarded to the LLM.
+
+    Returns:
+        str: The numbered error list, or the capped output when extraction failed.
+    """
+    parsed = parse_ruff_errors(output=raw_output) if source == "ruff" else parse_pytest_errors(output=raw_output)
+    if parsed:
+        return "\n".join(f"{i + 1}. {error}" for i, error in enumerate(parsed))
+
+    combined_stderr = stderr
+    if source == "pytest" and stderr:
+        # Reserve most of the tail window for stdout: pytest's short summary and
+        # INTERNALERROR tracebacks sit at the end of stdout, and an unbounded
+        # stderr appended after them would push them out of the capped output.
+        stderr_budget = max(1, ERRORS_OUTPUT_MAX_CHARS // 4)
+        combined_stderr = stderr[-stderr_budget:]
+    combined = "\n".join(part for part in (raw_output, combined_stderr) if part and part.strip())
+    if not combined:
+        return ""
+
+    capped = combined[:ERRORS_OUTPUT_MAX_CHARS] if source == "ruff" else combined[-ERRORS_OUTPUT_MAX_CHARS:]
+    try:
+        findings = await extract_errors(errors_output=combined, source=source, task_id=task_id, environment=environment)
+    except LintError:
+        print_message("Failed to extract the errors, sending the raw output to the build agent.", style="warning")
+        return capped
+
+    if not findings:
+        return capped
+    return "\n".join(f"{i + 1}. {finding}" for i, finding in enumerate(findings))

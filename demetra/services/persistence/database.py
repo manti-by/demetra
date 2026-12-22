@@ -1845,6 +1845,34 @@ async def record_session_step(
     return record
 
 
+async def set_session_step(
+    *,
+    task_id: str,
+    step: str,
+    from_steps: Collection[str] | None = None,
+    message: str | None = None,
+    repeat: bool = False,
+) -> None:
+    """Move a session to a step and record its history row together.
+
+    Most workflow steps need both writes: the session's current step (and the
+    status broadcast that follows it) and the timeline row that explains it.
+    Unifying them keeps the two in sync instead of asking every caller to
+    remember the pair.
+
+    Args:
+        task_id: The Linear task identifier.
+        step: The new step value.
+        from_steps: The steps the session must currently be in to move, or
+            None to advance from any step.
+        message: Optional failure reason recorded with the history row.
+        repeat: Whether to insert a new history row instead of upserting the
+            step.
+    """
+    await update_session_step(task_id=task_id, step=step, from_steps=from_steps)
+    await record_session_step(task_id=task_id, step=step, message=message, repeat=repeat)
+
+
 async def update_session_step_with_history(*, task_id: str, step: str, from_steps: Collection[str]) -> bool:
     """Move a session to a step and record its history row in one transaction.
 

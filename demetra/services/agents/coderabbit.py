@@ -1,10 +1,14 @@
 import json
+import logging
 from pathlib import Path
 
-from demetra.library.models import SessionEnvironment
+from demetra.library.models import SessionEnvironment, resolve_environment
 from demetra.library.types import CodeRabbitFinding
 from demetra.services.runtime.subprocess import run_command
 from demetra.settings import CODERABBIT
+
+
+logger = logging.getLogger(__name__)
 
 
 def parse_agent_output(stdout: str) -> list[CodeRabbitFinding]:
@@ -97,6 +101,31 @@ async def coderabbit_review_agent(
     return await run_coderabbit_agent(target_path=target_path, project_id=project_id, environment=environment)
 
 
+async def run_coderabbit_review(
+    target_path: Path, project_id: str | None, environment: SessionEnvironment | None
+) -> tuple[int, list[CodeRabbitFinding], str]:
+    """Run the CodeRabbit reviewer, degrading to no findings on an OS error.
+
+    A missing or non-executable CLI raises ``OSError`` from the subprocess; that
+    is a soft failure, so it is logged and reported as an empty, non-zero result
+    instead of aborting the review round.
+
+    Args:
+        target_path: Directory to run the review in.
+        project_id: Optional project id used for OS env opt-in tokens.
+        environment: The resolved session environment forwarded to the subprocess.
+
+    Returns:
+        tuple[int, list[CodeRabbitFinding], str]: Exit code, parsed findings and
+            stderr of the review run.
+    """
+    try:
+        return await coderabbit_review_agent(target_path=target_path, project_id=project_id, environment=environment)
+    except OSError as e:
+        logger.warning(f"CodeRabbit review could not run: {e}")
+        return 1, [], str(e)
+
+
 async def run_coderabbit_agent(
     target_path: Path, project_id: str | None = None, environment: SessionEnvironment | None = None
 ) -> tuple[int, list[CodeRabbitFinding], str]:
@@ -116,10 +145,11 @@ async def run_coderabbit_agent(
             stderr of the review run.
     """
     command = [str(CODERABBIT["path"]), "review", "--agent", "--uncommitted", "--include-untracked"]
-    api_key = environment.coderabbit_api_key if environment is not None else CODERABBIT["api_key"]
+    resolved = resolve_environment(environment)
+    api_key = resolved.coderabbit_api_key
     if api_key:
         command.extend(["--api-key", api_key])
-        region = environment.coderabbit_region if environment is not None else CODERABBIT["region"]
+        region = resolved.coderabbit_region
         if region == "eu":
             command.extend(["--region", region])
 

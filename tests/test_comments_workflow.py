@@ -1,13 +1,13 @@
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
 from demetra.library.exceptions import AgentFailureError, BuildError, InfiniteLoopError, ReviewError
 from demetra.library.models import LinearTask, Session
-from demetra.services.comments import resolve_pending_comments
-from demetra.workflows.comments import _format_comments_for_summary, run_comments_workflow
+from demetra.services.comments import format_comments_for_summary, resolve_pending_comments
+from demetra.workflows.comments import run_comments_workflow
 
 
 PROJECT_DATA = {
@@ -62,43 +62,47 @@ PAYLOAD = {
 @pytest.fixture
 def base_mocks():
     targets = {
-        "get_session": (AsyncMock, None),
-        "setup_session_logging": (AsyncMock, None),
-        "load_pending_comments": (None, None),
-        "get_project_by_id_system": (AsyncMock, None),
-        "get_project_environments": (AsyncMock, {}),
-        "get_user_environments_decrypted": (AsyncMock, {}),
-        "setup_project_venv": (AsyncMock, None),
-        "get_pr_info": (AsyncMock, None),
-        "git_fetch": (AsyncMock, None),
-        "git_worktree_create": (AsyncMock, None),
-        "git_worktree_remove": (AsyncMock, None),
-        "summarize_findings": (AsyncMock, None),
-        "resolve_task_by_id": (AsyncMock, None),
-        "run_build_step": (AsyncMock, None),
-        "git_add_all": (AsyncMock, None),
-        "git_has_unpushed_commits": (AsyncMock, None),
-        "git_commit": (AsyncMock, None),
-        "git_force_push": (AsyncMock, None),
-        "resolve_pending_comments": (AsyncMock, None),
-        "pr_comment": (AsyncMock, None),
-        "update_session_step": (AsyncMock, None),
-        "record_session_step": (AsyncMock, None),
-        "clear_pending_comments": (None, None),
-        "update_pending_comments": (None, {**PAYLOAD, "attempt": 1}),
-        "reset_listener_attempts": (AsyncMock, None),
+        "demetra.workflows.comments": {
+            "get_session": (AsyncMock, None),
+            "setup_session_logging": (AsyncMock, None),
+            "load_pending_comments": (None, None),
+            "get_project_by_id_system": (AsyncMock, None),
+            "get_project_environments": (AsyncMock, {}),
+            "get_user_environments_decrypted": (AsyncMock, {}),
+            "setup_project_venv": (AsyncMock, None),
+            "get_pr_info": (AsyncMock, None),
+            "git_fetch": (AsyncMock, None),
+            "git_worktree_create": (AsyncMock, None),
+            "git_worktree_remove": (AsyncMock, None),
+            "summarize_findings": (AsyncMock, None),
+            "resolve_task_by_id": (AsyncMock, None),
+            "run_build_step": (AsyncMock, None),
+            "git_add_all": (AsyncMock, None),
+            "git_has_unpushed_commits": (AsyncMock, None),
+            "git_commit": (AsyncMock, None),
+            "git_force_push": (AsyncMock, None),
+            "resolve_pending_comments": (AsyncMock, None),
+            "pr_comment": (AsyncMock, None),
+            "set_session_step": (AsyncMock, None),
+            "update_pending_comments": (None, {**PAYLOAD, "attempt": 1}),
+        },
+        "demetra.services.comments": {
+            "clear_pending_comments": (None, None),
+            "reset_listener_attempts": (AsyncMock, None),
+        },
     }
     with ExitStack() as stack:
         mocks = {}
-        for name, (mock_type, return_value) in targets.items():
-            target = f"demetra.workflows.comments.{name}"
-            if mock_type is None:
-                mock = stack.enter_context(patch(target))
-            else:
-                mock = stack.enter_context(patch(target, new_callable=mock_type))
-            if return_value is not None:
-                mock.return_value = return_value
-            mocks[f"mock_{name}"] = mock
+        for module, module_targets in targets.items():
+            for name, (mock_type, return_value) in module_targets.items():
+                target = f"{module}.{name}"
+                if mock_type is None:
+                    mock = stack.enter_context(patch(target))
+                else:
+                    mock = stack.enter_context(patch(target, new_callable=mock_type))
+                if return_value is not None:
+                    mock.return_value = return_value
+                mocks[f"mock_{name}"] = mock
 
         mocks["mock_get_session"].return_value = SESSION
         mocks["mock_load_pending_comments"].return_value = PAYLOAD
@@ -122,8 +126,8 @@ def base_mocks():
             "mock_push": "mock_git_force_push",
             "mock_resolve": "mock_resolve_pending_comments",
             "mock_comment": "mock_pr_comment",
-            "mock_step": "mock_update_session_step",
-            "mock_record": "mock_record_session_step",
+            "mock_step": "mock_set_session_step",
+            "mock_record": "mock_set_session_step",
             "mock_clear": "mock_clear_pending_comments",
             "mock_update": "mock_update_pending_comments",
             "mock_reset_attempts": "mock_reset_listener_attempts",
@@ -135,7 +139,7 @@ def base_mocks():
 
 class TestFormatCommentsForSummary:
     def test_skips_non_dict_entries(self):
-        assert _format_comments_for_summary(["not a comment"]) == ""
+        assert format_comments_for_summary(["not a comment"]) == ""
 
 
 class TestResolvePendingComments:
@@ -232,7 +236,7 @@ class TestRunCommentsWorkflow:
         )
 
         assert result is False
-        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed")
+        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed", message=ANY)
         base_mocks["mock_record"].assert_awaited_once()
         base_mocks["mock_clear"].assert_called_once_with(task_id="TASK-123", comments=PAYLOAD)
         base_mocks["mock_remove"].assert_awaited_once()
@@ -247,7 +251,7 @@ class TestRunCommentsWorkflow:
 
         assert result is False
         base_mocks["mock_build"].assert_not_awaited()
-        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed")
+        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed", message=ANY)
         base_mocks["mock_clear"].assert_called_once_with(task_id="TASK-123", comments=PAYLOAD)
 
     @pytest.mark.asyncio
@@ -338,7 +342,7 @@ class TestRunCommentsWorkflow:
 
         assert result is False
         base_mocks["mock_push"].assert_awaited_once()
-        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed")
+        base_mocks["mock_step"].assert_awaited_with(task_id="TASK-123", step="failed", message=ANY)
         assert any(
             "Unresolved CodeRabbit threads" in call.kwargs.get("message", "")
             for call in base_mocks["mock_record"].await_args_list

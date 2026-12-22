@@ -489,6 +489,38 @@ async def git_force_push(
     return True
 
 
+async def commit_and_push_ci_fixes(
+    target_path: Path,
+    *,
+    branch_name: str,
+    task_title: str,
+    environment: SessionEnvironment | None,
+    project_id: str,
+) -> None:
+    """Commit any staged CI fixes, including ruff formatting, and push them.
+
+    Args:
+        target_path: Directory of the git repository.
+        branch_name: The branch that receives the fixes.
+        task_title: The task title used in the commit message.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: The project id used for OS env opt-in tokens.
+    """
+    if await git_add_all(target_path=target_path, environment=environment, project_id=project_id):
+        await git_commit(
+            target_path=target_path,
+            message=f"fix: resolve CI failures for {task_title}",
+            environment=environment,
+            project_id=project_id,
+        )
+    await git_force_push(
+        target_path=target_path,
+        branch_name=branch_name,
+        environment=environment,
+        project_id=project_id,
+    )
+
+
 async def git_cleanup(context: Context, is_success: bool, remove_worktree: bool = True) -> bool:
     """Clean up a workflow's worktree and branch after a run finishes.
 

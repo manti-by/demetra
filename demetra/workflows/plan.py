@@ -34,19 +34,13 @@ from demetra.services.runtime.plan_file import plan_file_path, read_plan_file, r
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import NO_ISSUE_TOKENS
 from demetra.settings import MAX_ATTEMPTS
+from demetra.strings.comments import AWAITING_INPUT_RECOVERY_BODY
 from demetra.workflows.notifications import notify_message, notify_status
 from demetra.workflows.resolve import run_resolve_step
 from demetra.workflows.test_plan import run_test_plan_step
 
 
-AWAITING_INPUT_RECOVERY_BODY = (
-    "## Awaiting Input\n"
-    "The ticket could not be moved to the Awaiting Input column automatically. "
-    "Move it manually so the questions are not picked up again."
-)
-
-
-async def _park_linear_task(context: Context) -> None:
+async def park_linear_task(context: Context) -> None:
     """Move a Linear ticket to Awaiting Input, or report how to recover.
 
     Args:
@@ -99,7 +93,7 @@ async def move_to_awaiting_input(context: Context, reason: str | None = None) ->
     """
     if not context.is_chat:
         try:
-            await _park_linear_task(context=context)
+            await park_linear_task(context=context)
         except AwaitingInputError:
             await clear_session_build_plan(task_id=context.task.id)
             raise
@@ -107,7 +101,7 @@ async def move_to_awaiting_input(context: Context, reason: str | None = None) ->
     raise AutoCancelledError(reason)
 
 
-async def _run_test_plan_if_full_flow(context: Context, task: str, *, is_fasttrack: bool) -> None:
+async def run_test_plan_if_full_flow(context: Context, task: str, *, is_fasttrack: bool) -> None:
     """Run the test-plan agent unless the session runs the FastTrack flow.
 
     A FastTrack session implements the change and the tests it needs with the
@@ -155,6 +149,7 @@ async def run_plan_step(context: Context) -> str | None:
     # The flow decision is taken once here: saving the plan below replaces the
     # context session with the saved record.
     is_fasttrack = context.session is not None and context.session.is_fasttrack
+
     # The test-plan agent receives the clarified requirements (ticket plus the
     # answers resolved during planning) without the plan-revision instructions
     # the resolve path appends to ``current_task``.
@@ -165,6 +160,7 @@ async def run_plan_step(context: Context) -> str | None:
         question_block, answer_ids = compile_question_answers(messages=messages)
         if question_block:
             current_task = f"{current_task}\n\nAnswers to your questions:\n{question_block}"
+
         # The test-plan agent starts a fresh session, so it needs every
         # question-answer pair, including the answers already added to the
         # resumed build planner's context.
@@ -175,6 +171,7 @@ async def run_plan_step(context: Context) -> str | None:
     plan_file = plan_file_path(project=context.project, task=context.task, kind="plan", run_id=context.run_id)
     plan_attempts = MAX_ATTEMPTS["plan"] if context.plan_loop else 1
     resume_plan_session = bool(answer_ids)
+
     # The session of the current invocation, tracked apart from the stored one:
     # a fresh invocation that cannot be attributed must not resume the stale
     # session the previous iteration left behind.
@@ -194,6 +191,7 @@ async def run_plan_step(context: Context) -> str | None:
             plan_title = f"{context.task.full_title} - plan a{fresh_plan_runs}"
         else:
             plan_title = context.task.full_title
+
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_plan_agent(
             target_path=context.worktree_path,
@@ -228,6 +226,7 @@ async def run_plan_step(context: Context) -> str | None:
             environment=context.environment,
             invoked_at=invoked_at,
         )
+
         # A captured session is the one this invocation used; a resumed run
         # keeps its session even when the capture fails, but a fresh run that
         # cannot be attributed has no session to resume.
@@ -273,7 +272,7 @@ async def run_plan_step(context: Context) -> str | None:
         questions = [q for q in questions if q.lower() not in NO_ISSUE_TOKENS and "no output" not in q.lower()]
         if not questions:
             print_message("Plan is ready, proceeding to build automatically.", style="heading")
-            await _run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
+            await run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
             return build_plan
 
         print_message(f"Questions detected:\n{questions}", style="heading")
@@ -324,5 +323,5 @@ async def run_plan_step(context: Context) -> str | None:
             test_plan_task = f"{test_plan_task}\n\nAdditional requirements:\n{comment}"
             continue
 
-        await _run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
+        await run_test_plan_if_full_flow(context=context, task=test_plan_task, is_fasttrack=is_fasttrack)
         return build_plan
