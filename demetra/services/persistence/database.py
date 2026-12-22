@@ -1863,9 +1863,10 @@ async def set_session_step(
     Most workflow steps need both writes: the session's current step (and the
     status broadcast that follows it) and the timeline row that explains it.
     Unifying them keeps the two in sync instead of asking every caller to
-    remember the pair. The history row is only recorded when the step update
-    matched a session row, so a rejected transition (a step outside
-    ``from_steps``) leaves the timeline unchanged.
+    remember the pair. A rejected transition (a step outside ``from_steps``)
+    leaves the timeline unchanged, while without ``from_steps`` the history row
+    is recorded even when no session row exists yet, so a run that failed
+    before session creation keeps its failure history.
 
     Args:
         task_id: The Linear task identifier.
@@ -1876,7 +1877,8 @@ async def set_session_step(
         repeat: Whether to insert a new history row instead of upserting the
             step.
     """
-    if not await update_session_step(task_id=task_id, step=step, from_steps=from_steps):
+    advanced = await update_session_step(task_id=task_id, step=step, from_steps=from_steps)
+    if not advanced and from_steps is not None:
         return
     await record_session_step(task_id=task_id, step=step, message=message, repeat=repeat)
 
