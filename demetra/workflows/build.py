@@ -4,15 +4,10 @@ import time
 from demetra.library.exceptions import BuildError, InfiniteLoopError
 from demetra.library.models import Context, SessionHistory
 from demetra.services.agents.opencode import (
-    FEEDBACK_POLICY,
-    TESTS_FEEDBACK_POLICY,
     agent_failure_error,
     capture_agent_session,
-    get_opencode_session_tokens,
     opencode_build_agent,
     opencode_build_fix_agent,
-    opencode_compact_session,
-    opencode_supports_compaction,
     opencode_tests_agent,
     opencode_tests_fix_agent,
 )
@@ -20,8 +15,8 @@ from demetra.services.persistence.database import (
     get_primary_agent_session_origin_step,
     increment_review_attempts,
     promote_agent_session,
-    record_session_step,
     reset_review_attempts,
+    set_session_step,
     update_session_active_steps,
     update_session_step,
 )
@@ -30,73 +25,12 @@ from demetra.services.runtime.project import bump_project_version
 from demetra.services.runtime.tui import print_message
 from demetra.services.runtime.utils import is_package_installed
 from demetra.services.vcs.git import git_add_all
-from demetra.settings import CONTEXT_COMPACTION_THRESHOLD, FEATURES, MAX_ATTEMPTS
+from demetra.settings import FEATURES, MAX_ATTEMPTS
+from demetra.strings.notes import FASTTRACK_BUILD_NOTE, SOLO_BUILD_NOTE
+from demetra.strings.policies import FEEDBACK_POLICY, TESTS_FEEDBACK_POLICY
 from demetra.workflows.lint import run_lint_and_test
 from demetra.workflows.review import run_review_agents
 from demetra.workflows.validate import run_validate_agent
-
-
-SOLO_BUILD_NOTE = "\n\nNo test plan was produced for this build: also write the tests it implies."
-
-FASTTRACK_BUILD_NOTE = (
-    "\n\nThis session runs the FastTrack flow: implement the change and the tests it needs in one pass."
-)
-
-
-async def check_and_compact_context(context: Context, context_tokens: int | None = None) -> None:
-    """Compact the build session when its context snapshot exceeds the threshold.
-
-    ``context_tokens`` is the gauge recorded on the build invocation row (the
-    last assistant turn's ``input + cache.read``). When this opencode version has
-    no ``run --command`` there is no CLI compaction path, so the fork-once build
-    design is documented and reported as the only context bound instead of
-    silently paying for a full-context turn that changes nothing. When
-    compaction does run, the session is re-exported so the measured context is
-    confirmed to have shrunk.
-
-    Args:
-        context: The workflow context with the active session.
-        context_tokens: The recorded context snapshot, or None when unavailable.
-    """
-    if context.session_id is None or context_tokens is None:
-        return
-    if context_tokens <= CONTEXT_COMPACTION_THRESHOLD:
-        return
-
-    if not await opencode_supports_compaction(target_path=context.worktree_path, environment=context.environment):
-        print_message(
-            f"Context size ({context_tokens:,} tokens) exceeds threshold ({CONTEXT_COMPACTION_THRESHOLD:,}) "
-            "but this opencode version has no compaction command; the fork-once build session bounds context.",
-            style="warning",
-        )
-        return
-
-    print_message(
-        f"Context size ({context_tokens:,} tokens) exceeds threshold ({CONTEXT_COMPACTION_THRESHOLD:,}), compacting.",
-        style="info",
-    )
-    compact_exit_code, _, compact_stderr = await opencode_compact_session(
-        target_path=context.worktree_path, session_id=context.session_id, environment=context.environment
-    )
-    if compact_exit_code != 0:
-        print_message(f"Failed to compact session: {compact_stderr.strip()}", style="error")
-        return
-
-    usage = await get_opencode_session_tokens(
-        target_path=context.worktree_path,
-        session_id=context.session_id,
-        environment=context.environment,
-    )
-    if usage is None or usage.context is None:
-        return
-    if usage.context >= context_tokens:
-        print_message(
-            f"Compaction did not reduce context ({usage.context:,} tokens, was {context_tokens:,}); "
-            "the fork-once build session remains the only context bound.",
-            style="warning",
-        )
-        return
-    print_message(f"Context size after compaction: {usage.context:,} tokens.", style="info")
 
 
 async def run_feature_and_tests_agents(
@@ -154,6 +88,7 @@ async def run_feature_and_tests_agents(
     invoked_at = int(time.time() * 1000)
     tests_title = f"{context.task.full_title} - tests"
     is_fasttrack = context.session is not None and context.session.is_fasttrack
+
     # A FastTrack session runs the plan and build agents only: the change and
     # the tests it needs come from the single solo build agent below, so any
     # plan left on the session from an earlier full-flow run is ignored.
@@ -202,6 +137,7 @@ async def run_feature_and_tests_agents(
         return history
 
     print_message("Running BUILD and TESTS agents", style="heading")
+
     # On a later iteration the feature agent receives the review, validate or
     # lint feedback; the tests agent receives the same feedback on top of the
     # test plan so test-file changes reach the only agent allowed to make them.
@@ -212,6 +148,7 @@ async def run_feature_and_tests_agents(
     tests_task = test_plan
     if tests_feedback:
         tests_task = f"{test_plan}\n\nFeedback to apply to the tests:\n{tests_feedback}"
+
     # Both agents start together, so the session advertises the pair until they
     # finish: the diagram draws one chip per concurrently active agent step.
     await update_session_active_steps(task_id=context.task.id, active_steps=["build", "tests"])
@@ -253,6 +190,7 @@ async def run_feature_and_tests_agents(
         # they exited, so nothing can keep writing to the worktree after the join.
         for task in tasks:
             task.cancel()
+
         await asyncio.gather(*tasks, return_exceptions=True)
         # Neither agent runs any more, so the session stops advertising the
         # pair: the diagram should not keep blinking two agents between stages.
@@ -369,8 +307,7 @@ async def run_build_fix_pass(context: Context) -> bool:
         if not errors:
             errors = "Tests failed with no captured output; inspect the worktree and fix the feature."
 
-        await update_session_step(task_id=context.task.id, step="fix")
-        await record_session_step(task_id=context.task.id, step="fix", repeat=True)
+        await set_session_step(task_id=context.task.id, step="fix", repeat=True)
         print_message(f"Running BUILD agent to fix failing tests (attempt {attempt + 1}/{attempts})", style="heading")
         invoked_at = int(time.time() * 1000)
         exit_code, stdout, stderr = await opencode_build_fix_agent(
@@ -488,6 +425,7 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
     current_task: str = build_plan
     rerun_attempts = MAX_ATTEMPTS["build"]
     validate_attempts = MAX_ATTEMPTS["build"]
+
     # The review budget is durable: sessions.review_attempts counts the rounds
     # whose comments were already applied, so a watcher restart resumes the
     # stored count instead of granting a fresh budget every run.
@@ -498,22 +436,19 @@ async def run_build_step(build_plan: str, context: Context, feedback: str | None
             f"Durable review budget exhausted ({MAX_ATTEMPTS['review']} rounds already applied).",
             style="warning",
         )
+
     is_version_updated = False
     review_step_finished = False
     is_first_build = True
     fix_pass_done = False
     review_round = 0
     while rerun_attempts:
-        await update_session_step(task_id=context.task.id, step="build")
-        await record_session_step(task_id=context.task.id, step="build", repeat=True)
+        await set_session_step(task_id=context.task.id, step="build", repeat=True)
 
-        history = await run_feature_and_tests_agents(
+        await run_feature_and_tests_agents(
             context=context, build_plan=current_task, is_first_build=is_first_build, feedback=feedback
         )
-        context_tokens = history.context_tokens if history is not None else None
         is_first_build = False
-
-        await check_and_compact_context(context, context_tokens)
 
         has_test_plan = (
             context.session is not None and bool(context.session.test_plan) and not context.session.is_fasttrack

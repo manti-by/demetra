@@ -66,7 +66,7 @@ class TestRunCiLoopStatus:
             patch("demetra.workflows.lint.update_session_step", new_callable=AsyncMock) as mock_update_step,
             patch("demetra.workflows.lint.record_session_step", new_callable=AsyncMock),
             patch("demetra.workflows.lint.run_lint_and_test", new_callable=AsyncMock) as mock_lint,
-            patch("demetra.workflows.lint._commit_and_push_ci_fixes", new_callable=AsyncMock),
+            patch("demetra.workflows.lint.commit_and_push_ci_fixes", new_callable=AsyncMock),
             patch("demetra.workflows.lint.print_message"),
         ):
             mock_lint.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)
@@ -90,7 +90,7 @@ class TestRunCiLoopStatus:
             patch("demetra.workflows.lint.update_session_step", new_callable=AsyncMock) as mock_update_step,
             patch("demetra.workflows.lint.record_session_step", new_callable=AsyncMock),
             patch("demetra.workflows.lint.run_lint_and_test", new_callable=AsyncMock) as mock_lint,
-            patch("demetra.workflows.lint._commit_and_push_ci_fixes", new_callable=AsyncMock),
+            patch("demetra.workflows.lint.commit_and_push_ci_fixes", new_callable=AsyncMock),
             patch("demetra.workflows.lint.print_message"),
         ):
             mock_lint.return_value = LintTestResult(has_errors=False, errors=None, ran_pytest=True)

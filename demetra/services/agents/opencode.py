@@ -16,6 +16,7 @@ from demetra.library.models import (
     SessionHistory,
     TokenUsage,
     ToolUsage,
+    resolve_environment,
 )
 from demetra.services.llm.prompt import get_prompt
 from demetra.services.persistence.database import record_agent_invocation
@@ -30,6 +31,7 @@ from demetra.settings import (
     MAX_AGENT_NETWORK_ATTEMPTS,
     OPENCODE,
 )
+from demetra.strings.policies import BUILD_FIX_POLICY, TESTS_FIX_POLICY
 
 
 logger = logging.getLogger(__name__)
@@ -56,34 +58,15 @@ _CREDENTIAL_FIELD_RE = re.compile(
 )
 _AUTHORIZATION_RE = re.compile(r"(?i)\b(bearer|basic)\s+([^\s\"'<>,;]+)")
 
-# opencode 2.x moved `export <id>` under `session export <id>` and removed
-# `run --dir`; both are handled by version-aware command construction.
-OPENCODE_V2_MAJOR = 2
-
-_VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _CLI_ARGS_PATTERN = re.compile(r"--[a-z][a-z-]+")
 
-_MAJOR_VERSION_CACHE: dict[str, int | None] = {}
-_STANDALONE_SUPPORT_CACHE: dict[str, bool] = {}
 _CLI_VERIFIED = False
 
 
 def reset_opencode_cli_state() -> None:
-    """Clear the cached CLI version, flag support and the once-per-process smoke-test flag."""
+    """Clear the once-per-process smoke-test flag."""
     global _CLI_VERIFIED
-    _MAJOR_VERSION_CACHE.clear()
-    _STANDALONE_SUPPORT_CACHE.clear()
     _CLI_VERIFIED = False
-
-
-def _parse_major_version(text: str | None) -> int | None:
-    """Extract the major version from ``opencode --version`` output."""
-    if not text:
-        return None
-    match = _VERSION_PATTERN.search(text)
-    if match is None:
-        return None
-    return int(match.group(1))
 
 
 def _serialize_model(model: object) -> str | None:
@@ -541,7 +524,7 @@ async def opencode_plan_agent(
         task=task,
         task_title=task_title,
         session_id=session_id,
-        model=environment.opencode_plan_model if environment is not None else OPENCODE["plan_model"],
+        model=resolve_environment(environment=environment).opencode_plan_model,
         agent="plan-agent",
         project_id=project_id,
         environment=environment,
@@ -582,7 +565,7 @@ async def opencode_test_plan_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=environment.opencode_test_plan_model if environment is not None else OPENCODE["test_plan_model"],
+        model=resolve_environment(environment=environment).opencode_test_plan_model,
         agent="test-plan-agent",
         project_id=project_id,
         environment=environment,
@@ -634,42 +617,13 @@ async def opencode_build_agent(
         task=task,
         session_id=session_id,
         task_title=task_title,
-        model=environment.opencode_build_model if environment is not None else OPENCODE["build_model"],
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent=agent,
         project_id=project_id,
         environment=environment,
         fork=fork,
         retry_on_classified_failure=True,
     )
-
-
-FEEDBACK_POLICY = (
-    "\n\nApply only the items listed above."
-    "\nDo not re-read files you already read in this session, and do not run the full test suite or the linter:"
-    " Demetra reruns both after you finish."
-)
-
-BUILD_FIX_POLICY = (
-    "\n\nFix the feature code so the failing tests pass."
-    "\nDo not re-read files you already read in this session, and do not run the full test suite:"
-    " Demetra reruns it after you finish."
-    "\nChange feature code only: the tests agent owns the test files and corrects a test that is itself wrong."
-)
-
-TESTS_FIX_POLICY = (
-    "\n\nThe test suite is failing. Correct a failing test only when the test itself is wrong "
-    "(a wrong assertion, a wrong expected value, or a behaviour the ticket never asked for)."
-    "\nThe planned tests already exist from an earlier run: apply only the items that concern test files,"
-    " or change nothing and say so. Do not re-implement the test plan."
-    "\nWhen the feature is wrong, leave the test alone and say so; the feature agent fixes the feature."
-    "\nNever weaken, skip or delete a test just to make the suite pass."
-)
-
-TESTS_FEEDBACK_POLICY = (
-    f"{FEEDBACK_POLICY}"
-    "\nThe planned tests already exist from an earlier run: apply only the feedback items that concern test files,"
-    " or change nothing and say so. Do not re-implement the test plan."
-)
 
 
 async def opencode_build_fix_agent(
@@ -788,7 +742,7 @@ async def opencode_tests_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=environment.opencode_tests_model if environment is not None else OPENCODE["tests_model"],
+        model=resolve_environment(environment=environment).opencode_tests_model,
         agent="tests-agent",
         project_id=project_id,
         environment=environment,
@@ -858,7 +812,7 @@ async def opencode_validate_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=environment.opencode_validate_model if environment is not None else OPENCODE["validate_model"],
+        model=resolve_environment(environment=environment).opencode_validate_model,
         agent="validate-agent",
         project_id=project_id,
         environment=environment,
@@ -894,7 +848,7 @@ async def opencode_review_fixes_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=environment.opencode_build_model if environment is not None else OPENCODE["build_model"],
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="build-agent",
         project_id=project_id,
         environment=environment,
@@ -924,7 +878,7 @@ async def opencode_merge_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=environment.opencode_build_model if environment is not None else OPENCODE["build_model"],
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="merge-agent",
         project_id=project_id,
         environment=environment,
@@ -954,7 +908,7 @@ async def opencode_rebase_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=environment.opencode_build_model if environment is not None else OPENCODE["build_model"],
+        model=resolve_environment(environment=environment).opencode_build_model,
         agent="rebase-agent",
         project_id=project_id,
         environment=environment,
@@ -984,7 +938,7 @@ async def opencode_resolve_agent(
         target_path=target_path,
         task=task,
         task_title=task_title,
-        model=environment.opencode_resolve_model if environment is not None else OPENCODE["resolve_model"],
+        model=resolve_environment(environment=environment).opencode_resolve_model,
         agent="resolve-agent",
         project_id=project_id,
         environment=environment,
@@ -1025,47 +979,12 @@ async def opencode_research_agent(
         target_path=target_path,
         task=prompt,
         task_title=task_title,
-        model=environment.opencode_research_model if environment is not None else OPENCODE["research_model"],
+        model=resolve_environment(environment=environment).opencode_research_model,
         agent="research-agent",
         project_id=project_id,
         environment=environment,
         retry_on_classified_failure=True,
     )
-
-
-async def opencode_supports_standalone(target_path: Path, environment: SessionEnvironment | None = None) -> bool:
-    """Return whether ``opencode run`` advertises the ``--standalone`` flag.
-
-    Support is read from ``run --help`` rather than inferred from a version
-    number, so it stays correct across releases. A successful probe is cached
-    per CLI path; a failed probe (non-zero exit or an ``OSError`` starting the
-    subprocess) is not cached and reports no support, so the flag is omitted
-    instead of risking an unknown-option failure.
-
-    Args:
-        target_path: Directory to run the help probe in.
-        environment: The resolved session environment forwarded to the subprocess.
-
-    Returns:
-        bool: True when ``run --help`` lists ``--standalone``.
-    """
-    path = str(OPENCODE["path"])
-    if path in _STANDALONE_SUPPORT_CACHE:
-        return _STANDALONE_SUPPORT_CACHE[path]
-
-    try:
-        exit_code, stdout, stderr = await run_command(
-            command=[path, "run", "--help"], target_path=target_path, disable_stdio=True, environment=environment
-        )
-    except OSError:
-        logger.exception("Failed to probe opencode run --help for --standalone support")
-        return False
-    if exit_code != 0:
-        return False
-
-    supported = "--standalone" in set(_CLI_ARGS_PATTERN.findall(f"{stdout}\n{stderr}"))
-    _STANDALONE_SUPPORT_CACHE[path] = supported
-    return supported
 
 
 async def run_opencode_agent(
@@ -1086,10 +1005,6 @@ async def run_opencode_agent(
     The task prompt is delivered to the ``opencode run`` message slot via stdin,
     so arbitrarily long prompts (e.g. full build plans) reach the agent intact
     instead of being truncated to fit a command-line argument.
-
-    ``--standalone`` is passed only when ``run --help`` lists it (see
-    :func:`opencode_supports_standalone`), so older CLIs are not broken by an
-    unknown option.
 
     The working directory is set through the subprocess ``cwd`` rather than
     ``--dir``: opencode 2.x removed the flag (the directory became a root
@@ -1129,13 +1044,9 @@ async def run_opencode_agent(
     failure_retries = 0
     resumed_session_id: str | None = None
     attempt = 0
-    standalone = await opencode_supports_standalone(target_path=target_path, environment=environment)
     while True:
         continued_session_id = resumed_session_id if resumed_session_id is not None else session_id
-        command = [str(OPENCODE["path"]), "run"]
-        if standalone:
-            command.append("--standalone")
-        command.extend(["--model", model, "--agent", agent])
+        command = [str(OPENCODE["path"]), "run", "--standalone", "--model", model, "--agent", agent]
         if continued_session_id:
             command.extend(["--session", continued_session_id])
             if fork and attempt == 0:
@@ -1379,39 +1290,6 @@ async def capture_agent_session(
         return None
 
 
-async def get_opencode_major_version(target_path: Path, environment: SessionEnvironment | None = None) -> int | None:
-    """Return the major version of the configured opencode CLI, cached per path.
-
-    Args:
-        target_path: Directory to run the version probe in.
-        environment: The resolved session environment forwarded to the subprocess.
-
-    Returns:
-        int | None: The major version (e.g. ``1`` or ``2``), or None when the
-            version cannot be determined.
-    """
-    path = str(OPENCODE["path"])
-    if path in _MAJOR_VERSION_CACHE:
-        return _MAJOR_VERSION_CACHE[path]
-
-    exit_code, stdout, stderr = await run_command(
-        command=[path, "--version"], target_path=target_path, disable_stdio=True, environment=environment
-    )
-    major = _parse_major_version(stdout) if exit_code == 0 else None
-    if major is None:
-        major = _parse_major_version(stderr)
-
-    _MAJOR_VERSION_CACHE[path] = major
-    return major
-
-
-def _export_command(major: int, session_id: str) -> list[str]:
-    """Build the version-appropriate ``export`` command for a session."""
-    if major >= OPENCODE_V2_MAJOR:
-        return [str(OPENCODE["path"]), "session", "export", session_id]
-    return [str(OPENCODE["path"]), "export", session_id]
-
-
 async def get_opencode_session_export(
     target_path: Path,
     session_id: str,
@@ -1421,9 +1299,7 @@ async def get_opencode_session_export(
     """Read a session's cumulative usage and attribution via a file-backed export.
 
     The export is written to a temp file (never a pipe: ``session export``
-    truncates to a 64KB multiple when stdout is a pipe) and parsed once. When
-    the CLI major version is unknown both the 1.x and 2.x command forms are
-    attempted so a failed version probe cannot silently disable accounting. A
+    truncates to a 64KB multiple when stdout is a pipe) and parsed once. A
     failed export is logged at error level so a broken CLI is distinguishable
     from a session with no tokens.
 
@@ -1438,42 +1314,29 @@ async def get_opencode_session_export(
         SessionExport | None: The cumulative usage, or None when the export
             fails or the JSON shape is unusable.
     """
-    major = await get_opencode_major_version(target_path=target_path, environment=environment)
-    attempts = (
-        [_export_command(major, session_id)]
-        if major is not None
-        else [
-            _export_command(OPENCODE_V2_MAJOR, session_id),
-            _export_command(1, session_id),
-        ]
+    command = [str(OPENCODE["path"]), "session", "export", session_id]
+    exit_code, result, stderr = await run_command_to_file(
+        command=command, target_path=target_path, disable_stdio=True, environment=environment
     )
-
-    for command in attempts:
-        exit_code, result, stderr = await run_command_to_file(
-            command=command, target_path=target_path, disable_stdio=True, environment=environment
+    if exit_code != 0:
+        logger.error(
+            "opencode export failed (exit %s) for session %s: %s",
+            exit_code,
+            session_id,
+            format_agent_error(exit_code=exit_code, stdout=result, stderr=stderr),
         )
-        if exit_code != 0:
-            logger.error(
-                "opencode export failed (exit %s) for session %s via %s: %s",
-                exit_code,
-                session_id,
-                " ".join(command[1:]),
-                format_agent_error(exit_code=exit_code, stdout=result, stderr=stderr),
-            )
-            continue
+        return None
 
-        try:
-            data = json.loads(result)
-        except (json.JSONDecodeError, ValueError):
-            logger.error("opencode export returned malformed JSON for session %s", session_id)
-            continue
+    try:
+        data = json.loads(result)
+    except (json.JSONDecodeError, ValueError):
+        logger.error("opencode export returned malformed JSON for session %s", session_id)
+        return None
 
-        export = _build_session_export(data, invoked_at=invoked_at)
-        if export is not None:
-            return export
+    export = _build_session_export(data=data, invoked_at=invoked_at)
+    if export is None:
         logger.error("opencode export returned an unusable shape for session %s", session_id)
-
-    return None
+    return export
 
 
 def _build_session_export(data: object, invoked_at: int | None = None) -> SessionExport | None:
@@ -1539,43 +1402,6 @@ async def get_opencode_session_length(
     return usage.total if usage is not None else None
 
 
-async def opencode_supports_compaction(target_path: Path, environment: SessionEnvironment | None = None) -> bool:
-    """Return whether the CLI exposes a command to compact a session.
-
-    opencode 1.x runs slash commands through ``run --command``. opencode 2.x
-    removed ``--command`` from ``run``, so there is no CLI compaction path and
-    the fork-once build design becomes the only context bound.
-    """
-    major = await get_opencode_major_version(target_path=target_path, environment=environment)
-    return major is None or major < OPENCODE_V2_MAJOR
-
-
-async def opencode_compact_session(
-    target_path: Path, session_id: str, environment: SessionEnvironment | None = None
-) -> tuple[int, str, str]:
-    """Compact an opencode session through ``run --command compact``.
-
-    ``/compact`` must be invoked as a command, not as the message positional:
-    passed as a message it is delivered to the agent as a prompt, which burns a
-    full-context turn without shrinking anything. On opencode 2.x there is no
-    ``run --command`` and this returns a non-zero exit arbitrarily so callers
-    surface the unsupported path instead of a silent no-op.
-
-    Args:
-        target_path: Directory to run the opencode CLI in.
-        session_id: The opencode session id to compact.
-        environment: The resolved session environment forwarded to the subprocess.
-
-    Returns:
-        tuple[int, str, str]: Exit code, stdout and stderr of the run.
-    """
-    if not await opencode_supports_compaction(target_path=target_path, environment=environment):
-        return (1, "", "compaction is not supported by this opencode version (no 'run --command')")
-
-    command = [str(OPENCODE["path"]), "run", "--session", session_id, "--command", "compact"]
-    return await run_command(command=command, target_path=target_path, disable_stdio=False, environment=environment)
-
-
 async def verify_opencode_cli(target_path: Path, environment: SessionEnvironment | None = None) -> str:
     """Assert once per process that the opencode CLI matches Demetra's assumptions.
 
@@ -1607,7 +1433,6 @@ async def verify_opencode_cli(target_path: Path, environment: SessionEnvironment
         raise OpenCodeCLIError(f"opencode --version failed (exit {exit_code}): {stderr.strip() or 'no output'}")
     print_message(f"opencode version: {version}", style="info")
 
-    major = _parse_major_version(version)
     run_exit, run_help, run_stderr = await run_command(
         command=[path, "run", "--help"], target_path=target_path, disable_stdio=True, environment=environment
     )
@@ -1615,21 +1440,19 @@ async def verify_opencode_cli(target_path: Path, environment: SessionEnvironment
         raise OpenCodeCLIError(f"opencode run --help failed (exit {run_exit}): {run_stderr.strip() or 'no output'}")
 
     supported_flags = set(_CLI_ARGS_PATTERN.findall(run_help))
-    required_flags = {"--model", "--agent", "--session", "--fork", "--title"}
+    required_flags = {"--standalone", "--model", "--agent", "--session", "--fork", "--title"}
     missing = sorted(flag for flag in required_flags if flag not in supported_flags)
     if missing:
         raise OpenCodeCLIError(f"opencode run is missing flags Demetra passes: {', '.join(missing)}")
 
-    if major is not None and major >= OPENCODE_V2_MAJOR:
-        export_probe = [path, "session", "export", "--help"]
-    else:
-        export_probe = [path, "export", "--help"]
     export_exit, _, _ = await run_command(
-        command=export_probe, target_path=target_path, disable_stdio=True, environment=environment
+        command=[path, "session", "export", "--help"],
+        target_path=target_path,
+        disable_stdio=True,
+        environment=environment,
     )
     if export_exit != 0:
         raise OpenCodeCLIError(f"opencode export is unavailable (exit {export_exit})")
 
-    _MAJOR_VERSION_CACHE[path] = major
     _CLI_VERIFIED = True
     return version

@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from demetra.library.exceptions import LinearError
-from demetra.workflows.test_plan import _post_test_plan
+from demetra.workflows.test_plan import post_test_plan
 
 
 class TestPostTestPlan:
@@ -15,10 +15,10 @@ class TestPostTestPlan:
         context.session.test_plan_posted = False
 
         with (
-            patch("demetra.workflows.test_plan._test_plan_comment_exists", new_callable=AsyncMock, return_value=False),
+            patch("demetra.workflows.test_plan.has_test_plan_comment", new_callable=AsyncMock, return_value=False),
             patch("demetra.workflows.test_plan.notify_message", new_callable=AsyncMock, side_effect=error),
-            patch("demetra.workflows.test_plan._mark_test_plan_posted", new_callable=AsyncMock) as mark,
+            patch("demetra.workflows.test_plan.mark_test_plan_posted", new_callable=AsyncMock) as mark,
         ):
-            await _post_test_plan(context=context, test_plan="## Test plan")
+            await post_test_plan(context=context, test_plan="## Test plan")
 
         mark.assert_not_awaited()

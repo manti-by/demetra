@@ -51,7 +51,7 @@ def base_mocks():
         patch("demetra.workflows.rebase.perform_git_rebase", new_callable=AsyncMock) as mock_perform_rebase,
         patch("demetra.workflows.rebase.run_ci_loop", new_callable=AsyncMock) as mock_ci_loop,
         patch("demetra.workflows.rebase.update_session_step", new_callable=AsyncMock) as mock_update_step,
-        patch("demetra.workflows.rebase.record_session_step", new_callable=AsyncMock) as mock_record_step,
+        patch("demetra.workflows.rebase.set_session_step", new_callable=AsyncMock) as mock_record_step,
     ):
         mock_get_session.return_value = SESSION
         mock_get_project.return_value = PROJECT_DATA
@@ -92,7 +92,6 @@ class TestRunRebaseWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "failed",
         ]
         assert base_mocks["mock_update_step"].await_args_list[-1].kwargs["from_steps"] == {"rebase"}
@@ -141,7 +140,6 @@ class TestRunRebaseWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "failed",
         ]
 
@@ -158,7 +156,6 @@ class TestRunRebaseWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "failed",
         ]
         base_mocks["mock_wt_remove"].assert_not_awaited()
@@ -176,7 +173,6 @@ class TestRunRebaseWorkflow:
             )
 
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "failed",
         ]
 
@@ -194,7 +190,6 @@ class TestRunRebaseWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "failed",
         ]
         base_mocks["mock_wt_remove"].assert_awaited_once()
@@ -230,7 +225,6 @@ class TestRunRebaseWorkflow:
         assert result is True
         assert base_mocks["mock_ci_loop"].await_args.kwargs["step"] == "rebase"
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "rebase",
             "completed",
         ]
         base_mocks["mock_record_step"].assert_awaited_once_with(task_id="TASK-123", step="rebase")

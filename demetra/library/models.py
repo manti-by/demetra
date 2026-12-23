@@ -1032,6 +1032,24 @@ class SessionEnvironment:
         return self.get(f"LINEAR_{name.upper()}")
 
 
+def resolve_environment(environment: SessionEnvironment | None = None) -> SessionEnvironment:
+    """Return the given environment, or a settings-only resolver when absent.
+
+    Agent entry points accept an optional environment so utilities can run
+    without a workflow context. Resolving that None here lets every caller read
+    the agent settings through the same properties instead of repeating the
+    ``environment is not None`` fallback.
+
+    Args:
+        environment: The resolved environment, if any.
+
+    Returns:
+        SessionEnvironment: The environment itself, or an empty one whose
+            lookups fall back to the settings defaults.
+    """
+    return environment if environment is not None else SessionEnvironment(project_environment={}, user_environment={})
+
+
 @dataclass
 class Context:
     project: Project

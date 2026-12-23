@@ -29,14 +29,11 @@ from demetra.services.agents.opencode import (
     get_opencode_sessions,
     is_network_error,
     opencode_build_agent,
-    opencode_compact_session,
     opencode_merge_agent,
     opencode_plan_agent,
     opencode_rebase_agent,
     opencode_research_agent,
     opencode_resolve_agent,
-    opencode_supports_compaction,
-    opencode_supports_standalone,
     opencode_test_plan_agent,
     opencode_tests_agent,
     opencode_tests_fix_agent,
@@ -53,61 +50,6 @@ def _reset_opencode_cli_state():
     reset_opencode_cli_state()
     yield
     reset_opencode_cli_state()
-
-
-@pytest.fixture(autouse=True)
-def _standalone_supported():
-    with patch(
-        "demetra.services.agents.opencode.opencode_supports_standalone", new_callable=AsyncMock, return_value=True
-    ) as mock:
-        yield mock
-
-
-class TestOpencodeSupportsStandalone:
-    @pytest.fixture
-    def mock_run_command(self):
-        with (
-            patch("demetra.services.agents.opencode.run_command", new_callable=AsyncMock) as mock_run,
-            patch("demetra.services.agents.opencode.OPENCODE", {"path": Path("/bin/opencode"), "model": "test-model"}),
-        ):
-            yield mock_run
-
-    @pytest.mark.asyncio
-    async def test_result_is_cached_per_path(self, mock_run_command):
-        mock_run_command.return_value = (0, "--standalone", "")
-
-        await opencode_supports_standalone(target_path=Path("/test"))
-        await opencode_supports_standalone(target_path=Path("/test"))
-
-        mock_run_command.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_oserror_reports_unsupported_and_is_not_cached(self, mock_run_command):
-        mock_run_command.side_effect = [OSError("spawn failed"), (0, "--standalone", "")]
-
-        assert await opencode_supports_standalone(target_path=Path("/test")) is False
-        assert await opencode_supports_standalone(target_path=Path("/test")) is True
-
-    @pytest.mark.asyncio
-    async def test_run_agent_still_runs_without_standalone_when_probe_hits_oserror(self, _standalone_supported):
-        with (
-            patch("demetra.services.agents.opencode.run_command", new_callable=AsyncMock) as mock_run,
-            patch("demetra.services.agents.opencode.OPENCODE", {"path": Path("/bin/opencode"), "model": "m"}),
-            patch("demetra.services.agents.opencode.opencode_supports_standalone", new=opencode_supports_standalone),
-        ):
-            mock_run.side_effect = [OSError("spawn failed"), (0, "output", "")]
-            result = await run_opencode_agent(Path("/test"), "task", model="m", agent="plan")
-
-        assert result == (0, "output", "")
-        agent_command = mock_run.await_args_list[1].kwargs["command"]
-        assert agent_command == ["/bin/opencode", "run", "--model", "m", "--agent", "plan"]
-
-    @pytest.mark.asyncio
-    async def test_failed_probe_reports_unsupported_and_is_not_cached(self, mock_run_command):
-        mock_run_command.side_effect = [(1, "", "boom"), (0, "--standalone", "")]
-
-        assert await opencode_supports_standalone(target_path=Path("/test")) is False
-        assert await opencode_supports_standalone(target_path=Path("/test")) is True
 
 
 class TestOpencodeService:
@@ -157,17 +99,6 @@ class TestOpencodeService:
         # Task is delivered via stdin, not as a command-line argument.
         assert all(arg != "task" for arg in command)
         assert call_args.kwargs["input_text"] == "task"
-
-    @pytest.mark.asyncio
-    async def test_run_opencode_agent_omits_standalone_when_unsupported(
-        self, mock_run_command_and_opencode_config, _standalone_supported
-    ):
-        _standalone_supported.return_value = False
-        mock_run_command_and_opencode_config.return_value = (0, "output", "")
-        await run_opencode_agent(Path("/test"), "task", model="m", agent="plan")
-
-        command = mock_run_command_and_opencode_config.call_args.kwargs["command"]
-        assert command == ["/bin/opencode", "run", "--model", "m", "--agent", "plan"]
 
     @pytest.mark.asyncio
     async def test_resolve_agent_uses_resolve_model(self, mock_run_opencode_agent):
@@ -461,16 +392,6 @@ class TestOpencodeSessionLength:
         result = await get_opencode_session_length(Path("/p"), "session-1")
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_uses_v1_export_command(self, mock_run_command_and_config):
-        with patch("demetra.services.agents.opencode.run_command", new_callable=AsyncMock) as mock_version:
-            mock_version.return_value = (0, "1.18.30", "")
-            reset_opencode_cli_state()
-            mock_run_command_and_config.return_value = (0, '{"info": {"tokens": {"input": 0}}}', "")
-            await get_opencode_session_length(Path("/p"), "ses_abc123")
-        command = mock_run_command_and_config.call_args.kwargs["command"]
-        assert command == ["/bin/opencode", "export", "ses_abc123"]
-
 
 class TestOpencodeSessionTokens:
     @pytest.fixture
@@ -721,59 +642,6 @@ class TestExtractToolUsage:
 
         assert export is not None
         assert export.tool_usage["WI.wiki_get_page"].calls == 1
-
-
-class TestOpencodeCompactSession:
-    @pytest.fixture
-    def mock_run_command_and_config(self):
-        with (
-            patch("demetra.services.agents.opencode.run_command", new_callable=AsyncMock) as mock_run,
-            patch("demetra.services.agents.opencode.OPENCODE", {"path": Path("/bin/opencode")}),
-        ):
-            yield mock_run
-
-    @pytest.mark.asyncio
-    async def test_invokes_run_with_compact_command(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, "ok", "")
-        exit_code, stdout, _stderr = await opencode_compact_session(Path("/p"), "ses_abc123")
-        assert exit_code == 0
-        assert stdout == "ok"
-        command = mock_run_command_and_config.call_args.kwargs["command"]
-        assert command == ["/bin/opencode", "run", "--session", "ses_abc123", "--command", "compact"]
-
-    @pytest.mark.asyncio
-    async def test_returns_error_when_compaction_unsupported(self, mock_run_command_and_config):
-        mock_run_command_and_config.return_value = (0, "2.0.30", "")
-        exit_code, stdout, stderr = await opencode_compact_session(Path("/p"), "ses_abc123")
-        assert exit_code != 0
-        assert stdout == ""
-        assert "not supported" in stderr
-        assert mock_run_command_and_config.await_count == 1
-
-
-class TestOpencodeSupportsCompaction:
-    @pytest.fixture
-    def mock_major_version(self):
-        with patch(
-            "demetra.services.agents.opencode.get_opencode_major_version",
-            new_callable=AsyncMock,
-        ) as mock:
-            yield mock
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("major", "expected"),
-        [
-            (None, True),
-            (1, True),
-            (2, False),
-            (3, False),
-        ],
-    )
-    async def test_major_version_decides_support(self, mock_major_version, major, expected):
-        mock_major_version.return_value = major
-
-        assert await opencode_supports_compaction(Path("/p")) is expected
 
 
 class TestCaptureAgentSession:

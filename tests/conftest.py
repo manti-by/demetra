@@ -112,13 +112,11 @@ def patch_agent_session_capture():
         "demetra.workflows.review_fixes.capture_agent_session",
         "demetra.services.vcs.merge.capture_agent_session",
         "demetra.services.vcs.rebase.capture_agent_session",
-        "demetra.workflows.build.opencode_supports_compaction",
     ]
     with ExitStack() as stack:
         mocks = [stack.enter_context(patch(target, new_callable=AsyncMock)) for target in targets]
         for mock in mocks:
             mock.return_value = None
-        mocks[-1].return_value = True
         yield
 
 

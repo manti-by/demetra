@@ -8,7 +8,7 @@ from demetra.services.persistence.database import (
     get_project_environments,
     get_session,
     get_user_environments_decrypted,
-    record_session_step,
+    set_session_step,
     update_session_step,
 )
 from demetra.services.runtime.project import setup_project_venv
@@ -43,8 +43,7 @@ async def run_rebase_workflow(task_id: str, project_id: str, pr_number: int, ful
         return False
 
     await setup_session_logging(task_id=session.task_id)
-    await update_session_step(task_id=task_id, step="rebase")
-    await record_session_step(task_id=task_id, step="rebase")
+    await set_session_step(task_id=task_id, step="rebase")
     final_step: str = "failed"
 
     logger.info(f"Starting rebase workflow for PR #{pr_number} in {full_name}")

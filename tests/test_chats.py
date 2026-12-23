@@ -1040,7 +1040,7 @@ class TestChatResearch:
 
         with (
             patch(
-                "demetra.workflows.research._run_research_agent",
+                "demetra.workflows.research.run_research_agent",
                 new_callable=AsyncMock,
                 return_value="## Research Report\nfindings",
             ),
@@ -1062,7 +1062,7 @@ class TestChatResearch:
     async def test_run_research_step_returns_none_without_report(self, chat: Chat, project: dict):
         context = _chat_context(chat=chat, project=project)
 
-        with patch("demetra.workflows.research._run_research_agent", new_callable=AsyncMock, return_value=None):
+        with patch("demetra.workflows.research.run_research_agent", new_callable=AsyncMock, return_value=None):
             report = await run_research_step(context=context)
 
         assert report is None
