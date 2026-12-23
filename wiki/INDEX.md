@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — The version-bump service was extended to support Rust projects by adding `Cargo.toml` version bumping with proper semver validation, handling both `[package]` and `[workspace.package]` sections while refreshing `Cargo.lock` when present, alongside maintaining existing Python `pyproject.toml` support, with all tests passing except one pre-existing conflict. (2026-12-17)
 - [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack workflow for small changes that uses a session-scoped labels column and LLM decider to skip test planning and testing agents, with verdicts mirrored to Linear tickets and appropriate flow diagrams rendered. (2026-12-14)
 - [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
@@ -153,6 +154,7 @@ _Newest first._
 - [Guard empty plan agent output](pages/2026-08-24-guard-empty-plan-output.md)
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
+- [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md)
 
 ### React frontend / UI (28 pages)
 
@@ -214,6 +216,7 @@ _Newest first._
 - [Wiki pages not generated — move wiki step before commit](pages/2026-08-25-mnt-187-wiki-pages-not-generated.md)
 - [AGENTS.md Revalidation and Wiki Consistency Audit](pages/2026-08-03-agents-md-and-wiki-consistency.md)
 - [AGENTS.md Revalidation, DOCS.md Removal, and OpenCode Command](pages/2026-07-23-agents-md-revalidation-and-docs-removal.md)
+- [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — 2026-12-17
 
 ### Deploy & infrastructure (16 pages)
 
