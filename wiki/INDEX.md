@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [CH-27: Local first](pages/2026-12-24-ch-27-local-first-assets.md) — The session implemented local-first assets by vendoring Google Fonts into the repository, resulting in significant speed improvements with local requests taking ~1 ms compared to ~275 ms for external requests. (2026-12-24)
 - [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — The version-bump service was extended to support Rust projects by adding `Cargo.toml` version bumping with proper semver validation, handling both `[package]` and `[workspace.package]` sections while refreshing `Cargo.lock` when present, alongside maintaining existing Python `pyproject.toml` support, with all tests passing except one pre-existing conflict. (2026-12-17)
 - [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack workflow for small changes that uses a session-scoped labels column and LLM decider to skip test planning and testing agents, with verdicts mirrored to Linear tickets and appropriate flow diagrams rendered. (2026-12-14)
 - [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
@@ -156,8 +157,9 @@ _Newest first._
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 - [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md)
 
-### React frontend / UI (28 pages)
+### React frontend / UI (29 pages)
 
+- [CH-27: Local-first assets — self-hosted fonts](pages/2026-12-24-ch-27-local-first-assets.md)
 - [MNT-343: FastTrack — a per-session flow decider](pages/2026-12-11-mnt-343-jev-and-fasttrack.md)
 - [MNT-341: Session flow diagram — Test Plan, Tests, concurrent agents and Merged](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — 2026-12-11
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — 2026-12-11
