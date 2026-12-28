@@ -43,6 +43,27 @@ async def run_ruff_checks(target_path: Path, environment: SessionEnvironment | N
     )
 
 
+async def run_ty_check(target_path: Path, environment: SessionEnvironment | None = None) -> tuple[int, str, str]:
+    """Run the ty type checker over a directory.
+
+    The concise format renders one ``path:line:col: error[code]: message`` line
+    per error, so the whole diagnostic set fits the error-extraction budget and
+    matches the shape the extractor reads.
+
+    Args:
+        target_path: Directory to type-check.
+        environment: The resolved session environment forwarded to the subprocess.
+
+    Returns:
+        tuple[int, str, str]: Exit code, stdout and stderr of the command.
+    """
+    return await run_command(
+        command=[str(UV["path"]), "run", "--active", "ty", "check", "--output-format=concise"],
+        target_path=target_path,
+        environment=environment,
+    )
+
+
 async def run_ruff_fix(target_path: Path, environment: SessionEnvironment | None = None) -> tuple[int, str, str]:
     """Run ruff lint with automatic fixes enabled.
 

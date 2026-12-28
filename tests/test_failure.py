@@ -16,6 +16,7 @@ from demetra.library.exceptions import (
     AgentRateLimitError,
     BuildError,
     LinearError,
+    PrDescriptionError,
     PullRequestError,
     ReviewError,
     WikiError,
@@ -27,6 +28,7 @@ from demetra.workflows.failure import (
     process_agent_failure,
     process_agent_network_failure,
     process_build_failure,
+    process_pr_description_failure,
     process_pr_failure,
     process_wiki_failure,
 )
@@ -112,6 +114,39 @@ class TestRunFailureStep:
             task_id=context.task.id,
             state_id=LINEAR["states"]["awaiting_input"],
         )
+
+    @pytest.mark.asyncio
+    async def test_posts_pr_description_failure_retry_instructions(self, mock_linear_deps):
+        context = build_context()
+
+        await process_pr_description_failure(
+            context=context, error=PrDescriptionError("The PR description was truncated")
+        )
+
+        body = mock_linear_deps["post_comment"].await_args.kwargs["body"]
+        flat = " ".join(body.split())
+        assert "PR description generation failed" in flat
+        assert "The PR description was truncated" in flat
+        assert "The build, commit and push steps succeeded" in flat
+        assert "https://github.com/test/demetra/compare/mnt-128-create-bare-react-application" in flat
+        assert "move the ticket back" in flat.lower()
+
+        mock_linear_deps["update_ticket_status"].assert_awaited_once_with(
+            task_id=context.task.id,
+            state_id=LINEAR["states"]["awaiting_input"],
+        )
+
+    @pytest.mark.asyncio
+    async def test_chat_pr_description_failure_asks_to_resend(self):
+        with patch("demetra.workflows.failure.notify_message", new_callable=AsyncMock, return_value=True) as notify:
+            await process_pr_description_failure(
+                context=build_chat_context(), error=PrDescriptionError("The PR description was truncated")
+            )
+
+        assert notify.await_args is not None
+        body = notify.await_args.kwargs["body"]
+        assert "Use Re-run to resume this run and retry the description." in body
+        assert "In Progress" not in body
 
     @pytest.mark.asyncio
     async def test_posts_build_failure_comment(self, mock_linear_deps):

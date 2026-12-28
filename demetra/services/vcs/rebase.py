@@ -6,12 +6,19 @@ from demetra.library.models import SessionEnvironment
 from demetra.services.agents.opencode import capture_agent_session, opencode_rebase_agent
 from demetra.services.llm.prompt import get_prompt
 from demetra.services.runtime.subprocess import run_command
-from demetra.services.vcs.git import git_add_all, git_force_push
+from demetra.services.vcs.git import (
+    files_with_conflict_markers,
+    git_force_push,
+    git_restage_files,
+    git_unmerged_files,
+)
 from demetra.services.vcs.github import pr_comment
 from demetra.settings import GIT, MAX_ATTEMPTS
 
 
 logger = logging.getLogger(__name__)
+
+REBASE_CONTINUE_COMMAND = [str(GIT["path"]), "-c", "core.editor=true", "rebase", "--continue"]
 
 
 async def perform_git_rebase(
@@ -58,25 +65,25 @@ async def perform_git_rebase(
 
     logger.warning(f"Rebase with -X ours failed, attempting conflict resolution: {stderr.strip()[:500]}")
 
-    conflict_cmd = [str(GIT["path"]), "diff", "--name-only", "--diff-filter=U"]
+    rebase_error = stderr
+    completed = False
+    # Every path seen at the current stop stays in scope: an agent can stage a
+    # file and edit it again while another stays unmerged, and the next attempt
+    # only lists the remaining one.
+    resolved_files: list[str] = []
     for attempt in range(MAX_ATTEMPTS["rebase"]):
-        _, conflict_files, _ = await run_command(
-            command=conflict_cmd,
-            target_path=worktree_path,
-            disable_stdio=True,
-            environment=environment,
-            project_id=project_id,
-        )
-        conflicted_files = "\n- ".join([f.strip() for f in conflict_files.split("\n") if f.strip()])
-        if not conflicted_files:
+        conflicted = await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id)
+        if not conflicted:
             break
+        resolved_files.extend(path for path in conflicted if path not in resolved_files)
 
         logger.info(f"Conflict resolution attempt {attempt + 1}/{MAX_ATTEMPTS['rebase']}")
 
         task = await get_prompt(
-            "rebase_agent",
-            conflicted_files=conflicted_files,
-            rebase_error=stderr.strip()[:2000],
+            name="rebase_agent",
+            conflicted_files="\n".join(f"- {path}" for path in conflicted),
+            base_branch=base_branch,
+            rebase_error=rebase_error.strip()[:2000],
         )
 
         invoked_at = int(time.time() * 1000)
@@ -101,25 +108,32 @@ async def perform_git_rebase(
             logger.error(f"Conflict resolution via rebase-agent failed: {(agent_err or agent_out).strip()[:500]}")
             return False
 
-        has_staged = await git_add_all(target_path=worktree_path, environment=environment, project_id=project_id)
-        if has_staged:
-            continue_cmd = [str(GIT["path"]), "rebase", "--continue", "--no-edit"]
-            continue_exit, _, continue_err = await run_command(
-                command=continue_cmd, target_path=worktree_path, environment=environment, project_id=project_id
-            )
-            if continue_exit != 0:
-                logger.error(f"git rebase --continue failed: {continue_err.strip()[:500]}")
-                return False
+        if await git_unmerged_files(target_path=worktree_path, environment=environment, project_id=project_id):
+            continue
+        if restaged := await git_restage_files(
+            target_path=worktree_path, files=resolved_files, environment=environment, project_id=project_id
+        ):
+            logger.warning(f"Restaged resolved files edited after staging: {', '.join(restaged)[:500]}")
+        if marked := files_with_conflict_markers(target_path=worktree_path, files=resolved_files):
+            logger.error(f"Conflict markers remain after rebase-agent resolution: {', '.join(marked)[:500]}")
+            return False
 
-    _, remaining, _ = await run_command(
-        command=conflict_cmd,
-        target_path=worktree_path,
-        disable_stdio=True,
-        environment=environment,
-        project_id=project_id,
-    )
-    if remaining.strip():
-        logger.error(f"Conflicts remain after {MAX_ATTEMPTS['rebase']} resolution attempts: {remaining.strip()[:500]}")
+        continue_exit, _, continue_err = await run_command(
+            command=REBASE_CONTINUE_COMMAND, target_path=worktree_path, environment=environment, project_id=project_id
+        )
+        if continue_exit == 0:
+            completed = True
+            break
+        rebase_error = continue_err
+        # A failed continuation starts a new stop: the paths of the previous one
+        # are committed, and a replayed change may legitimately reintroduce a
+        # marker-looking line in them. Retries of the same stop keep the list.
+        resolved_files.clear()
+
+    if not completed:
+        logger.error(
+            f"Rebase did not complete after {MAX_ATTEMPTS['rebase']} resolution attempts: {rebase_error.strip()[:500]}"
+        )
         return False
 
     await git_force_push(

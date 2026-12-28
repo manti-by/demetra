@@ -4,9 +4,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from demetra.library.exceptions import LintError, PlanError, WikiError
+from demetra.library.exceptions import LintError, PlanError, PrDescriptionError, WikiError
 from demetra.library.models import ModelPrice, TokenUsage
 from demetra.services.llm.openrouter import (
+    PR_DESCRIPTION_MAX_TOKENS,
+    QUESTIONS_MAX_TOKENS,
+    REVIEW_SUMMARY_MAX_TOKENS,
+    WIKI_DESCRIPTION_MAX_TOKENS,
     _extract_usage,
     _record_llm_call,
     compose_wiki_description,
@@ -263,6 +267,53 @@ class TestExtractQuestions:
             assert result == ["What is X?", "How to handle Y?"]
 
     @pytest.mark.asyncio
+    async def test_drops_items_that_are_not_questions(self):
+        from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS
+
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.__or__.return_value = mock_chain
+            mock_chain.ainvoke.return_value = MagicMock(
+                content="Questions:\n1. What is X?\n2. Add a retry to the client.\nNone\n3. What should it print when there is no output?"
+            )
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            result = await extract_questions(plan_output=f"Plan output\n{PLAN_HAS_QUESTIONS}")
+
+            assert result == ["What is X?", "What should it print when there is no output?"]
+
+    @pytest.mark.asyncio
+    async def test_keeps_bold_and_bulleted_questions(self):
+        from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS
+
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.__or__.return_value = mock_chain
+            mock_chain.ainvoke.return_value = MagicMock(
+                content="1. **Should the endpoint return 404?**\n- Should the cache be kept?"
+            )
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            result = await extract_questions(plan_output=f"Plan output\n{PLAN_HAS_QUESTIONS}")
+
+            assert result == ["Should the endpoint return 404?", "Should the cache be kept?"]
+            assert mock_llm.call_args.kwargs["max_tokens"] == QUESTIONS_MAX_TOKENS
+
+    @pytest.mark.asyncio
     async def test_raises_plan_error_on_llm_failure(self):
         from demetra.services.agents.opencode import PLAN_HAS_QUESTIONS
 
@@ -294,8 +345,7 @@ class TestComposeWikiPage:
         return {
             "title": "MNT-147: Wiki processes",
             "page_type": "implementation",
-            "ticket_text": "MNT-147: Wiki processes",
-            "description": "Automate wiki maintenance.",
+            "ticket_text": "MNT-147: Wiki processes\n(Automate wiki maintenance.)",
             "build_plan": "Build steps.",
             "diff_summary": "2 files changed.",
             "diff_excerpt": "@@ -1,0 +2,1 @@\n+x = 1\n",
@@ -326,7 +376,6 @@ class TestComposeWikiPage:
             "title",
             "page_type",
             "ticket_text",
-            "description",
             "build_plan",
             "diff_summary",
             "diff_excerpt",
@@ -482,8 +531,51 @@ class TestComposeWikiDescription:
             with pytest.raises(WikiError, match="empty wiki page description"):
                 await compose_wiki_description(content="Some content.")
 
+    @pytest.mark.asyncio
+    async def test_raises_wiki_error_on_a_truncated_description(self):
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.ainvoke.return_value = MagicMock(
+                content="A sentence cut", response_metadata={"finish_reason": "length"}
+            )
+            mock_chain.__or__.return_value = mock_chain
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            with pytest.raises(WikiError, match="Failed to compose the wiki page description"):
+                await compose_wiki_description(content="Some content.")
+
+        assert mock_llm.call_args.kwargs["max_tokens"] == WIKI_DESCRIPTION_MAX_TOKENS
+
 
 class TestGeneratePrDescription:
+    @pytest.mark.asyncio
+    async def test_raises_pr_description_error_on_a_truncated_response(self):
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.ainvoke.return_value = MagicMock(
+                content="## Summary\nHalf a", response_metadata={"finish_reason": "length"}
+            )
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            with pytest.raises(PrDescriptionError, match="Failed to generate the PR description"):
+                await generate_pr_description(task_details="Task details", build_plan="Build plan")
+
+        assert mock_llm.call_args.kwargs["max_tokens"] == PR_DESCRIPTION_MAX_TOKENS
+
     @pytest.mark.asyncio
     async def test_raises_pr_description_error_on_llm_failure(self):
         from demetra.library.exceptions import PrDescriptionError
@@ -608,6 +700,7 @@ class TestOpenRouterSessionCalls:
             result = await summarize_review(review_output="review output", task_id="TASK-1")
 
         assert result == ["real finding"]
+        assert mock_llm.call_args.kwargs["max_tokens"] == REVIEW_SUMMARY_MAX_TOKENS
         mock_record.assert_awaited_once_with(
             task_id="TASK-1",
             step="summarize_review",
@@ -735,6 +828,82 @@ class TestOpenRouterSessionCalls:
             cost=None,
             price=None,
             message="unparsable list",
+        )
+
+    @pytest.mark.asyncio
+    async def test_generate_pr_description_records_the_usage_of_a_truncated_response(self):
+        message = MagicMock(
+            content="## Summary\nHalf a",
+            response_metadata={
+                "token_usage": {"prompt_tokens": 40, "completion_tokens": 10},
+                "finish_reason": "length",
+            },
+            usage_metadata=None,
+        )
+
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+            patch("demetra.services.llm.openrouter.record_llm_call", new_callable=AsyncMock) as mock_record,
+            patch("demetra.services.llm.openrouter.resolve_llm_model", return_value="openai/gpt-oss-120b"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.ainvoke.return_value = message
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            with pytest.raises(PrDescriptionError):
+                await generate_pr_description(task_details="Task details", task_id="TASK-1")
+
+        mock_record.assert_awaited_once_with(
+            task_id="TASK-1",
+            step="generate_pr_description",
+            model="openai/gpt-oss-120b",
+            usage=TokenUsage(input=40, output=10),
+            cost=None,
+            price=None,
+            message="The PR description was truncated by the token limit",
+        )
+
+    @pytest.mark.asyncio
+    async def test_compose_wiki_page_records_the_usage_of_a_truncated_response(self):
+        message = MagicMock(
+            content="## TL;DR\nHalf a",
+            response_metadata={
+                "token_usage": {"prompt_tokens": 40, "completion_tokens": 10},
+                "finish_reason": "length",
+            },
+            usage_metadata=None,
+        )
+
+        with (
+            patch("demetra.services.llm.openrouter.build_llm") as mock_llm,
+            patch("demetra.services.llm.openrouter.ChatPromptTemplate") as mock_template,
+            patch("demetra.services.llm.openrouter.get_prompt", new_callable=AsyncMock, return_value="system prompt"),
+            patch("demetra.services.llm.openrouter.record_llm_call", new_callable=AsyncMock) as mock_record,
+            patch("demetra.services.llm.openrouter.resolve_llm_model", return_value="openai/gpt-oss-120b"),
+        ):
+            mock_chain = AsyncMock()
+            mock_chain.ainvoke.return_value = message
+            mock_prompt = MagicMock()
+            mock_prompt.__or__.return_value = mock_chain
+            mock_template.from_messages.return_value = mock_prompt
+            mock_llm.return_value = AsyncMock()
+
+            with pytest.raises(WikiError):
+                await compose_wiki_page(**TestComposeWikiPage._call_kwargs(), task_id="TASK-1")
+
+        mock_record.assert_awaited_once_with(
+            task_id="TASK-1",
+            step="compose_wiki_page",
+            model="openai/gpt-oss-120b",
+            usage=TokenUsage(input=40, output=10),
+            cost=None,
+            price=None,
+            message="The wiki page body was truncated by the token limit",
         )
 
     @pytest.mark.asyncio

@@ -756,6 +756,24 @@ class TestGetLinearTaskById:
         assert "First question" in task.message_bodies[0]
         assert "Answer to first question" in task.message_bodies[1]
 
+    @pytest.mark.asyncio
+    async def test_get_linear_task_by_id_treats_a_null_description_as_empty(
+        self,
+        graphql_get_issue_by_id_response_with_comments: dict,
+        mock_linked: AsyncMock,
+    ):
+        response = copy.deepcopy(graphql_get_issue_by_id_response_with_comments)
+        response["data"]["issue"]["description"] = None
+
+        with patch("demetra.services.linear.graphql_request", new_callable=AsyncMock) as mock_request:
+            mock_request.return_value = response
+
+            task = await get_linear_task_by_id("issue-1")
+
+        assert task is not None
+        assert task.description == ""
+        assert task.text.startswith(f"{task.title.strip()}\n()")
+
 
 class TestLinearCleanup:
     @pytest.fixture

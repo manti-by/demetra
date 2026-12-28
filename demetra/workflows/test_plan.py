@@ -22,7 +22,7 @@ from demetra.settings import MAX_ATTEMPTS
 from demetra.workflows.notifications import notify_message
 
 
-async def _run_test_plan_agent(context: Context, task: str) -> str | None:
+async def run_test_plan_agent(context: Context, task: str) -> str | None:
     """Run the test-plan agent until it returns a plan or the budget runs out.
 
     Args:
@@ -109,7 +109,7 @@ async def _run_test_plan_agent(context: Context, task: str) -> str | None:
     return None
 
 
-async def _test_plan_comment_exists(context: Context, test_plan: str) -> bool:
+async def has_test_plan_comment(context: Context, test_plan: str) -> bool:
     """Return whether the ticket already carries this exact test-plan comment.
 
     The Linear comment is accepted before the local posted marker is written,
@@ -131,7 +131,7 @@ async def _test_plan_comment_exists(context: Context, test_plan: str) -> bool:
     return any(message.kind == "comment" and message.body.strip() == body for message in messages)
 
 
-async def _mark_test_plan_posted(context: Context) -> None:
+async def mark_test_plan_posted(context: Context) -> None:
     """Record that the test plan was posted, tolerating a marker write failure.
 
     Args:
@@ -146,7 +146,7 @@ async def _mark_test_plan_posted(context: Context) -> None:
         context.session.test_plan_posted = True
 
 
-async def _post_test_plan(context: Context, test_plan: str) -> None:
+async def post_test_plan(context: Context, test_plan: str) -> None:
     """Post the test plan to the ticket once, skipping an already-posted plan.
 
     Args:
@@ -157,9 +157,9 @@ async def _post_test_plan(context: Context, test_plan: str) -> None:
         print_message("Test plan already posted, skipping.", style="info")
         return
 
-    if await _test_plan_comment_exists(context=context, test_plan=test_plan):
+    if await has_test_plan_comment(context=context, test_plan=test_plan):
         print_message("Test plan already posted to the ticket, skipping.", style="info")
-        await _mark_test_plan_posted(context=context)
+        await mark_test_plan_posted(context=context)
         return
 
     try:
@@ -169,7 +169,7 @@ async def _post_test_plan(context: Context, test_plan: str) -> None:
         return
 
     if posted:
-        await _mark_test_plan_posted(context=context)
+        await mark_test_plan_posted(context=context)
         print_message("Test plan posted to the ticket.", style="result")
     else:
         print_message("Failed to post the test plan to the ticket, continuing.", style="warning")
@@ -201,7 +201,7 @@ async def run_test_plan_step(context: Context, task: str | None = None) -> str |
     await update_session_test_plan(task_id=context.task.id, test_plan=None)
 
     try:
-        test_plan = await _run_test_plan_agent(context=context, task=task or context.task.text)
+        test_plan = await run_test_plan_agent(context=context, task=task or context.task.text)
     except (AgentFailureError, PlanError) as e:
         print_message(f"Test-plan agent failed: {e}; continuing without a test plan.", style="warning")
         return None
@@ -209,5 +209,5 @@ async def run_test_plan_step(context: Context, task: str | None = None) -> str |
         print_message("Test-plan agent produced no plan after all attempts.", style="error")
         return None
 
-    await _post_test_plan(context=context, test_plan=test_plan)
+    await post_test_plan(context=context, test_plan=test_plan)
     return test_plan

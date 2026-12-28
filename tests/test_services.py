@@ -48,6 +48,30 @@ class TestParser:
         result = parser.parse("1. First item\n\n2. Second item")
         assert result == ["First item", "Second item"]
 
+    def test_parse_drops_unmarked_lines(self):
+        parser = NumberedListOutputParser()
+        result = parser.parse(
+            "Here are the findings:\nNone\n1. First item\n**Heading**\n2.5 not an item\n2. Second item"
+        )
+        assert result == ["First item", "Second item"]
+
+    def test_parse_bulleted_list(self):
+        parser = NumberedListOutputParser()
+        result = parser.parse("- src/app.py:42 — returns None\n* src/db.py:7 — leaks a connection\n• Third item")
+        assert result == ["src/app.py:42 — returns None", "src/db.py:7 — leaks a connection", "Third item"]
+
+    def test_parse_strips_emphasis_wrapping_a_whole_item(self):
+        parser = NumberedListOutputParser()
+        result = parser.parse(
+            "1. **Should the endpoint return 404?**\n2. *Keep the cache?*\n3. **src/app.py:42** — bug"
+        )
+        assert result == ["Should the endpoint return 404?", "Keep the cache?", "**src/app.py:42** — bug"]
+
+    def test_parse_unwraps_bold_items_quoting_asterisks_in_code_spans(self):
+        parser = NumberedListOutputParser()
+        result = parser.parse("1. **Should `*args` be kept?**\n2. **Use `**kwargs`?**\n3. **a** and **b**")
+        assert result == ["Should `*args` be kept?", "Use `**kwargs`?", "**a** and **b**"]
+
     def test_parser_type(self):
         parser = NumberedListOutputParser()
         assert parser._type == "numbered_list"

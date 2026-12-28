@@ -130,9 +130,10 @@ class TestCodeRabbitAgent:
 
     @pytest.fixture
     def mock_coderabbit_config(self):
-        with patch(
-            "demetra.services.agents.coderabbit.CODERABBIT",
-            {"path": Path("/usr/local/bin/coderabbit"), "api_key": "cr-test", "region": "us"},
+        config = {"path": Path("/usr/local/bin/coderabbit"), "api_key": "cr-test", "region": "us"}
+        with (
+            patch("demetra.services.agents.coderabbit.CODERABBIT", config),
+            patch("demetra.settings.CODERABBIT", config),
         ):
             yield
 
@@ -152,9 +153,10 @@ class TestCodeRabbitAgent:
 
     @pytest.mark.asyncio
     async def test_omits_the_api_key_when_unconfigured(self, mock_run_command):
-        with patch(
-            "demetra.services.agents.coderabbit.CODERABBIT",
-            {"path": Path("/usr/local/bin/coderabbit"), "api_key": None, "region": "us"},
+        config = {"path": Path("/usr/local/bin/coderabbit"), "api_key": None, "region": "us"}
+        with (
+            patch("demetra.services.agents.coderabbit.CODERABBIT", config),
+            patch("demetra.settings.CODERABBIT", config),
         ):
             await run_coderabbit_agent(Path("/test"))
 
@@ -164,9 +166,10 @@ class TestCodeRabbitAgent:
 
     @pytest.mark.asyncio
     async def test_adds_the_eu_region_with_a_key(self, mock_run_command):
-        with patch(
-            "demetra.services.agents.coderabbit.CODERABBIT",
-            {"path": Path("/usr/local/bin/coderabbit"), "api_key": "cr-eu", "region": "eu"},
+        config = {"path": Path("/usr/local/bin/coderabbit"), "api_key": "cr-eu", "region": "eu"}
+        with (
+            patch("demetra.services.agents.coderabbit.CODERABBIT", config),
+            patch("demetra.settings.CODERABBIT", config),
         ):
             await run_coderabbit_agent(Path("/test"))
 

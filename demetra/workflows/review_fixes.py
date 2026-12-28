@@ -10,7 +10,7 @@ from demetra.services.persistence.database import (
     get_project_environments,
     get_session,
     get_user_environments_decrypted,
-    record_session_step,
+    set_session_step,
     update_session_step,
 )
 from demetra.services.runtime.project import setup_project_venv
@@ -26,100 +26,20 @@ from demetra.services.vcs.git import (
     git_worktree_remove,
     validate_ref,
 )
-from demetra.services.vcs.github import get_pr_info, get_unresolved_review_threads, pr_comment
+from demetra.services.vcs.github import (
+    format_threads_for_comment,
+    format_threads_for_prompt,
+    get_pr_info,
+    get_unresolved_review_threads,
+    pr_comment,
+)
 from demetra.services.wiki import write_session_wiki_page
 
 
 logger = logging.getLogger(__name__)
 
 
-def _thread_comments(thread: dict) -> list[dict]:
-    """Return the comment nodes of a review thread as plain dicts.
-
-    The GitHub CLI returns comments either as a ``{"nodes": [...]}`` mapping
-    or as a bare list depending on the query shape.
-
-    Args:
-        thread: A review thread as returned by the GitHub GraphQL API.
-
-    Returns:
-        list[dict]: The comment nodes, or an empty list when absent.
-    """
-    comments = thread.get("comments", {})
-    if isinstance(comments, dict):
-        nodes = comments.get("nodes", [])
-        if not isinstance(nodes, list):
-            nodes = []
-    elif isinstance(comments, list):
-        nodes = comments
-    else:
-        nodes = []
-    return [comment for comment in nodes if isinstance(comment, dict)]
-
-
-def _format_threads_for_prompt(threads: list[dict]) -> str:
-    """Format unresolved threads into a task prompt section.
-
-    Args:
-        threads: The unresolved review threads.
-
-    Returns:
-        str: Formatted thread descriptions.
-    """
-    lines: list[str] = []
-    for idx, thread in enumerate(threads, 1):
-        path = thread.get("path", "")
-        line = thread.get("line")
-        is_outdated = thread.get("isOutdated", False)
-        header = f"Thread {idx}"
-        if path:
-            header += f" — {path}"
-            if line:
-                header += f":{line}"
-        if is_outdated:
-            header += " (outdated)"
-        lines.append(header)
-        for comment in _thread_comments(thread=thread):
-            body = (comment.get("body") or "").strip()
-            author = ""
-            if isinstance(comment.get("author"), dict):
-                author = comment["author"].get("login", "")
-            prefix = f"  - {author}: " if author else "  - "
-            if body:
-                lines.append(f"{prefix}{body}")
-            diff_hunk = (comment.get("diffHunk") or "").strip()
-            if diff_hunk:
-                lines.append(f"    diffHunk: {diff_hunk[:500]}")
-        lines.append("")
-    return "\n".join(lines).strip()
-
-
-def _format_threads_for_comment(threads: list[dict]) -> str:
-    """Format threads for the PR summary comment.
-
-    Args:
-        threads: The unresolved review threads.
-
-    Returns:
-        str: Short summary lines.
-    """
-    lines: list[str] = []
-    for idx, thread in enumerate(threads, 1):
-        path = thread.get("path", "")
-        bodies = [
-            body.splitlines()[0][:120]
-            for comment in _thread_comments(thread=thread)
-            if (body := (comment.get("body") or "").strip())
-        ]
-        summary = "; ".join(bodies) if bodies else "no body"
-        if path:
-            lines.append(f"- Thread {idx} ({path}): {summary}")
-        else:
-            lines.append(f"- Thread {idx}: {summary}")
-    return "\n".join(lines)
-
-
-async def _record_review_fixes_wiki(
+async def record_review_fixes_wiki(
     *,
     task_id: str,
     project: Project,
@@ -194,8 +114,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
         # finally block, so every exit path — including a missing project or a
         # project/environment load failure — leaves the session on the step it
         # had before instead of reading as an active build forever.
-        await update_session_step(task_id=task_id, step="build")
-        await record_session_step(task_id=task_id, step="build")
+        await set_session_step(task_id=task_id, step="build")
 
         logger.info(f"Starting review fixes workflow for PR #{pr_number} in {full_name}")
 
@@ -258,7 +177,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
 
         print_message(f"Found {len(threads)} unresolved review threads", style="info")
 
-        prompt_threads = _format_threads_for_prompt(threads=threads)
+        prompt_threads = format_threads_for_prompt(threads=threads)
         task = (
             f"Fix all unresolved review findings for PR #{pr_number} in {full_name} "
             f"(head branch `{head_branch}`).\n\n"
@@ -305,7 +224,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
                 )
                 return True
 
-        if await _record_review_fixes_wiki(
+        if await record_review_fixes_wiki(
             task_id=task_id,
             project=project,
             session=session,
@@ -328,7 +247,7 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
 
         comment_body = (
             f"Applied fixes for {len(threads)} unresolved review thread(s) on PR #{pr_number}:\n"
-            f"{_format_threads_for_comment(threads=threads)}"
+            f"{format_threads_for_comment(threads=threads)}"
         )
         await pr_comment(
             pr_number=pr_number,

@@ -51,7 +51,7 @@ def is_research_ticket(context: Context) -> bool:
     return is_research_task(task=context.task)
 
 
-async def _validate_research_ticket_prerequisites(context: Context) -> None:
+async def validate_research_ticket_prerequisites(context: Context) -> None:
     """Fail fast when the related research ticket cannot be created.
 
     Checks the permanent prerequisites (source project, ``prd`` state,
@@ -83,7 +83,7 @@ async def _validate_research_ticket_prerequisites(context: Context) -> None:
         raise LinearConfigError("Linear state 'in_review' is not configured") from e
 
 
-async def _run_research_agent(context: Context) -> str | None:
+async def run_research_agent(context: Context) -> str | None:
     """Run the research agent until it returns a report or the budget runs out.
 
     Args:
@@ -163,7 +163,7 @@ async def _run_research_agent(context: Context) -> str | None:
     return None
 
 
-async def _create_research_ticket(context: Context, report: str) -> dict[str, Any] | None:
+async def create_research_ticket_with_retries(context: Context, report: str) -> dict[str, Any] | None:
     """Create the related research ticket, retrying transient Linear failures.
 
     Uses its own retry budget so a flaky research agent cannot starve the
@@ -198,7 +198,7 @@ async def _create_research_ticket(context: Context, report: str) -> dict[str, An
     return None
 
 
-async def _link_research_ticket(context: Context, research_ticket_id: str) -> None:
+async def link_research_ticket(context: Context, research_ticket_id: str) -> None:
     """Relate the research ticket to the originating ticket, retrying failures.
 
     Linking is part of the deliverable, so a transient failure is retried with
@@ -229,7 +229,7 @@ async def _link_research_ticket(context: Context, research_ticket_id: str) -> No
     raise LinearError("Failed to link research ticket to the originating ticket after all attempts")
 
 
-async def _move_to_in_review(context: Context) -> None:
+async def move_to_in_review(context: Context) -> None:
     """Move the originating ticket to In Review and mark the step researched.
 
     The related ticket already exists by the time this runs, so a failure to
@@ -287,7 +287,7 @@ async def run_research_step(context: Context) -> str | None:
             attempts.
     """
     if context.is_chat:
-        report = await _run_research_agent(context=context)
+        report = await run_research_agent(context=context)
         if report is None:
             print_message("Research agent produced no report after all attempts.", style="error")
             return None
@@ -296,19 +296,19 @@ async def run_research_step(context: Context) -> str | None:
         print_message("Research report posted to the chat thread.", style="result")
         return report
 
-    await _validate_research_ticket_prerequisites(context=context)
+    await validate_research_ticket_prerequisites(context=context)
 
-    report = await _run_research_agent(context=context)
+    report = await run_research_agent(context=context)
     if report is None:
         print_message("Research agent produced no report after all attempts.", style="error")
         return None
 
-    created_ticket = await _create_research_ticket(context=context, report=report)
+    created_ticket = await create_research_ticket_with_retries(context=context, report=report)
     if created_ticket is None:
         raise LinearError("Failed to create research ticket after all attempts")
     print_message(f"Created research ticket {created_ticket['identifier']}.", style="result")
 
-    await _link_research_ticket(context=context, research_ticket_id=created_ticket["ticket_id"])
+    await link_research_ticket(context=context, research_ticket_id=created_ticket["ticket_id"])
 
-    await _move_to_in_review(context=context)
+    await move_to_in_review(context=context)
     return report

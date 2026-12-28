@@ -97,6 +97,5 @@ All tests passed:
 
 ## References
 
-- External: <linear ticket URL>
 - Related: [2026-08-18-migrate-llm-groq-to-openrouter](/pages/2026-08-18-migrate-llm-groq-to-openrouter.md)
 - Related: [2026-08-28-mnt-177-workflow-blocked-openrouter-403](/pages/2026-08-28-mnt-177-workflow-blocked-openrouter-403.md)

@@ -5,6 +5,7 @@ import pytest
 
 from demetra.library.models import SessionEnvironment
 from demetra.services.vcs.merge import perform_git_merge
+from demetra.settings import GIT
 
 
 WORKTREE_PATH = Path("/tmp/worktree/feature-branch")
@@ -97,60 +98,110 @@ class TestPerformGitMerge:
             project_id=None,
         )
 
+    @pytest.fixture
+    def mock_unmerged(self):
+        with patch("demetra.services.vcs.merge.git_unmerged_files", new_callable=AsyncMock) as mock:
+            yield mock
+
+    @pytest.fixture
+    def mock_markers(self):
+        with patch("demetra.services.vcs.merge.files_with_conflict_markers", return_value=[]) as mock:
+            yield mock
+
+    @pytest.fixture(autouse=True)
+    def mock_restage(self):
+        with patch("demetra.services.vcs.merge.git_restage_files", new_callable=AsyncMock) as mock:
+            mock.return_value = []
+            yield mock
+
+    @pytest.fixture
+    def mock_get_prompt(self):
+        with patch("demetra.services.vcs.merge.get_prompt", new_callable=AsyncMock) as mock:
+            mock.return_value = "resolve this"
+            yield mock
+
+    @pytest.fixture
+    def mock_agent(self):
+        with patch("demetra.services.vcs.merge.opencode_merge_agent", new_callable=AsyncMock) as mock:
+            mock.return_value = (0, "", "")
+            yield mock
+
     @pytest.mark.asyncio
     async def test_merge_conflict_and_resolved(
         self,
         mock_run_command,
         mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_get_prompt,
+        mock_agent,
     ):
         mock_run_command.side_effect = [
-            (1, "", "conflict in file.txt"),  # git merge fails
-            (0, "file.txt\n", ""),  # diff (loop attempt 1) — shows conflicts
-            (0, "", ""),  # diff (loop attempt 2) — no conflicts → break
-            (0, "", ""),  # diff (after loop) — no remaining conflicts
-            (0, "", ""),  # git commit
+            (1, "", "conflict in file.txt"),
+            (0, "", ""),
         ]
-        with (
-            patch("demetra.services.vcs.merge.get_prompt", new_callable=AsyncMock) as mock_get_prompt,
-            patch("demetra.services.vcs.merge.opencode_merge_agent", new_callable=AsyncMock) as mock_agent,
-            patch("demetra.services.vcs.merge.git_add_all", new_callable=AsyncMock) as mock_add_all,
-        ):
-            mock_get_prompt.return_value = "resolve this"
-            mock_agent.return_value = (0, "", "")
-            mock_add_all.return_value = True
+        mock_unmerged.side_effect = [["file.txt"], [], []]
 
-            result = await perform_git_merge(
-                worktree_path=WORKTREE_PATH,
-                head_branch="feature/branch",
-                base_branch="main",
-                environment=ENV,
-            )
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
 
-            assert result is True
-            mock_git_force_push.assert_awaited_once_with(
-                target_path=WORKTREE_PATH,
-                branch_name="feature/branch",
-                environment=ENV,
-                project_id=None,
-            )
+        assert result is True
+        assert mock_run_command.await_args_list[1].kwargs["command"] == [str(GIT["path"]), "commit", "--no-edit"]
+        mock_get_prompt.assert_awaited_once_with(
+            name="merge_agent",
+            conflicted_files="- file.txt",
+            base_branch="main",
+            merge_error="conflict in file.txt",
+        )
+        mock_markers.assert_called_once_with(target_path=WORKTREE_PATH, files=["file.txt"])
+        mock_git_force_push.assert_awaited_once_with(
+            target_path=WORKTREE_PATH,
+            branch_name="feature/branch",
+            environment=ENV,
+            project_id=None,
+        )
 
     @pytest.mark.asyncio
     async def test_merge_conflict_not_resolved(
         self,
         mock_run_command,
         mock_git_force_push,
+        mock_unmerged,
+        mock_get_prompt,
+        mock_agent,
     ):
-        mock_run_command.side_effect = [
-            (1, "", "conflict in file.txt"),  # git merge fails
-            (0, "file.txt\n", ""),  # diff (loop attempt 1) — shows conflicts
-        ]
-        with (
-            patch("demetra.services.vcs.merge.get_prompt", new_callable=AsyncMock) as mock_get_prompt,
-            patch("demetra.services.vcs.merge.opencode_merge_agent", new_callable=AsyncMock) as mock_agent,
-        ):
-            mock_get_prompt.return_value = "resolve this"
-            mock_agent.return_value = (1, "", "agent failed")
+        mock_run_command.side_effect = [(1, "", "conflict in file.txt")]
+        mock_unmerged.side_effect = [["file.txt"]]
+        mock_agent.return_value = (1, "", "agent failed")
 
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is False
+        mock_git_force_push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_merge_conflicts_remain_after_budget(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_get_prompt,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [(1, "", "conflict in file.txt")]
+        mock_unmerged.side_effect = [["file.txt"], ["file.txt"]]
+
+        with patch.dict("demetra.services.vcs.merge.MAX_ATTEMPTS", {"merge": 1}):
             result = await perform_git_merge(
                 worktree_path=WORKTREE_PATH,
                 head_branch="feature/branch",
@@ -158,4 +209,109 @@ class TestPerformGitMerge:
                 environment=ENV,
             )
 
-            assert result is False
+        assert result is False
+        assert mock_run_command.await_count == 1
+        mock_git_force_push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_merge_restages_resolved_files_before_the_marker_check(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_restage,
+        mock_get_prompt,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [(1, "", "conflict in file.txt"), (0, "", "")]
+        mock_unmerged.side_effect = [["file.txt"], [], []]
+        order: list[str] = []
+        mock_restage.side_effect = lambda **kwargs: order.append("restage") or ["file.txt"]
+        mock_markers.side_effect = lambda **kwargs: order.append("markers") or []
+
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is True
+        mock_restage.assert_awaited_once_with(
+            target_path=WORKTREE_PATH, files=["file.txt"], environment=ENV, project_id=None
+        )
+        assert order == ["restage", "markers"]
+
+    @pytest.mark.asyncio
+    async def test_merge_stops_when_conflict_markers_remain(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_get_prompt,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [(1, "", "conflict in file.txt")]
+        mock_unmerged.side_effect = [["file.txt"], [], []]
+        mock_markers.return_value = ["file.txt"]
+
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is False
+        assert mock_run_command.await_count == 1
+        mock_git_force_push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_merge_commit_fails(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_markers,
+        mock_get_prompt,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [
+            (1, "", "conflict in file.txt"),
+            (1, "", "commit failed"),
+        ]
+        mock_unmerged.side_effect = [["file.txt"], [], []]
+
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is False
+        mock_git_force_push.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_merge_failure_without_conflicts(
+        self,
+        mock_run_command,
+        mock_git_force_push,
+        mock_unmerged,
+        mock_agent,
+    ):
+        mock_run_command.side_effect = [(1, "", "fatal: refusing to merge unrelated histories")]
+        mock_unmerged.side_effect = [[]]
+
+        result = await perform_git_merge(
+            worktree_path=WORKTREE_PATH,
+            head_branch="feature/branch",
+            base_branch="main",
+            environment=ENV,
+        )
+
+        assert result is False
+        mock_agent.assert_not_awaited()
+        mock_git_force_push.assert_not_awaited()

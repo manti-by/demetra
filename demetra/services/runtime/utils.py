@@ -77,6 +77,18 @@ NO_ISSUE_TOKENS = {
     "no findings",
     "plan fully covered",
     "plan_fully_covered",
+    "none",
+    "none.",
+    "no errors found",
+    "no errors found.",
+    "all tests pass",
+    "all tests pass.",
+    "all tests passed",
+    "all tests passed.",
+    "ready to proceed",
+    "ready to proceed.",
+    "ready to proceed to build",
+    "ready to proceed to build.",
 }
 
 NO_ISSUE_TOKENS_CASE = {t.casefold() for t in NO_ISSUE_TOKENS}

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from demetra.library.constants import WIKI_REQUIRED_SECTIONS
 from demetra.library.exceptions import WikiError
 from demetra.library.models import Context, LinearTask, Project, Session
 from demetra.services import wiki as service
@@ -882,3 +883,54 @@ class TestFastTrackWikiPage:
         index = (self._wiki_root() / "INDEX.md").read_text(encoding="utf-8")
         for path in pages:
             assert f"pages/{path.name}" in index
+
+
+class TestCargoVersionBumpWikiPage:
+    """Covers the CH-24 wiki acceptance criterion on the real bundle."""
+
+    @staticmethod
+    def _wiki_root() -> Path:
+        return Path(__file__).resolve().parents[1] / "wiki"
+
+    def _pages(self) -> list[Path]:
+        return sorted(path for path in (self._wiki_root() / "pages").glob("*.md") if "ch-24" in path.name.lower())
+
+    def test_a_page_for_the_session_exists(self):
+        assert self._pages(), "CH-24 must ship a wiki page under wiki/pages"
+
+    def test_the_page_conforms_to_the_bundle_conventions(self):
+        pages = self._pages()
+        assert pages
+
+        for path in pages:
+            text = path.read_text(encoding="utf-8")
+            assert service.validate_page(text, path=path) == []
+
+    def test_the_bundle_reports_no_violation_for_the_page(self):
+        pages = self._pages()
+        assert pages
+
+        report = service.validate_bundle(wiki_root=self._wiki_root())
+
+        offending = [name for name in report["violations"] if any(page.stem in name for page in pages)]
+        assert offending == []
+
+    def test_the_index_links_the_page(self):
+        pages = self._pages()
+        assert pages
+
+        index = (self._wiki_root() / "INDEX.md").read_text(encoding="utf-8")
+        for path in pages:
+            assert f"pages/{path.name}" in index
+
+    def test_the_page_is_attributable_to_the_ticket_and_has_required_sections(self):
+        pages = self._pages()
+        assert pages
+
+        for path in pages:
+            page = service.parse_page_file(path)
+            assert page is not None
+            tickets = [str(ticket).lower() for ticket in (page["meta"].get("tickets") or [])]
+            assert "ch-24" in tickets
+            for heading in WIKI_REQUIRED_SECTIONS:
+                assert heading in page["body"]

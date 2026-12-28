@@ -106,7 +106,7 @@ def base_mocks(tmp_path: Path):
             patch("demetra.workflows.review_fixes.update_session_step", new_callable=AsyncMock)
         )
         mock_record_step = stack.enter_context(
-            patch("demetra.workflows.review_fixes.record_session_step", new_callable=AsyncMock)
+            patch("demetra.workflows.review_fixes.set_session_step", new_callable=AsyncMock)
         )
         mock_capture = stack.enter_context(
             patch("demetra.workflows.review_fixes.capture_agent_session", new_callable=AsyncMock)
@@ -154,7 +154,6 @@ class TestRunReviewFixesWorkflow:
 
         assert result is True
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "build",
             "completed",
         ]
         base_mocks["mock_record_step"].assert_awaited_once_with(task_id="TASK-123", step="build")
@@ -173,7 +172,6 @@ class TestRunReviewFixesWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "build",
             "completed",
         ]
 
@@ -190,7 +188,6 @@ class TestRunReviewFixesWorkflow:
             )
 
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "build",
             "completed",
         ]
 

@@ -14,6 +14,7 @@ from demetra.services.persistence.database import (
     create_project,
     create_session,
     delete_session,
+    ensure_task,
     get_connection,
     get_exhausted_session_task_ids,
     get_pending_session_task_ids,
@@ -34,6 +35,7 @@ from demetra.services.persistence.database import (
     reset_review_attempts,
     reset_run_attempts,
     save_session,
+    set_session_step,
     update_session_active_steps,
     update_session_is_research,
     update_session_labels,
@@ -95,6 +97,28 @@ class TestUpdateSessionStep:
         state = await get_session_state(task_id)
         assert state is not None
         assert state.step == "build"
+        assert await get_session_history(task_id=task_id) == []
+
+
+class TestSetSessionStep:
+    @pytest.mark.asyncio
+    async def test_records_the_failure_history_without_a_session(self):
+        task_id = _unique_task_id()
+        await ensure_task(task_id=task_id, kind="linear")
+
+        await set_session_step(task_id=task_id, step="failed", message="verification failed")
+
+        history = await get_session_history(task_id=task_id)
+        assert [(row.step, row.message) for row in history] == [("failed", "verification failed")]
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_transition_writes_no_history(self):
+        task_id = _unique_task_id()
+        await upsert_pending_session(task_id=task_id, session_id=_unique_session_id())
+        await update_session_step(task_id=task_id, step="build")
+
+        await set_session_step(task_id=task_id, step="merged", from_steps={"completed"})
+
         assert await get_session_history(task_id=task_id) == []
 
 

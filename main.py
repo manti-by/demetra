@@ -15,6 +15,7 @@ from demetra.library.exceptions import (
     EnvironmentConfigError,
     InfiniteLoopError,
     LinearError,
+    PrDescriptionError,
     PullRequestError,
     ReviewError,
     UserCancelledError,
@@ -44,6 +45,7 @@ from demetra.workflows.failure import (
     process_agent_failure,
     process_agent_network_failure,
     process_build_failure,
+    process_pr_description_failure,
     process_pr_failure,
     process_wiki_failure,
 )
@@ -165,7 +167,10 @@ async def main(project_name: str, auto_mode: bool = True, plan_loop: bool = Fals
 
         await resolve_fasttrack(context=context)
 
-        if not context.session or not context.session.build_plan:
+        # A saved plan is only build-ready once it reached the ticket: a plan
+        # saved before its questions were answered (a resolve or extraction
+        # failure) must be replanned rather than built from.
+        if not context.session or not context.session.build_plan or not context.session.posted_to_linear:
             if not await run_plan_step(context=context):
                 return 1
 
@@ -215,6 +220,11 @@ async def main(project_name: str, auto_mode: bool = True, plan_loop: bool = Fals
 
     except AwaitingInputError as e:
         print_message(f"{e}. Move the ticket to Awaiting Input manually.", style="error")
+        failure_step, should_update_linear_status = "awaiting_input", False
+        failure_message = str(e) or None
+
+    except PrDescriptionError as e:
+        await process_pr_description_failure(context=context, error=e)
         failure_step, should_update_linear_status = "awaiting_input", False
         failure_message = str(e) or None
 

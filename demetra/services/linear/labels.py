@@ -3,7 +3,10 @@ import time
 from dataclasses import dataclass
 
 import demetra.services.linear as service
-from demetra.library.exceptions import LinearError
+from demetra.library.constants import FASTTRACK_LABEL, FULLFLOW_LABEL
+from demetra.library.exceptions import EnvironmentConfigError, LinearError
+from demetra.library.models import Context
+from demetra.settings import LINEAR
 
 
 logger = logging.getLogger(__name__)
@@ -110,3 +113,94 @@ async def resolve_label_id(*, name: str, configured_id: str, team_id: str | None
         if matched is not None:
             return matched.id
     return configured_id or None
+
+
+def flow_label_in(labels: list[str]) -> str | None:
+    """Return the flow label a label set carries, if any.
+
+    Args:
+        labels: The labels stored on a session.
+
+    Returns:
+        str | None: ``FastTrack`` or ``FullFlow`` when one of them is present,
+            otherwise None.
+    """
+    flow_labels = {FASTTRACK_LABEL.casefold(), FULLFLOW_LABEL.casefold()}
+    for label in labels:
+        if label.casefold() in flow_labels:
+            return label
+    return None
+
+
+def flow_label(context: Context) -> str | None:
+    """Return the flow label a session already carries, if any.
+
+    Args:
+        context: The workflow context with the session.
+
+    Returns:
+        str | None: ``FastTrack`` or ``FullFlow`` when one of them is stored,
+            otherwise None.
+    """
+    if context.session is None:
+        return None
+    return flow_label_in(labels=context.session.labels)
+
+
+def configured_label_id(context: Context, label: str) -> str:
+    """Return the Linear label id configured for a flow label.
+
+    The project and user-shared env layers come first, so a project can point
+    at the labels of its own workspace, and the platform settings are the
+    fallback.
+
+    Args:
+        context: The workflow context carrying the env layers.
+        label: The flow label name, ``FastTrack`` or ``FullFlow``.
+
+    Returns:
+        str: The configured label id, or an empty string when unconfigured.
+    """
+    is_fasttrack = label.casefold() == FASTTRACK_LABEL.casefold()
+    key = "LINEAR_FASTTRACK_LABEL_ID" if is_fasttrack else "LINEAR_FULLFLOW_LABEL_ID"
+    configured = context.environment.lookup(key=key)
+    if configured:
+        return configured
+    return LINEAR["fasttrack_label_id"] if is_fasttrack else LINEAR["fullflow_label_id"]
+
+
+async def sync_linear_label(context: Context, label: str) -> None:
+    """Mirror a session flow label onto its Linear ticket, best effort.
+
+    The session label already drives the workflow, so a Linear failure only
+    leaves the ticket without the label. The opposite flow label is removed in
+    the same update, so the ticket never carries both.
+
+    Args:
+        context: The workflow context with the Linear task.
+        label: The flow label to apply, ``FastTrack`` or ``FullFlow``.
+    """
+    opposite = FULLFLOW_LABEL if label.casefold() == FASTTRACK_LABEL.casefold() else FASTTRACK_LABEL
+    try:
+        team_id = context.environment.linear_value("team_id")
+    except EnvironmentConfigError:
+        team_id = None
+    try:
+        label_id = await resolve_label_id(
+            name=label, configured_id=configured_label_id(context=context, label=label), team_id=team_id
+        )
+        if label_id is None:
+            service.print_message(
+                f"Linear label '{label}' is not configured, skipping the ticket label.", style="warning"
+            )
+            return
+        opposite_id = await resolve_label_id(
+            name=opposite, configured_id=configured_label_id(context=context, label=opposite), team_id=team_id
+        )
+        remove_label_id = opposite_id if opposite_id != label_id else None
+        if not await service.add_issue_label(
+            task_id=context.task.id, label_id=label_id, remove_label_id=remove_label_id
+        ):
+            service.print_message(f"Failed to label the ticket '{label}', continuing.", style="warning")
+    except (LinearError, OSError) as e:
+        service.print_message(f"Failed to label the ticket '{label}': {e}, continuing.", style="warning")

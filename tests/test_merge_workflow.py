@@ -51,7 +51,7 @@ def base_mocks():
         patch("demetra.workflows.merge.perform_git_merge", new_callable=AsyncMock) as mock_perform_merge,
         patch("demetra.workflows.merge.run_ci_loop", new_callable=AsyncMock) as mock_ci_loop,
         patch("demetra.workflows.merge.update_session_step", new_callable=AsyncMock) as mock_update_step,
-        patch("demetra.workflows.merge.record_session_step", new_callable=AsyncMock) as mock_record_step,
+        patch("demetra.workflows.merge.set_session_step", new_callable=AsyncMock) as mock_record_step,
     ):
         mock_get_session.return_value = SESSION
         mock_get_project.return_value = PROJECT_DATA
@@ -93,7 +93,6 @@ class TestRunMergeWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "failed",
         ]
         assert base_mocks["mock_update_step"].await_args_list[-1].kwargs["from_steps"] == {"merge"}
@@ -142,7 +141,6 @@ class TestRunMergeWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "failed",
         ]
 
@@ -159,7 +157,6 @@ class TestRunMergeWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "failed",
         ]
         base_mocks["mock_wt_remove"].assert_not_awaited()
@@ -177,7 +174,6 @@ class TestRunMergeWorkflow:
             )
 
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "failed",
         ]
 
@@ -195,7 +191,6 @@ class TestRunMergeWorkflow:
 
         assert result is False
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "failed",
         ]
         base_mocks["mock_wt_remove"].assert_awaited_once()
@@ -231,7 +226,6 @@ class TestRunMergeWorkflow:
         assert result is True
         assert base_mocks["mock_ci_loop"].await_args.kwargs["step"] == "merge"
         assert [call.kwargs["step"] for call in base_mocks["mock_update_step"].await_args_list] == [
-            "merge",
             "completed",
         ]
         base_mocks["mock_record_step"].assert_awaited_once_with(task_id="TASK-123", step="merge")

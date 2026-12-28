@@ -1636,7 +1636,7 @@ async def get_oauth_token(service: str) -> tuple[str, str] | None:
         return row.access_token, str(expires_at)
 
 
-async def update_session_step(*, task_id: str, step: str, from_steps: Collection[str] | None = None) -> None:
+async def update_session_step(*, task_id: str, step: str, from_steps: Collection[str] | None = None) -> bool:
     """Update the current workflow step of a session.
 
     This only advances the step; history rows are recorded separately, either
@@ -1657,15 +1657,20 @@ async def update_session_step(*, task_id: str, step: str, from_steps: Collection
         step: The new step value.
         from_steps: The steps the session must currently be in to move, or
             None to advance from any step.
+
+    Returns:
+        bool: True when a session row was updated, False when no session matched
+            (missing session or a step outside ``from_steps``).
     """
     now = datetime.now(UTC)
     statement = sessions.update().where(sessions.c.task_id == task_id)
     if from_steps is not None:
         statement = statement.where(sessions.c.step.in_(list(from_steps)))
     async with get_connection() as connection:
-        await connection.execute(statement.values(step=step, active_steps=[], updated_at=now))
+        result = await connection.execute(statement.values(step=step, active_steps=[], updated_at=now))
         await connection.commit()
     await _broadcast_session_state(task_id=task_id)
+    return getattr(result, "rowcount", 0) > 0
 
 
 async def update_session_active_steps(*, task_id: str, active_steps: Sequence[str]) -> None:
@@ -1845,6 +1850,39 @@ async def record_session_step(
     return record
 
 
+async def set_session_step(
+    *,
+    task_id: str,
+    step: str,
+    from_steps: Collection[str] | None = None,
+    message: str | None = None,
+    repeat: bool = False,
+) -> None:
+    """Move a session to a step and record its history row together.
+
+    Most workflow steps need both writes: the session's current step (and the
+    status broadcast that follows it) and the timeline row that explains it.
+    Unifying them keeps the two in sync instead of asking every caller to
+    remember the pair. A rejected transition (a step outside ``from_steps``)
+    leaves the timeline unchanged, while without ``from_steps`` the history row
+    is recorded even when no session row exists yet, so a run that failed
+    before session creation keeps its failure history.
+
+    Args:
+        task_id: The Linear task identifier.
+        step: The new step value.
+        from_steps: The steps the session must currently be in to move, or
+            None to advance from any step.
+        message: Optional failure reason recorded with the history row.
+        repeat: Whether to insert a new history row instead of upserting the
+            step.
+    """
+    advanced = await update_session_step(task_id=task_id, step=step, from_steps=from_steps)
+    if not advanced and from_steps is not None:
+        return
+    await record_session_step(task_id=task_id, step=step, message=message, repeat=repeat)
+
+
 async def update_session_step_with_history(*, task_id: str, step: str, from_steps: Collection[str]) -> bool:
     """Move a session to a step and record its history row in one transaction.
 
@@ -1905,7 +1943,7 @@ async def record_llm_call(
     Unlike ``kind='invocation'`` rows, a direct LLM call reports its own exact
     token usage, so there is no cumulative cursor to diff against and no
     ``agent_sessions`` row to attribute it to. ``step`` carries the prompt name
-    (e.g. ``summarize_plan``) so the call keeps its timeline position, and
+    (e.g. ``summarize_review``) so the call keeps its timeline position, and
     ``message`` carries the failure reason for a failed call. ``cost`` is
     derived from the usage and the rate snapshot in ``price`` when a price is
     published for the model; both stay NULL otherwise.

@@ -99,7 +99,6 @@ All 1345 tests passed successfully. Key test coverage includes:
 - None
 
 ## References
-- External: <linear ticket URL>
 - Related: [2026-11-04-chat-session-list-and-rerun](/pages/2026-11-04-chat-session-list-and-rerun.md)
 - Related: [2026-10-12-session-state-flow-feedback-loops](/pages/2026-10-12-session-state-flow-feedback-loops.md)
 - Related: [2026-11-15-session-list-three-sections](/pages/2026-11-15-session-list-three-sections.md) — supersedes the two-group split introduced here with Active/Completed/Backlog sections
