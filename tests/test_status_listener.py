@@ -39,6 +39,7 @@ class TestIsMergeableStep:
     def test_rejects_a_failed_or_parked_session(self):
         assert is_mergeable_step(step="failed") is False
         assert is_mergeable_step(step="awaiting_input") is False
+        assert is_mergeable_step(step="timed_out") is False
 
     def test_rejects_a_session_that_is_still_running(self):
         for step in ("initial", "plan", "build", "validate", "review", "lint", "test", "research", "researched"):
@@ -81,6 +82,16 @@ class TestMarkSessionsMerged:
         session = await get_session(task_id=f"task-{step}")
         assert session is not None
         assert session.step == step
+
+    @pytest.mark.asyncio
+    async def test_keeps_a_timed_out_session_parked(self, setup_test_db):
+        await _session_at("task-timed-out-parked", "timed_out")
+
+        await mark_sessions_merged(task_ids=["task-timed-out-parked"])
+
+        session = await get_session(task_id="task-timed-out-parked")
+        assert session is not None
+        assert session.step == "timed_out"
 
     @pytest.mark.asyncio
     async def test_is_idempotent(self, setup_test_db):

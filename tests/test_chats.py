@@ -1,6 +1,7 @@
+import asyncio
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -26,6 +27,7 @@ from demetra.services.chat import (
     record_chat_status,
     resolve_task_by_id,
 )
+from demetra.services.daemons.watcher import run_workflow
 from demetra.services.persistence.database import (
     chat_task_id,
     claim_session_for_rerun,
@@ -168,6 +170,29 @@ async def _chat_by_task_id(task_id: str) -> Chat:
     chat = await get_chat_by_task_id(task_id=task_id)
     assert chat is not None
     return chat
+
+
+async def _wait_forever() -> int:
+    await asyncio.sleep(60)
+    return -9
+
+
+def _hanging_process() -> MagicMock:
+    process = MagicMock()
+    process.stdout = None
+    process.stderr = None
+    process.kill = MagicMock()
+    process.wait = AsyncMock(side_effect=_wait_forever)
+    return process
+
+
+def _exiting_process() -> MagicMock:
+    process = MagicMock()
+    process.stdout = None
+    process.stderr = None
+    process.kill = MagicMock()
+    process.wait = AsyncMock(return_value=0)
+    return process
 
 
 class TestChatTaskId:
@@ -426,6 +451,50 @@ class TestChatNotifications:
 
         await record_chat_status(task_id=chat.id, state="in_progress")
         assert (await _session_for(task_id=chat.id)).step == "awaiting_input"
+
+        await record_chat_status(task_id=chat.id, state="timed_out")
+        assert (await _session_for(task_id=chat.id)).step == "timed_out"
+
+        await record_chat_status(task_id=chat.id, state="in_progress")
+        assert (await _session_for(task_id=chat.id)).step == "timed_out"
+
+
+class TestTimedOutChatRun:
+    @pytest.mark.asyncio
+    async def test_a_timed_out_chat_run_parks_on_its_own_thread(self, chat: Chat, project: dict):
+        process = _hanging_process()
+        with (
+            patch("demetra.services.daemons.watcher.TIMEOUT", 0.01),
+            patch(
+                "demetra.services.daemons.watcher.asyncio.create_subprocess_exec",
+                new_callable=AsyncMock,
+                return_value=process,
+            ),
+            patch("demetra.services.daemons.watcher.is_chat_task", new_callable=AsyncMock, return_value=True),
+            patch("demetra.services.daemons.watcher.post_comment", new_callable=AsyncMock) as mock_post,
+            patch("demetra.services.daemons.watcher.record_linear_comment", new_callable=AsyncMock) as mock_record,
+            patch("demetra.services.daemons.watcher.update_ticket_status", new_callable=AsyncMock) as mock_update,
+            patch("demetra.services.daemons.watcher.terminate_process_tree", new_callable=AsyncMock) as mock_terminate,
+            patch("demetra.services.daemons.watcher.increment_run_attempts", new_callable=AsyncMock) as mock_increment,
+        ):
+            result = await asyncio.wait_for(
+                run_workflow(project_name=project["name"], task_id=chat.id),
+                timeout=5,
+            )
+
+        assert result is False
+        mock_terminate.assert_awaited_once()
+        session = await _session_for(task_id=chat.id)
+        assert session.step == "timed_out"
+        messages = await list_chat_messages(task_id=chat.id)
+        assert any(
+            message.is_system and ("timed out" in message.body.lower() or "timeout" in message.body.lower())
+            for message in messages
+        )
+        mock_post.assert_not_awaited()
+        mock_record.assert_not_awaited()
+        mock_update.assert_not_awaited()
+        mock_increment.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_record_chat_message_returns_false_without_chat(self):
@@ -809,6 +878,138 @@ class TestChatAPI:
         )
 
         assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_sessions_step_filter_accepts_timed_out(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_step(task_id=chat.id, step="timed_out")
+
+        response = authenticated_client.get("/api/v1/sessions", params={"step": "timed_out"})
+
+        assert response.status_code == 200
+        assert chat.id in {row["task_id"] for row in response.json()}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("approved", [False, True])
+    async def test_rerun_accepts_timed_out_chat_and_clears_parked_step(
+        self, authenticated_client: TestClient, chat: Chat, project: dict, approved: bool
+    ):
+        if approved:
+            await save_session(task_id=chat.id, build_plan="approved plan", session_id="ses-1")
+            await mark_session_posted(task_id=chat.id)
+        await update_session_step(task_id=chat.id, step="timed_out")
+
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(f"/api/v1/chats/{chat.id}/rerun")
+
+        assert response.status_code == 200
+        assert response.json() == {"resumed": True}
+        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=chat.id)
+        session = await _session_for(task_id=chat.id)
+        assert session.step == ("build" if approved else "initial")
+        if approved:
+            assert session.build_plan == "approved plan"
+        assert await claim_session_for_rerun(task_id=chat.id) is False
+
+    @pytest.mark.asyncio
+    async def test_claim_session_for_rerun_accepts_timed_out_by_default(self, chat: Chat):
+        await update_session_step(task_id=chat.id, step="timed_out")
+
+        assert await claim_session_for_rerun(task_id=chat.id) is True
+        assert (await _session_for(task_id=chat.id)).step != "timed_out"
+        assert await claim_session_for_rerun(task_id=chat.id) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("approved", [False, True])
+    async def test_a_rerun_timed_out_chat_runs_without_parking_on_entry(
+        self, chat: Chat, project: dict, approved: bool
+    ):
+        if approved:
+            await save_session(task_id=chat.id, build_plan="approved plan", session_id="ses-1")
+            await mark_session_posted(task_id=chat.id)
+        await update_session_step(task_id=chat.id, step="timed_out")
+        assert await claim_session_for_rerun(task_id=chat.id) is True
+        before = await _session_for(task_id=chat.id)
+        process = _exiting_process()
+
+        with (
+            patch(
+                "demetra.services.daemons.watcher.asyncio.create_subprocess_exec",
+                new_callable=AsyncMock,
+                return_value=process,
+            ),
+            patch("demetra.services.daemons.watcher.is_chat_task", new_callable=AsyncMock, return_value=True),
+            patch("demetra.services.daemons.watcher.post_comment", new_callable=AsyncMock) as mock_post,
+            patch("demetra.services.daemons.watcher.update_ticket_status", new_callable=AsyncMock) as mock_update,
+            patch("demetra.services.daemons.watcher.terminate_process_tree", new_callable=AsyncMock) as mock_terminate,
+        ):
+            result = await run_workflow(project_name=project["name"], task_id=chat.id)
+
+        assert result is True
+        mock_terminate.assert_not_awaited()
+        mock_post.assert_not_awaited()
+        mock_update.assert_not_awaited()
+        after = await _session_for(task_id=chat.id)
+        assert after.step == before.step
+        assert after.step != "timed_out"
+
+    @pytest.mark.asyncio
+    async def test_message_resumes_timed_out_chat_session(
+        self, authenticated_client: TestClient, chat: Chat, project: dict
+    ):
+        await update_session_step(task_id=chat.id, step="timed_out")
+
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(
+                f"/api/v1/chats/{chat.id}/messages",
+                json={"body": "continue"},
+            )
+
+        assert response.status_code == 201
+        payload = response.json()
+        assert payload["resumed"] is True
+        assert payload["message"]["body"] == "continue"
+        assert payload["message"]["is_system"] is False
+        assert (await _session_for(task_id=chat.id)).step == "initial"
+        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=chat.id)
+        assert [message.body for message in await list_chat_messages(task_id=chat.id)] == ["continue"]
+
+    @pytest.mark.asyncio
+    async def test_message_resumes_timed_out_session_reached_after_save(
+        self, authenticated_client: TestClient, chat: Chat, project: dict
+    ):
+        pre_save = SessionState(step="build", name=chat.id, is_chat=True)
+        post_save = SessionState(step="timed_out", name=chat.id, is_chat=True)
+        await update_session_step(task_id=chat.id, step="timed_out")
+
+        with (
+            patch("demetra.api.chats.get_session_state", side_effect=[pre_save, post_save]),
+            patch("demetra.api.chats.enqueue_workflow") as mock_enqueue,
+        ):
+            response = authenticated_client.post(
+                f"/api/v1/chats/{chat.id}/messages",
+                json={"body": "continue"},
+            )
+
+        assert response.status_code == 201
+        assert response.json()["resumed"] is True
+        mock_enqueue.assert_called_once_with(project_name=project["name"], task_id=chat.id)
+        assert (await _session_for(task_id=chat.id)).step == "initial"
+        assert [message.body for message in await list_chat_messages(task_id=chat.id)] == ["continue"]
+
+    @pytest.mark.asyncio
+    async def test_message_does_not_resume_completed_chat(self, authenticated_client: TestClient, chat: Chat):
+        await update_session_step(task_id=chat.id, step="completed")
+
+        with patch("demetra.api.chats.enqueue_workflow") as mock_enqueue:
+            response = authenticated_client.post(
+                f"/api/v1/chats/{chat.id}/messages",
+                json={"body": "note"},
+            )
+
+        assert response.status_code == 201
+        assert response.json()["resumed"] is False
+        mock_enqueue.assert_not_called()
+        assert (await _session_for(task_id=chat.id)).step == "completed"
 
 
 class TestDraftChatState:

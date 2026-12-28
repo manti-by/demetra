@@ -26,7 +26,7 @@ from pathlib import Path
 
 from demetra.library.models import SessionEnvironment
 from demetra.services.runtime.subprocess import run_command
-from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT
+from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT, WORKER_STOP_GRACE_PERIOD
 
 
 logger = logging.getLogger(__name__)
@@ -48,12 +48,13 @@ IMAGE_REVISION_LABEL = "org.opencontainers.image.revision"
 HELPER_LABEL = "demetra.deployer.helper=true"
 IMAGE_TAG_ENV = "DEMETRA_IMAGE"
 HOST_CHECKOUT_ENV = "DEPLOY_HOST_CHECKOUT"
+# The stack interpolation variable, not the settings constant of the same name:
+# its value carries an `s` suffix and is only read by the render.
 WORKER_STOP_GRACE_ENV = "WORKER_STOP_GRACE_PERIOD"
 UPDATE_PARALLELISM_ENV = "DEPLOY_UPDATE_PARALLELISM"
 UPDATE_ORDER_ENV = "DEPLOY_UPDATE_ORDER"
 DEFAULT_UPDATE_PARALLELISM = "1"
 DEFAULT_UPDATE_ORDER = "start-first"
-WORKER_STOP_GRACE_MARGIN = 60
 NO_LABEL_VALUE = "<no value>"
 REVISION_TAG_PATTERN = re.compile(r"[0-9a-f]{40}")
 UPDATE_STATE_NONE = "none"
@@ -147,7 +148,7 @@ def render_environment(
         user_environment={
             IMAGE_TAG_ENV: image,
             HOST_CHECKOUT_ENV: str(checkout_path),
-            WORKER_STOP_GRACE_ENV: f"{SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_MARGIN}s",
+            WORKER_STOP_GRACE_ENV: f"{SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_PERIOD}s",
             UPDATE_PARALLELISM_ENV: parallelism,
             UPDATE_ORDER_ENV: order,
         },

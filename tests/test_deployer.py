@@ -1,11 +1,14 @@
 import json
+import os
 import re
+import subprocess
 import time
 from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import yaml
 from redis.exceptions import RedisError
 
 from demetra.library.exceptions import DeployStateError
@@ -880,13 +883,39 @@ class TestMakefileParity:
         assert "--filter health=healthy" in recipe
         assert "com.docker.swarm.service.name=demetra_postgres" in recipe
 
-    def test_the_worker_grace_is_derived_from_the_job_timeout(self):
+    def test_the_worker_grace_is_derived_from_the_job_timeout(self, tmp_path):
+        from demetra.services.persistence.queue import queue
+
         makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
-        stack = (Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text()
+        stack = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text())
+        stack_grace = str(stack["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
 
         assert "WORKER_STOP_GRACE_PERIOD ?=" in makefile
         assert "SUBPROCESS_TIMEOUT" in makefile
-        assert "stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}" in stack
+        assert stack_grace.endswith("s")
+        assert int(stack_grace.removesuffix("s")) >= queue._default_timeout
+
+        (tmp_path / "Makefile").write_text(makefile + "\nprint-worker-grace:\n\t@echo $(WORKER_STOP_GRACE_PERIOD)\n")
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"WORKER_STOP_GRACE_PERIOD", "WORKER_STOP_GRACE_SECONDS", "MAKEFLAGS", "MAKELEVEL"}
+        }
+        result = subprocess.run(
+            ["make", "-s", "--no-print-directory", "print-worker-grace"],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        assert result.returncode == 0, result.stderr
+        derived = result.stdout.strip().splitlines()[-1]
+        assert derived.endswith("s")
+        assert int(derived.removesuffix("s")) >= queue._default_timeout
+        recipe = " ".join(self._recipe("wait-for-consumers-stopped"))
+        assert "WORKER_STOP_GRACE_PERIOD%s" in recipe
 
     def test_stack_step_matches_the_makefile_stack_deploy_target_and_verifies_api_rollout(self):
         recipe = " ".join(self._recipe("stack-deploy-steps"))

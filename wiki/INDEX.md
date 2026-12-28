@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-344: Worker timeout](pages/2026-12-28-mnt-344-worker-timeout.md) — Fixed a root cause where the watcher was killing workflows after a hardcoded 1-hour timeout (3600s) while the RQ queue allowed 4 hours (SUBPROCESS_TIMEOUT), leaving sessions stranded without proper state updates, by aligning timeouts, adding proper timeout handling that parks sessions in a timed_out state, ensuring RQ's timeout is always longer, and making timed-out sessions recoverable through existing flows. (2026-12-28)
 - [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack workflow for small changes that uses a session-scoped labels column and LLM decider to skip test planning and testing agents, with verdicts mirrored to Linear tickets and appropriate flow diagrams rendered. (2026-12-14)
 - [MNT-341: Session flow diagram updates](pages/2026-12-11-mnt-341-session-flow-diagram-updates.md) — This session implemented updates to the session flow diagram for MNT-341 to support concurrent agent execution visualization, adding a new active_steps field, parallel agent chips, and a Merged node while maintaining backward compatibility through a SHOW_CONCURRENT_FLOW feature flag. (2026-12-11)
 - [MNT-340: Visual bugs](pages/2026-12-11-mnt-340-visual-bugs.md) — Implementation of MNT-340: Visual bugs (2026-12-11)
@@ -153,6 +154,7 @@ _Newest first._
 - [Guard empty plan agent output](pages/2026-08-24-guard-empty-plan-output.md)
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
+- [MNT-344: Worker timeout](pages/2026-12-28-mnt-344-worker-timeout.md) — 2026-12-28
 
 ### React frontend / UI (28 pages)
 

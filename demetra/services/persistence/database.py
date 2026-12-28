@@ -4321,9 +4321,9 @@ async def list_chat_messages(task_id: str) -> list[ChatMessage]:
     return [_chat_message_from_row(message) for message in stored]
 
 
-RESUMABLE_CHAT_STEPS = ("awaiting_input", "failed", "completed", "researched")
+RESUMABLE_CHAT_STEPS = ("awaiting_input", "failed", "completed", "researched", "timed_out")
 
-RERUNNABLE_CHAT_STEPS = ("failed", "awaiting_input")
+RERUNNABLE_CHAT_STEPS = ("failed", "awaiting_input", "timed_out")
 
 RUNNABLE_CHAT_STEPS = ("draft",)
 
@@ -4341,7 +4341,8 @@ async def claim_session_for_rerun(task_id: str, allowed_steps: tuple[str, ...] =
     the saved plan cleared and the posted flag reset, which also makes the
     claim exclusive because a second rerun sees a non-rerunnable step. A
     restart records an ``initial`` step row so the timeline shows the
-    discarded run.
+    discarded run. A session parked at ``timed_out`` is rerunnable, and the
+    step write clears that marker so the new run starts with a fresh budget.
 
     Args:
         task_id: The task id.
@@ -4417,7 +4418,8 @@ async def claim_session_for_resume(task_id: str, allowed_steps: tuple[str, ...] 
     re-runs with the updated thread as task context), the posted flag and the
     run-attempt and review-round counters, then moves the session back to
     ``initial``. A claimed session broadcasts its new status, since the step is
-    part of what watchers display.
+    part of what watchers display. A session parked at ``timed_out`` is resumable,
+    and the reset to ``initial`` clears that marker.
 
     Args:
         task_id: The task id.

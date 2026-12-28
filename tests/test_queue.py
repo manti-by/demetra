@@ -1,6 +1,8 @@
+import importlib
 from types import SimpleNamespace
 from unittest.mock import ANY, patch
 
+import pytest
 from redis.exceptions import RedisError
 
 from demetra.services.persistence.queue import (
@@ -15,6 +17,18 @@ from demetra.services.persistence.queue import (
 )
 
 
+STOP_GRACE_ENV = "WORKER_STOP_GRACE_SECONDS"
+
+
+def _reload_settings_and_queue():
+    import demetra.services.persistence.queue as queue_module
+    import demetra.settings as settings_module
+
+    importlib.reload(settings_module)
+    importlib.reload(queue_module)
+    return settings_module, queue_module
+
+
 class TestEnqueueWorkflow:
     def test_enqueues_a_workflow_with_one_rq_retry(self):
         with patch("demetra.services.persistence.queue.queue.enqueue") as mock_enqueue:
@@ -24,13 +38,68 @@ class TestEnqueueWorkflow:
         assert mock_enqueue.call_args.kwargs["retry"].max == 1
 
 
+class TestWorkflowQueueTimeout:
+    def test_the_queue_job_timeout_exceeds_the_watcher_budget(self):
+        import demetra.services.persistence.queue as queue_module
+        import demetra.settings as settings_module
+
+        assert queue_module.queue._default_timeout > settings_module.SUBPROCESS_TIMEOUT
+        assert queue_module.queue._default_timeout - settings_module.SUBPROCESS_TIMEOUT == 60
+
+    @pytest.mark.parametrize(
+        "extra_env",
+        [
+            {},
+            {"WORKER_STOP_GRACE_PERIOD": "120"},
+            {"WORKER_STOP_GRACE_PERIOD": "14460s"},
+        ],
+    )
+    def test_the_stop_grace_budget_ignores_the_deploy_interpolation_variable(self, monkeypatch, extra_env):
+        monkeypatch.delenv(STOP_GRACE_ENV, raising=False)
+        monkeypatch.delenv("WORKER_STOP_GRACE_PERIOD", raising=False)
+        for key, value in extra_env.items():
+            monkeypatch.setenv(key, value)
+        try:
+            settings_module, queue_module = _reload_settings_and_queue()
+            assert queue_module.queue._default_timeout == settings_module.SUBPROCESS_TIMEOUT + 60
+        finally:
+            monkeypatch.delenv(STOP_GRACE_ENV, raising=False)
+            monkeypatch.delenv("WORKER_STOP_GRACE_PERIOD", raising=False)
+            importlib.reload(importlib.import_module("demetra.settings"))
+            importlib.reload(importlib.import_module("demetra.services.persistence.queue"))
+
+    def test_the_stop_grace_budget_is_overridable_through_its_own_env(self, monkeypatch):
+        monkeypatch.delenv("WORKER_STOP_GRACE_PERIOD", raising=False)
+        monkeypatch.setenv(STOP_GRACE_ENV, "120")
+        try:
+            settings_module, queue_module = _reload_settings_and_queue()
+            assert queue_module.queue._default_timeout == settings_module.SUBPROCESS_TIMEOUT + 120
+        finally:
+            monkeypatch.delenv(STOP_GRACE_ENV, raising=False)
+            importlib.reload(importlib.import_module("demetra.settings"))
+            importlib.reload(importlib.import_module("demetra.services.persistence.queue"))
+
+    @pytest.mark.parametrize("value", ["not-an-int", "-5", ""])
+    def test_invalid_stop_grace_budget_values_fall_back_to_the_default(self, monkeypatch, value):
+        monkeypatch.delenv("WORKER_STOP_GRACE_PERIOD", raising=False)
+        monkeypatch.setenv(STOP_GRACE_ENV, value)
+        try:
+            settings_module, queue_module = _reload_settings_and_queue()
+            assert queue_module.queue._default_timeout == settings_module.SUBPROCESS_TIMEOUT + 60
+        finally:
+            monkeypatch.delenv(STOP_GRACE_ENV, raising=False)
+            importlib.reload(importlib.import_module("demetra.settings"))
+            importlib.reload(importlib.import_module("demetra.services.persistence.queue"))
+
+
 class TestDeployQueue:
     def test_the_deploy_queue_does_not_inherit_the_workflow_timeout(self):
         """The cycle passes its own lock-aligned job_timeout; a 4h queue default
         would kill a live deploy mid-step and skip its lock release."""
-        from demetra.services.persistence.queue import deploy_queue
+        from demetra.services.persistence.queue import deploy_queue, queue
         from demetra.settings import SUBPROCESS_TIMEOUT
 
+        assert deploy_queue._default_timeout != queue._default_timeout
         assert deploy_queue._default_timeout != SUBPROCESS_TIMEOUT
 
 

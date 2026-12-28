@@ -35,6 +35,7 @@ StepType = Literal[
     "test_plan",
     "tests",
     "fix",
+    "timed_out",
 ]
 
 

@@ -462,6 +462,22 @@ describe('ChatPanel', () => {
     });
   });
 
+  it('offers re-run for a timed_out session and requests a rerun', async () => {
+    vi.mocked(getChat).mockResolvedValue(
+      makeDetail({
+        session: { step: 'timed_out', name: 'Add authentication', is_research: false, is_chat: true },
+      }),
+    );
+    vi.mocked(rerunChat).mockResolvedValue({ resumed: true });
+
+    render(<ChatPanel taskId="CH-1" />);
+
+    fireEvent.click(await screen.findByText('Re-run'));
+    await waitFor(() => {
+      expect(rerunChat).toHaveBeenCalledWith('CH-1');
+    });
+  });
+
   it('renders load errors from polling', async () => {
     vi.mocked(getChat).mockRejectedValue(new Error('getChat boom'));
 

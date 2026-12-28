@@ -93,7 +93,7 @@ export const MessageBubble = ({ message }: { message: ChatMessage }) => {
   );
 };
 
-const RERUN_STEPS = ["awaiting_input", "failed"];
+const RERUN_STEPS = ["awaiting_input", "failed", "timed_out"];
 
 interface ChatPanelProps {
   taskId: string;

@@ -14,7 +14,7 @@ from demetra.services.daemons.deploy_lock import (
     release_manual_deploy_lock,
 )
 from demetra.services.daemons.deployer import DEPLOY_LOCK_NAME, deploy_lock_timeout
-from demetra.settings import DEPLOY, SUBPROCESS_TIMEOUT
+from demetra.settings import DEPLOY
 
 
 class TestParseCommand:
@@ -108,6 +108,8 @@ class TestManualDeployTimeout:
 
 class TestWorkerStopGracePeriod:
     def test_the_stack_worker_covers_the_queue_job_timeout(self):
+        from demetra.services.persistence.queue import queue
+
         stack = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-stack.yaml").read_text())
         # The anchors are merged by the compose parser, so read the worker's
         # merged definition through the anchor it inherits from. The grace is
@@ -115,11 +117,13 @@ class TestWorkerStopGracePeriod:
         grace = str(stack["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
 
         assert grace.endswith("s")
-        assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60
+        assert int(grace.removesuffix("s")) >= queue._default_timeout
 
     def test_the_compose_worker_default_covers_the_queue_job_timeout(self):
+        from demetra.services.persistence.queue import queue
+
         compose = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-compose.yaml").read_text())
         grace = str(compose["services"]["worker"]["stop_grace_period"]).split(":-")[-1].rstrip("}")
 
         assert grace.endswith("s")
-        assert int(grace.removesuffix("s")) >= SUBPROCESS_TIMEOUT + 60
+        assert int(grace.removesuffix("s")) >= queue._default_timeout

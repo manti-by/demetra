@@ -102,11 +102,17 @@ class TestRenderEnvironment:
         assert environment.user_environment["DEPLOY_UPDATE_ORDER"] == "start-first"
 
     def test_keeps_the_worker_grace_above_the_queue_job_timeout(self):
+        from demetra.services.persistence.queue import queue
+
         environment = render_environment(checkout_path=CHECKOUT, image="mantiby/demetra:abc")
 
         grace = environment.user_environment["WORKER_STOP_GRACE_PERIOD"]
 
-        assert grace == f"{SUBPROCESS_TIMEOUT + 60}s"
+        assert grace.endswith("s")
+        grace_seconds = int(grace.removesuffix("s"))
+        assert grace_seconds >= queue._default_timeout
+        assert grace_seconds <= SUBPROCESS_TIMEOUT + 600
+        assert queue._default_timeout <= SUBPROCESS_TIMEOUT + 600
 
     def test_reuses_configured_update_parallelism_and_order(self, monkeypatch):
         monkeypatch.setenv("DEPLOY_UPDATE_PARALLELISM", "0")
@@ -124,14 +130,15 @@ class TestRenderEnvironment:
         monkeypatch.setenv("DEPLOY_UPDATE_PARALLELISM", "0")
         monkeypatch.setenv("DEPLOY_UPDATE_ORDER", "stop-first")
 
+        environment = render_environment(checkout_path=CHECKOUT, image=image_tag(sha=SHA))
         merged = build_subprocess_env(
-            environment=render_environment(checkout_path=CHECKOUT, image=image_tag(sha=SHA)),
+            environment=environment,
             target_path=CHECKOUT,
         )
 
         assert merged["DEMETRA_IMAGE"] == image_tag(sha=SHA)
         assert merged["DEPLOY_HOST_CHECKOUT"] == str(CHECKOUT)
-        assert merged["WORKER_STOP_GRACE_PERIOD"] == f"{SUBPROCESS_TIMEOUT + 60}s"
+        assert merged["WORKER_STOP_GRACE_PERIOD"] == environment.user_environment["WORKER_STOP_GRACE_PERIOD"]
         assert merged["DEPLOY_UPDATE_PARALLELISM"] == "0"
         assert merged["DEPLOY_UPDATE_ORDER"] == "stop-first"
         assert merged["PATH"] == "/usr/local/bin:/usr/bin"

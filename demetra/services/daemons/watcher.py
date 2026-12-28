@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from rq.job import Job
 
-from demetra.library.exceptions import EnvironmentConfigError, StreamLineLimitError
+from demetra.library.exceptions import EnvironmentConfigError, LinearError, StreamLineLimitError
 from demetra.library.models import SessionEnvironment, Task
 from demetra.services.chat import is_chat_task, record_chat_message, record_chat_status
 from demetra.services.linear import (
@@ -32,14 +32,17 @@ from demetra.services.persistence.database import (
     upsert_pending_session,
 )
 from demetra.services.persistence.queue import enqueue_workflow
+from demetra.services.runtime.subprocess import terminate_process_tree
 from demetra.services.runtime.utils import log_stream
-from demetra.settings import BASE_PATH, DEFAULT_USER_ID, LOG_DIR, LOGGING, MAX_ATTEMPTS
+from demetra.settings import BASE_PATH, DEFAULT_USER_ID, LOG_DIR, LOGGING, MAX_ATTEMPTS, SUBPROCESS_TIMEOUT
 
 
 logging.config.dictConfig(LOGGING)
 logger = logging.getLogger(__name__)
 
-TIMEOUT = 60 * 60
+TIMEOUT = SUBPROCESS_TIMEOUT
+TIMED_OUT_STEP = "timed_out"
+TIMED_OUT_MESSAGE = f"Workflow timed out after {TIMEOUT}s and was stopped"
 
 
 async def resolve_linear_state(name: str, user_id: str | None, project_id: str | None = None) -> str | None:
@@ -145,25 +148,63 @@ async def handle_exhausted_attempts(
     await mark_attempts_exhausted(task_id=task_id)
 
 
+async def handle_timed_out_workflow(task_id: str, user_id: str | None, project_id: str | None) -> None:
+    """Park a task whose workflow run outlived the workflow budget.
+
+    The ``timed_out`` step is written before any notification, so the root
+    cause is recorded even when Linear is unreachable or the job budget runs
+    out first. Chat-mode tasks record the message on their own thread; Linear
+    tasks post a comment and move the ticket to Awaiting Input.
+
+    Args:
+        task_id: The task identifier.
+        user_id: The user id whose environment resolves the Linear state.
+        project_id: The project id whose environment is consulted first.
+    """
+    logger.warning(f"Workflow timed out after {TIMEOUT}s for task {task_id}, parking in Awaiting Input")
+    if await is_chat_task(task_id=task_id):
+        await record_chat_status(task_id=task_id, state=TIMED_OUT_STEP)
+        await record_chat_message(task_id=task_id, body=TIMED_OUT_MESSAGE, kind="failure")
+        return
+
+    await update_session_step(task_id=task_id, step=TIMED_OUT_STEP)
+    try:
+        comment_id = await post_comment(task_id=task_id, body=TIMED_OUT_MESSAGE)
+        if comment_id:
+            await record_linear_comment(task_id=task_id, body=TIMED_OUT_MESSAGE, kind="failure", external_id=comment_id)
+        state_id, warning = await resolve_awaiting_input_state(user_id=user_id, project_id=project_id)
+        if warning:
+            logger.warning(warning)
+        if state_id is None:
+            logger.error("Linear state 'awaiting_input' is not configured")
+            return
+        if not await update_ticket_status(task_id=task_id, state_id=state_id):
+            logger.warning(f"Failed to move task {task_id} to 'awaiting_input'")
+    except (LinearError, OSError) as e:
+        logger.error(f"Failed to notify Linear about the timeout of task {task_id}: {e}")
+
+
 async def revalidate_awaiting_input_sessions(task_ids: Sequence[str]) -> None:
     """Set the step a re-picked Awaiting Input session resumes from.
 
     A ticket parked in Awaiting Input carries the questions the plan agent
-    asked. Once the ticket is back in TODO the session must report the step the
-    run will actually start from instead of the parked one, and the stale plan
-    must not be reused: a session whose plan was never approved (it was not
-    posted to the ticket) has its build plan discarded and resumes at ``plan``,
-    so the plan agent revalidates the ticket against the answers; a session
-    whose plan was approved resumes at ``build``. A session in any other step
-    is left untouched.
+    asked, or the run that timed out. Once the ticket is back in TODO the
+    session must report the step the run will actually start from instead of
+    the parked one, and the stale plan must not be reused: a session whose plan
+    was never approved (it was not posted to the ticket) has its build plan
+    discarded and resumes at ``plan``, so the plan agent revalidates the ticket
+    against the answers; a session whose plan was approved resumes at
+    ``build``. A session in a step parked by a timeout is handled the same way.
+    A session in any other step is left untouched.
 
     Args:
         task_ids: The task ids picked from TODO.
     """
+    parked_steps = {"awaiting_input", TIMED_OUT_STEP}
     states = await get_sessions_awaiting_resume(task_ids=list(task_ids))
     for task_id in task_ids:
         state = states.get(task_id)
-        if state is None or state.step != "awaiting_input":
+        if state is None or state.step not in parked_steps:
             continue
         if state.posted_to_linear and state.has_build_plan:
             await update_session_step(task_id=task_id, step="build")
@@ -174,20 +215,22 @@ async def revalidate_awaiting_input_sessions(task_ids: Sequence[str]) -> None:
         logger.info(f"Resuming awaiting-input session {task_id} at plan, revalidating the build plan")
 
 
-async def forward_streams(*, stdout: asyncio.StreamReader, stderr: asyncio.StreamReader) -> None:
+async def forward_streams(*, stdout: asyncio.StreamReader | None, stderr: asyncio.StreamReader | None) -> None:
     """Forward a workflow's stdout and stderr to the log until both reach EOF.
 
-    When one reader raises, the other is cancelled and awaited before the error
-    propagates, so no reader outlives the run and no reader exception is left
-    unretrieved.
+    A pipe the process does not expose is skipped, and the other one is still
+    drained. When one reader raises, the other is cancelled and awaited before
+    the error propagates, so no reader outlives the run and no reader exception
+    is left unretrieved.
 
     Args:
         stdout: The workflow's stdout stream, logged at INFO.
         stderr: The workflow's stderr stream, logged at ERROR.
     """
     readers = [
-        asyncio.create_task(log_stream(stream=stdout, logger_callable=logger.info)),
-        asyncio.create_task(log_stream(stream=stderr, logger_callable=logger.error)),
+        asyncio.create_task(log_stream(stream=stream, logger_callable=logger_callable))
+        for stream, logger_callable in ((stdout, logger.info), (stderr, logger.error))
+        if stream is not None
     ]
     try:
         await asyncio.gather(*readers)
@@ -203,8 +246,11 @@ async def run_workflow(project_name: str, task_id: str) -> bool:
     Enforces the run-attempt limit, spawns ``main.py`` with the project name
     and task id, streams its logs, and increments the run-attempt counter on
     failure. Tasks that exceed the limit are moved to Awaiting Input. The
-    timeout covers the log streaming as well as the exit, so a workflow that
-    hangs with its pipes open is killed instead of blocking the job.
+    budget is ``SUBPROCESS_TIMEOUT`` and covers the log streaming as well as the
+    exit, so a workflow that hangs with its pipes open is stopped instead of
+    blocking the job. A run that hits the budget has its process tree stopped
+    and is parked as ``timed_out`` in Awaiting Input instead of being counted as
+    a failed attempt, so RQ does not re-run it.
 
     Args:
         project_name: The name of the project the task belongs to.
@@ -248,11 +294,11 @@ async def run_workflow(project_name: str, task_id: str) -> bool:
             stderr=asyncio.subprocess.PIPE,
             env=env,
             cwd=str(BASE_PATH),
+            **({"start_new_session": True} if hasattr(os, "setsid") else {}),
         )
 
         async with asyncio.timeout(TIMEOUT):
-            if process.stdout and process.stderr:
-                await forward_streams(stdout=process.stdout, stderr=process.stderr)
+            await forward_streams(stdout=process.stdout, stderr=process.stderr)
             returncode = await process.wait()
         if returncode == 0:
             logger.info(f"Workflow completed successfully for task: {task_id}")
@@ -263,14 +309,14 @@ async def run_workflow(project_name: str, task_id: str) -> bool:
     except TimeoutError:
         logger.error(f"Workflow timed out for task {task_id} after {TIMEOUT}s")
         if process:
-            process.kill()
-            await process.wait()
+            await terminate_process_tree(process=process)
+        await handle_timed_out_workflow(task_id=task_id, user_id=user_id, project_id=project_id)
+        return False
 
     except StreamLineLimitError as e:
         logger.error(f"Workflow for task {task_id} was stopped: {e}")
         if process:
-            process.kill()
-            await process.wait()
+            await terminate_process_tree(process=process)
 
     except (RuntimeError, OSError) as e:
         logger.error(f"Process creation/execution error for task {task_id}: {e}")

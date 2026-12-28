@@ -162,14 +162,16 @@ services:
     <<: *demetra-app
     command: ["python", "-m", "demetra.worker"]
     # A workflow job runs for up to the queue's default_timeout
-    # (SUBPROCESS_TIMEOUT, four hours by default). RQ finishes the current job
-    # on SIGTERM before exiting, so the grace covers a workflow still running
-    # when its task is retired. A workflow that outlives it is force-killed by
+    # (SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_SECONDS, around four hours by
+    # default): the watcher parks a workflow at SUBPROCESS_TIMEOUT and RQ's own
+    # deadline is the backstop a minute later. RQ finishes the current job on
+    # SIGTERM before exiting, so the grace covers a workflow still running when
+    # its task is retired. A workflow that outlives it is force-killed by
     # Swarm, and once its started-job registry entry expires RQ requeues it if
     # retries remain.
-    # The deploy derives this from SUBPROCESS_TIMEOUT plus a minute, so raising
-    # the timeout also raises the grace; keep `.env.docker` in step for
-    # `docker compose`.
+    # The deploy derives the grace from the same sum, so raising the timeout or
+    # the stop-grace budget also raises the grace; keep `.env.docker` in step
+    # for `docker compose`.
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}
     environment:
       <<: *demetra-env

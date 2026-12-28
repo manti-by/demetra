@@ -354,3 +354,35 @@ class TestWatcherService:
         mock_clear_session_build_plan.assert_not_awaited()
         mock_update_session_step.assert_awaited_once_with(task_id=task.id, step="build")
         mock_delay_run_workflow.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_process_tasks_requeues_a_timed_out_ticket_without_exhausting_it(
+        self,
+        faker,
+        mock_resolve_linear_state,
+        mock_update_ticket_status,
+        mock_delay_run_workflow,
+        mock_get_exhausted_session_task_ids,
+        mock_reset_run_attempts,
+        mock_update_session_step,
+    ):
+        task = self._task(faker, project_name="demetra", project_id="project-1", user_id="user-1")
+        mock_resolve_linear_state.return_value = "in-progress-state"
+        mock_update_ticket_status.return_value = True
+        mock_get_exhausted_session_task_ids.return_value = set()
+
+        with (
+            patch(
+                "demetra.services.daemons.watcher.get_pending_session_task_ids",
+                new_callable=AsyncMock,
+                return_value={task.id},
+            ),
+            patch("demetra.services.daemons.watcher.handle_exhausted_attempts", new_callable=AsyncMock) as mock_handle,
+        ):
+            await process_tasks(tasks=[task])
+
+        mock_delay_run_workflow.assert_awaited_once_with(project_name="demetra", task_id=task.id)
+        mock_update_ticket_status.assert_awaited_once_with(task_id=task.id, state_id="in-progress-state")
+        mock_handle.assert_not_awaited()
+        mock_reset_run_attempts.assert_not_awaited()
+        assert all(call.kwargs.get("step") != "initial" for call in mock_update_session_step.await_args_list)
