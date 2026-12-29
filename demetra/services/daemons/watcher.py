@@ -164,7 +164,10 @@ async def handle_timed_out_workflow(task_id: str, user_id: str | None, project_i
     logger.warning(f"Workflow timed out after {TIMEOUT}s for task {task_id}, parking in Awaiting Input")
     if await is_chat_task(task_id=task_id):
         await record_chat_status(task_id=task_id, state=TIMED_OUT_STEP)
-        await record_chat_message(task_id=task_id, body=TIMED_OUT_MESSAGE, kind="failure")
+        try:
+            await record_chat_message(task_id=task_id, body=TIMED_OUT_MESSAGE, kind="failure")
+        except Exception as e:  # noqa: BLE001
+            logger.exception(f"Failed to record the timeout message for chat task {task_id}: {e}")
         return
 
     await update_session_step(task_id=task_id, step=TIMED_OUT_STEP)

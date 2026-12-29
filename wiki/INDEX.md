@@ -8,6 +8,7 @@ by the plugin.
 ## Pages
 _Newest first._
 
+- [MNT-344: Worker timeout](pages/2026-12-28-mnt-344-worker-timeout.md) — Fixed a worker timeout issue in the watcher subsystem by deriving timeout from `SUBPROCESS_TIMEOUT`, implementing proper timeout parking with `timed_out` steps and Linear notifications, and ensuring process tree cleanup. (2026-12-29)
 - [CH-27: Local first](pages/2026-12-24-ch-27-local-first-assets.md) — The session implemented local-first assets by vendoring Google Fonts into the repository, resulting in significant speed improvements with local requests taking ~1 ms compared to ~275 ms for external requests. (2026-12-24)
 - [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md) — The version-bump service was extended to support Rust projects by adding `Cargo.toml` version bumping with proper semver validation, handling both `[package]` and `[workspace.package]` sections while refreshing `Cargo.lock` when present, alongside maintaining existing Python `pyproject.toml` support, with all tests passing except one pre-existing conflict. (2026-12-17)
 - [MNT-343: Jev and FastTrack](pages/2026-12-11-mnt-343-jev-and-fasttrack.md) — Implemented a FastTrack workflow for small changes that uses a session-scoped labels column and LLM decider to skip test planning and testing agents, with verdicts mirrored to Linear tickets and appropriate flow diagrams rendered. (2026-12-14)
@@ -156,6 +157,7 @@ _Newest first._
 - [Build agent server error — root cause and Awaiting Input handler](pages/2026-08-19-build-agent-server-error-handler.md)
 - [Rich MarkupError kills workflow subprocess and run_attempts counter overcounts](pages/2026-07-21-rich-markuperror-and-run-attempts.md)
 - [CH-24: Cargo.toml version bump](pages/2026-12-17-ch-24-cargo-toml-version-bump.md)
+- [MNT-344: Worker timeout](pages/2026-12-28-mnt-344-worker-timeout.md) — 2026-12-29
 
 ### React frontend / UI (29 pages)
 
