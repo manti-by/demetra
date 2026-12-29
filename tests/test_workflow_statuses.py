@@ -18,7 +18,7 @@ from demetra.workflows.lint import LintTestResult, run_ci_loop
 
 class TestStepStorage:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("step", ["merge", "rebase"])
+    @pytest.mark.parametrize("step", ["merge", "rebase", "timed_out"])
     async def test_the_new_statuses_persist(self, setup_test_db, step):
         """The step columns are plain varchar, so no enum or CHECK needs extending."""
         task_id = f"task-{step}"
@@ -108,13 +108,15 @@ class TestRunCiLoopStatus:
 
 
 class TestRevalidateAwaitingInputSessions:
-    async def _parked_session(self, task_id: str, *, build_plan: str = "", posted: bool = False) -> None:
+    async def _parked_session(
+        self, task_id: str, *, build_plan: str = "", posted: bool = False, step: str = "awaiting_input"
+    ) -> None:
         await upsert_pending_session(task_id=task_id, session_id=None, name="Test", kind="linear")
         if build_plan:
             await save_session(task_id=task_id, build_plan=build_plan)
         if posted:
             await mark_session_posted(task_id=task_id)
-        await update_session_step(task_id=task_id, step="awaiting_input")
+        await update_session_step(task_id=task_id, step=step)
 
     @pytest.mark.asyncio
     async def test_a_parked_session_with_an_unapproved_plan_replans(self, setup_test_db):
@@ -154,3 +156,34 @@ class TestRevalidateAwaitingInputSessions:
         await revalidate_awaiting_input_sessions(task_ids=["task-missing"])
 
         assert await get_session(task_id="task-missing") is None
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_session_with_an_approved_plan_resumes_the_build(self, setup_test_db):
+        await self._parked_session(
+            "task-timed-out-approved",
+            build_plan="approved plan",
+            posted=True,
+            step="timed_out",
+        )
+
+        await revalidate_awaiting_input_sessions(task_ids=["task-timed-out-approved"])
+
+        session = await get_session(task_id="task-timed-out-approved")
+        assert session is not None
+        assert session.step == "build"
+        assert session.build_plan == "approved plan"
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_session_without_approval_replans(self, setup_test_db):
+        await self._parked_session(
+            "task-timed-out-replan",
+            build_plan="stale plan",
+            step="timed_out",
+        )
+
+        await revalidate_awaiting_input_sessions(task_ids=["task-timed-out-replan"])
+
+        session = await get_session(task_id="task-timed-out-replan")
+        assert session is not None
+        assert session.step == "plan"
+        assert session.build_plan == ""

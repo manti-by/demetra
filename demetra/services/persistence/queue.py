@@ -8,13 +8,15 @@ from rq.job import Job
 from rq.registry import StartedJobRegistry
 from rq.utils import current_timestamp
 
-from demetra.settings import PENDING_COMMENTS_TTL, REDIS_URL, SUBPROCESS_TIMEOUT
+from demetra.settings import PENDING_COMMENTS_TTL, REDIS_URL, SUBPROCESS_TIMEOUT, WORKER_STOP_GRACE_PERIOD
 
 
 logger = logging.getLogger(__name__)
 
 connection = Redis.from_url(url=REDIS_URL)
-queue = Queue(connection=connection, default_timeout=SUBPROCESS_TIMEOUT)
+# The watcher stops and parks a workflow at SUBPROCESS_TIMEOUT, so this budget
+# is a backstop that leaves room for the parking writes.
+queue = Queue(connection=connection, default_timeout=SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_PERIOD)
 
 DEPLOY_QUEUE_NAME = "deploy"
 

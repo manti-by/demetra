@@ -40,6 +40,8 @@ TASK_ID_PATTERN = r"^CH-\d+$"
 
 MAX_TAGS = 20
 
+RESUMABLE_MESSAGE_STEPS = ("awaiting_input", "timed_out")
+
 
 def _normalize_tags(tags: list[str]) -> list[str]:
     """Normalize chat tags for storage.
@@ -298,9 +300,10 @@ async def rerun_chat_endpoint(
     plan exists) instead of re-planning from scratch. A plan that was never
     posted — or a posted flag without plan content — is not approved: the plan
     agent stopped with open questions before the plan reached the thread, so
-    that session restarts at ``initial`` with the plan cleared instead. Only
-    ``failed`` and ``awaiting_input`` sessions are rerunnable; the claim moves
-    the step atomically, so a second request cannot start an overlapping run.
+    that session restarts at ``initial`` with the plan cleared instead.
+    ``failed``, ``awaiting_input`` and ``timed_out`` sessions are rerunnable;
+    the claim moves the step atomically, so a second request cannot start an
+    overlapping run, and the step write clears the timeout marker.
 
     Args:
         task_id: The chat task id.
@@ -338,8 +341,9 @@ async def create_chat_message_endpoint(
 ) -> dict:
     """Append a user reply to a chat thread.
 
-    When the session is waiting for input, the reply also resumes the workflow
-    so the plan step re-runs with the updated thread as its context.
+    When the session is waiting for input or parked because its run timed out,
+    the reply also resumes the workflow so the plan step re-runs with the
+    updated thread as its context.
 
     Args:
         task_id: The chat task id.
@@ -375,7 +379,7 @@ async def create_chat_message_endpoint(
     # outside that window skip the check here and re-read their step after the
     # save below.
     session = await get_session_state(task_id=task_id, user_id=user.id)
-    will_resume = session is not None and session.step == "awaiting_input"
+    will_resume = session is not None and session.step in RESUMABLE_MESSAGE_STEPS
     if will_resume:
         await _assert_unique_project_name(project_name=project["name"])
 
@@ -385,16 +389,16 @@ async def create_chat_message_endpoint(
 
     resumed = False
     if will_resume:
-        resumed = await claim_session_for_resume(task_id=task_id, allowed_steps=("awaiting_input",))
+        resumed = await claim_session_for_resume(task_id=task_id, allowed_steps=RESUMABLE_MESSAGE_STEPS)
     else:
         # The session may have entered the awaiting step between the pre-save
         # read and now. A saved reply is never rejected, so a late resume that
         # finds an ambiguous name stays a success with resumed set to false.
         latest = await get_session_state(task_id=task_id, user_id=user.id)
-        if latest is not None and latest.step == "awaiting_input":
+        if latest is not None and latest.step in RESUMABLE_MESSAGE_STEPS:
             matches = await search_projects_by_name(name=project["name"])
             if len(matches) <= 1:
-                resumed = await claim_session_for_resume(task_id=task_id, allowed_steps=("awaiting_input",))
+                resumed = await claim_session_for_resume(task_id=task_id, allowed_steps=RESUMABLE_MESSAGE_STEPS)
     if resumed:
         await _enqueue(project_name=project["name"], task_id=task_id)
 

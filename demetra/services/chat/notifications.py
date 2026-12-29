@@ -6,7 +6,7 @@ from demetra.services.persistence.database import (
 )
 
 
-STATUS_STEPS = {"awaiting_input", "initial", "completed", "failed", "researched"}
+STATUS_STEPS = {"awaiting_input", "initial", "completed", "failed", "researched", "timed_out"}
 
 
 async def is_chat_task(task_id: str) -> bool:

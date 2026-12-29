@@ -1,3 +1,5 @@
+import importlib
+import os
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -286,6 +288,24 @@ class TestFastTrackDeciderRuns:
 
 class TestFastTrackDeciderModel:
     """Covers the dedicated decider model, its default and its override."""
+
+    @pytest.fixture(autouse=True)
+    def default_decider_model(self):
+        """Rebuild settings with ``OPENROUTER_DECIDER_MODEL`` unset.
+
+        The tests assert the settings default, so an ambient decider model in
+        the process environment must not leak into them.
+        """
+        import demetra.settings as settings_module
+
+        saved = os.environ.pop("OPENROUTER_DECIDER_MODEL", None)
+        importlib.reload(settings_module)
+        try:
+            yield
+        finally:
+            if saved is not None:
+                os.environ["OPENROUTER_DECIDER_MODEL"] = saved
+            importlib.reload(settings_module)
 
     @staticmethod
     async def _decide_with(environment: SessionEnvironment) -> dict:

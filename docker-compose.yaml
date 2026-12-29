@@ -51,11 +51,13 @@ x-demetra-app: &demetra-app
 x-demetra-worker: &demetra-worker
   <<: *demetra-app
   command: ["python", "-m", "demetra.worker"]
-  # A workflow job runs for up to the queue default_timeout (SUBPROCESS_TIMEOUT,
-  # four hours by default). RQ finishes the current job on SIGTERM before
-  # exiting, so the grace covers a workflow still running when its task is
-  # retired. A workflow that outlives it is force-killed by the orchestrator;
-  # the next deploy cycle requeues its abandoned job.
+  # A workflow job runs for up to the queue default_timeout
+  # (SUBPROCESS_TIMEOUT + WORKER_STOP_GRACE_SECONDS, around four hours by
+  # default): the watcher parks a workflow at SUBPROCESS_TIMEOUT and RQ's own
+  # deadline is the backstop a minute later. RQ finishes the current job on
+  # SIGTERM before exiting, so the grace covers a workflow still running when
+  # its task is retired. A workflow that outlives it is force-killed by the
+  # orchestrator; the next deploy cycle requeues its abandoned job.
   stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-14460s}
   environment:
     <<: *demetra-env

@@ -17,12 +17,16 @@ DEPLOY_ENV_FILE := .env.docker
 REACT_IMAGE := oven/bun:1
 REACT_API_URL := https://demetra.manti.by
 BOOTSTRAP_LOCK_FILE ?= /tmp/demetra-swarm-bootstrap.lock
-# Keep the worker's stop grace above the queue job timeout, or a rolling update
-# force-kills a workflow RQ is still draining. The daemon derives the same value
-# from SUBPROCESS_TIMEOUT; Make cannot source `.env.docker` (values may contain
-# spaces), so it only reads the numeric timeout out of it and adds the margin.
-WORKER_STOP_GRACE_MARGIN := 60
-WORKER_STOP_GRACE_PERIOD ?= $(shell timeout=$$(sed -n 's/^SUBPROCESS_TIMEOUT=\([0-9]\+\)[[:space:]]*$$/\1/p' .env.docker 2>/dev/null | tail -1); echo "$${timeout:-14400}" | awk -v margin=$(WORKER_STOP_GRACE_MARGIN) '{print $$1 + margin "s"}')
+# Keep the worker's stop grace at the queue job timeout, or a rolling update
+# force-kills a workflow RQ is still draining. The daemon derives the same sum
+# from SUBPROCESS_TIMEOUT plus the stop-grace budget; Make cannot source
+# `.env.docker` (values may contain spaces), so it reads the numeric timeout
+# and the budget out of it and adds them. Values are trimmed and validated like
+# Python's env_get_int: the stop-grace budget must be positive, and an invalid
+# or zero value falls back to its default.
+WORKER_STOP_GRACE_SECONDS := $(shell seconds=$$(awk -F= '/^WORKER_STOP_GRACE_SECONDS=/ { v=$$2; gsub(/^[[:space:]]+|[[:space:]]+$$/, "", v); if (v ~ /^\+?[0-9]+$$/ && v + 0 > 0) n = v + 0 } END { print (n ? n : 60) }' .env.docker 2>/dev/null); echo "$${seconds:-60}")
+WORKFLOW_TIMEOUT_SECONDS := $(shell timeout=$$(awk -F= '/^SUBPROCESS_TIMEOUT=/ { v=$$2; gsub(/^[[:space:]]+|[[:space:]]+$$/, "", v); if (v ~ /^\+?[0-9]+$$/) { n = v + 0; set = 1 } } END { print (set ? n : 14400) }' .env.docker 2>/dev/null); echo "$${timeout:-14400}")
+WORKER_STOP_GRACE_PERIOD ?= $(shell echo $(WORKFLOW_TIMEOUT_SECONDS) | awk -v margin=$(WORKER_STOP_GRACE_SECONDS) '{print $$1 + margin "s"}')
 export WORKER_STOP_GRACE_PERIOD
 APP_REPLICAS ?= 1
 WORKER_REPLICAS ?= 4

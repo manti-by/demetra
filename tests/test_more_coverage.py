@@ -216,40 +216,57 @@ class TestWatcherService:
         )
 
     @pytest.mark.asyncio
-    async def test_run_workflow_increments_on_timeout(
+    async def test_run_workflow_increments_on_stream_limit(
         self,
         faker,
         mock_increment_run_attempts,
         mock_get_session,
         mock_create_subprocess_exec,
     ):
-
         task_id = f"TASK-{faker.random_int(min=100, max=999)}"
         session = MagicMock(spec=Session)
         session.run_attempts = 0
+        session.user_id = "user-1"
+        session.project_id = "project-1"
         process_mock = MagicMock()
         process_mock.stdout = None
         process_mock.stderr = None
         process_mock.kill = MagicMock()
-
-        async def wait_until_killed() -> int:
-            if not process_mock.kill.called:
-                await asyncio.sleep(1)
-            return -9
-
-        process_mock.wait = AsyncMock(side_effect=wait_until_killed)
+        process_mock.wait = AsyncMock(return_value=-9)
 
         mock_get_session.return_value = session
         mock_create_subprocess_exec.return_value = process_mock
         mock_increment_run_attempts.return_value = 1
 
-        with patch("demetra.services.daemons.watcher.TIMEOUT", 0.01):
-            result = await run_workflow("demetra", task_id)
+        with (
+            patch(
+                "demetra.services.daemons.watcher.forward_streams",
+                new_callable=AsyncMock,
+                side_effect=StreamLineLimitError("line too long"),
+            ),
+            patch("demetra.services.daemons.watcher.terminate_process_tree", new_callable=AsyncMock) as mock_terminate,
+            patch("demetra.services.daemons.watcher.is_chat_task", new_callable=AsyncMock, return_value=False),
+            patch("demetra.services.daemons.watcher.post_comment", new_callable=AsyncMock, return_value=None),
+            patch("demetra.services.daemons.watcher.record_linear_comment", new_callable=AsyncMock),
+            patch(
+                "demetra.services.daemons.watcher.resolve_awaiting_input_state",
+                new_callable=AsyncMock,
+                return_value=("awaiting-state", None),
+            ),
+            patch("demetra.services.daemons.watcher.update_ticket_status", new_callable=AsyncMock, return_value=True),
+            patch("demetra.services.daemons.watcher.update_session_step", new_callable=AsyncMock) as mock_step,
+        ):
+            result = await run_workflow(project_name="demetra", task_id=task_id)
 
         assert result is False
-        process_mock.kill.assert_called_once()
-        assert process_mock.wait.await_count == 2
-        mock_increment_run_attempts.assert_awaited_once_with(task_id)
+        mock_increment_run_attempts.assert_awaited_once()
+        increment_call = mock_increment_run_attempts.await_args
+        assert increment_call.kwargs.get("task_id") == task_id or (
+            increment_call.args and increment_call.args[0] == task_id
+        )
+        mock_terminate.assert_awaited_once()
+        process_mock.kill.assert_not_called()
+        assert all(call.kwargs.get("step") != "timed_out" for call in mock_step.await_args_list)
 
     @pytest.mark.asyncio
     async def test_run_workflow_times_out_while_the_streams_stay_open(
@@ -263,6 +280,8 @@ class TestWatcherService:
         task_id = f"TASK-{faker.random_int(min=100, max=999)}"
         session = MagicMock(spec=Session)
         session.run_attempts = 0
+        session.user_id = "user-1"
+        session.project_id = "project-1"
         process_mock = MagicMock()
         process_mock.stdout = asyncio.StreamReader()
         process_mock.stderr = asyncio.StreamReader()
@@ -273,12 +292,27 @@ class TestWatcherService:
         mock_create_subprocess_exec.return_value = process_mock
         mock_increment_run_attempts.return_value = 1
 
-        with patch("demetra.services.daemons.watcher.TIMEOUT", 0.01):
-            result = await run_workflow("demetra", task_id)
+        with (
+            patch("demetra.services.daemons.watcher.TIMEOUT", 0.01),
+            patch("demetra.services.daemons.watcher.terminate_process_tree", new_callable=AsyncMock) as mock_terminate,
+            patch("demetra.services.daemons.watcher.is_chat_task", new_callable=AsyncMock, return_value=False),
+            patch("demetra.services.daemons.watcher.post_comment", new_callable=AsyncMock, return_value=None),
+            patch("demetra.services.daemons.watcher.record_linear_comment", new_callable=AsyncMock),
+            patch(
+                "demetra.services.daemons.watcher.resolve_awaiting_input_state",
+                new_callable=AsyncMock,
+                return_value=("awaiting-state", None),
+            ),
+            patch("demetra.services.daemons.watcher.update_ticket_status", new_callable=AsyncMock, return_value=True),
+            patch("demetra.services.daemons.watcher.update_session_step", new_callable=AsyncMock) as mock_step,
+        ):
+            result = await asyncio.wait_for(run_workflow(project_name="demetra", task_id=task_id), timeout=5)
 
         assert result is False
-        process_mock.kill.assert_called_once()
-        mock_increment_run_attempts.assert_awaited_once_with(task_id)
+        mock_terminate.assert_awaited_once()
+        process_mock.kill.assert_not_called()
+        mock_step.assert_awaited_once_with(task_id=task_id, step="timed_out")
+        mock_increment_run_attempts.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_forward_streams_cancels_the_other_reader_when_one_fails(self):
