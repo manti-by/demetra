@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 
 from rq.job import Job
+from sqlalchemy.exc import SQLAlchemyError
 
 from demetra.library.exceptions import EnvironmentConfigError, LinearError, StreamLineLimitError
 from demetra.library.models import SessionEnvironment, Task
@@ -183,7 +184,7 @@ async def handle_timed_out_workflow(task_id: str, user_id: str | None, project_i
             return
         if not await update_ticket_status(task_id=task_id, state_id=state_id):
             logger.warning(f"Failed to move task {task_id} to 'awaiting_input'")
-    except (LinearError, OSError) as e:
+    except (LinearError, OSError, SQLAlchemyError) as e:
         logger.error(f"Failed to notify Linear about the timeout of task {task_id}: {e}")
 
 
