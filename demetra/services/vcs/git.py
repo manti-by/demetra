@@ -1,3 +1,4 @@
+import asyncio
 import re
 import shutil
 from pathlib import Path
@@ -20,6 +21,63 @@ GIT_OPERATION_MARKERS = (
 )
 
 CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}|>{7})(?: |$)", re.MULTILINE)
+
+PUSH_MAX_ATTEMPTS = 3
+PUSH_RETRY_BASE_DELAY = 1.0
+TRANSIENT_PUSH_ERROR_RE = re.compile(
+    r"Could not resolve hostname"
+    r"|Temporary failure in name resolution"
+    r"|Connection reset"
+    r"|Connection timed out"
+    r"|Connection refused"
+    r"|Operation timed out"
+    r"|unexpected EOF"
+    r"|remote end hung up unexpectedly",
+    re.IGNORECASE,
+)
+
+
+async def _run_push_with_retry(
+    *,
+    command: list[str],
+    target_path: Path,
+    failure_label: str,
+    environment: SessionEnvironment | None = None,
+    project_id: str | None = None,
+) -> tuple[str, str]:
+    """Run a git push command, retrying transient network failures.
+
+    Args:
+        command: The git push command to run.
+        target_path: Directory of the git repository.
+        failure_label: Prefix for the raised error message.
+        environment: The resolved session environment forwarded to the subprocess.
+        project_id: Optional project id used for OS env opt-in tokens.
+
+    Returns:
+        tuple[str, str]: stdout and stderr of the successful push.
+
+    Raises:
+        RuntimeError: When the push fails with a non-transient error or
+            exhausts its retry budget.
+    """
+    attempt = 1
+    while True:
+        exit_code, stdout, stderr = await run_command(
+            command=command, target_path=target_path, environment=environment, project_id=project_id
+        )
+        if exit_code == 0:
+            return stdout, stderr
+        if attempt >= PUSH_MAX_ATTEMPTS or not TRANSIENT_PUSH_ERROR_RE.search(stderr):
+            error_text = stderr.strip() or stdout.strip() or "unknown error"
+            raise RuntimeError(f"{failure_label}: {error_text}")
+        delay = PUSH_RETRY_BASE_DELAY * 2 ** (attempt - 1)
+        print_message(
+            f"{failure_label}: transient network error (attempt {attempt}/{PUSH_MAX_ATTEMPTS}); retrying in {delay:g}s",
+            style="info",
+        )
+        await asyncio.sleep(delay)
+        attempt += 1
 
 
 def validate_ref(ref: str, label: str) -> None:
@@ -430,11 +488,13 @@ async def git_push(
         RuntimeError: When the push fails.
     """
     command = [str(GIT["path"]), "push", "--set-upstream", "origin", branch_name]
-    exit_code, stdout, stderr = await run_command(
-        command=command, target_path=target_path, environment=environment, project_id=project_id
+    await _run_push_with_retry(
+        command=command,
+        target_path=target_path,
+        failure_label="Push failed",
+        environment=environment,
+        project_id=project_id,
     )
-    if exit_code != 0:
-        raise RuntimeError(f"Push failed: {stderr.strip() or stdout.strip() or 'unknown error'}")
 
 
 async def git_branch_delete(
@@ -578,11 +638,13 @@ async def git_force_push(
         RuntimeError: When the force push fails.
     """
     command = [str(GIT["path"]), "push", "--force-with-lease", "origin", branch_name]
-    exit_code, stdout, stderr = await run_command(
-        command=command, target_path=target_path, environment=environment, project_id=project_id
+    stdout, stderr = await _run_push_with_retry(
+        command=command,
+        target_path=target_path,
+        failure_label="Force push failed",
+        environment=environment,
+        project_id=project_id,
     )
-    if exit_code != 0:
-        raise RuntimeError(f"Force push failed: {stderr.strip()}")
     # If push reports "Everything up-to-date", nothing was actually pushed
     if "Everything up-to-date" in stdout or "Everything up-to-date" in stderr:
         return False

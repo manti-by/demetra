@@ -1,6 +1,6 @@
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -284,3 +284,41 @@ class TestRunReviewFixesWorkflow:
         base_mocks["mock_write_wiki"].assert_not_awaited()
         base_mocks["mock_commit"].assert_not_awaited()
         base_mocks["mock_push"].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_posts_failure_comment_when_push_fails(self, base_mocks):
+        base_mocks["mock_push"].side_effect = RuntimeError("Force push failed: ssh: Could not resolve hostname")
+
+        result = await run_review_fixes_workflow(
+            task_id="TASK-123",
+            project_id="proj-1",
+            pr_number=42,
+            full_name="owner/repo",
+        )
+
+        assert result is False
+        base_mocks["mock_pr_comment"].assert_awaited_once_with(
+            pr_number=42,
+            full_name="owner/repo",
+            body="Failed to apply review fixes for PR #42: Force push failed: ssh: Could not resolve hostname",
+            target_path=base_mocks["worktree_path"],
+            environment=ANY,
+            project_id="proj-1",
+        )
+        base_mocks["mock_wt_remove"].assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_failure_comment_error_does_not_mask_workflow_failure(self, base_mocks):
+        base_mocks["mock_push"].side_effect = RuntimeError("Force push failed: network down")
+        base_mocks["mock_pr_comment"].side_effect = OSError("gh unavailable")
+
+        result = await run_review_fixes_workflow(
+            task_id="TASK-123",
+            project_id="proj-1",
+            pr_number=42,
+            full_name="owner/repo",
+        )
+
+        assert result is False
+        base_mocks["mock_pr_comment"].assert_awaited_once()
+        base_mocks["mock_wt_remove"].assert_awaited_once()

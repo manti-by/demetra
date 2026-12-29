@@ -263,6 +263,19 @@ async def run_review_fixes_workflow(task_id: str, project_id: str, pr_number: in
 
     except (OSError, RuntimeError) as e:
         logger.error(f"Failed to process review fixes for PR #{pr_number}: {e}")
+        if project is not None:
+            target_path = worktree_path or project.local_path
+            try:
+                await pr_comment(
+                    pr_number=pr_number,
+                    full_name=full_name,
+                    body=f"Failed to apply review fixes for PR #{pr_number}: {e}",
+                    target_path=target_path,
+                    environment=environment,
+                    project_id=project.id,
+                )
+            except (OSError, RuntimeError) as comment_error:
+                logger.warning(f"Failed to post review fixes failure comment for PR #{pr_number}: {comment_error}")
         return False
 
     finally:
